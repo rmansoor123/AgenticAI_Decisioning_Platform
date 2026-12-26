@@ -11,7 +11,7 @@ import { codeText } from './kyaCodes'
 import { useKyaLoad } from './useKyaLoad'
 import { fmtCents, plain } from './kyaFormat'
 import {
-  LIABILITY_STATUS_CLASS, NO_PARTY_TEXT, POLICY_CHOICE_TEXT, RACE_NOTE, STATUS_TEXT, SUPPORTS_NOTE, agentFact, disputeHref, earlierText, findingFact, flagText, hasOpenRace, historyText,
+  LATER_CHECK_OPEN_TEXT, LIABILITY_STATUS_CLASS, NO_PARTY_TEXT, POLICY_CHOICE_TEXT, PRESENT_TEXT, RACE_NOTE, STATUS_TEXT, SUPPORTS_NOTE, agentFact, disputeHref, earlierText, findingFact, flagText, hasOpenRace, historyText,
   partyText, recoveryText, reserveText
 } from './liabilityFormat'
 import { fmtTime } from '../ato/atoFormat'
@@ -31,6 +31,7 @@ function Suggestion({ c, evaluation }) {
       {p.party === 'principal' && <PrincipalNote evaluation={evaluation} rulesVersion={p.version} />}
       {p.party === 'platform' && <p className="text-amber-200">{POLICY_CHOICE_TEXT}</p>}
       {hasOpenRace(c) && <p className="text-amber-200">{RACE_NOTE}</p>}
+      {c.laterCheckOpen && <p className="text-amber-300">{LATER_CHECK_OPEN_TEXT}</p>}
       {c.evidence === 'changed' && !flags.includes('inputs_changed') && <p className="text-amber-300">The evidence has changed since this suggestion was made.</p>}
       {c.evidence === 'not_read' && <p className="text-amber-300">The evidence could not be compared with what is stored now: it could not be read.</p>}
       <p className="text-gray-400">Facts the rule looked at:</p>
@@ -43,13 +44,26 @@ function Suggestion({ c, evaluation }) {
   )
 }
 
+/** What the rules say now, when the evidence is no longer the one this case rests on. */
+function Present({ p }) {
+  return (
+    <Block title="On the evidence as it is now">
+      <p className="text-amber-200">{PRESENT_TEXT}</p>
+      <p>{p.party ? `Would suggest: ${partyText(p.party)}. ` : 'Would suggest nobody. '}{p.text}</p>
+      {p.unknown.length > 0 && <><p className="text-gray-400">Not known:</p><Items list={p.unknown.map(n => n.text)} /></>}
+      {p.limits.length > 0 && <><p className="text-gray-400">To keep in mind:</p><Items list={p.limits.map(n => n.text)} /></>}
+    </Block>
+  )
+}
+
 export function CaseFacts({ c, evaluation }) {
   const d = c.dispute
   const flags = c.attentionCodes ?? []
   return (
     <div className="space-y-4">
-      {flags.length > 0 && <div role="alert" className="space-y-1 rounded-lg border border-red-700/60 bg-red-900/20 p-3 text-red-200">{flags.map(f => <p key={f}>{flagText(f)}</p>)}</div>}
+      {flags.length > 0 && <div role="alert" className="space-y-1 rounded-lg border border-red-700/60 bg-red-900/20 p-3 text-red-200">{flags.map(f => <p key={f}>{flagText(f, c.status)}</p>)}</div>}
       <Suggestion c={c} evaluation={evaluation} />
+      {c.present && <Present p={c.present} />}
       <Block title="Decided by a person">
         {c.confirmed
           ? <p className="text-sm text-white">Confirmed: {partyText(c.confirmed.party)}, by {[c.confirmed.firstReviewerId, c.confirmed.reviewerId].filter(Boolean).join(' and ')} at {fmtTime(c.confirmed.at)}{c.confirmed.override ? ` (override: the rules suggested ${partyText(c.proposed.party)})` : ''}</p>

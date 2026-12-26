@@ -47,7 +47,7 @@ const FINDING = Object.freeze({
   scope: ['The purchase and the mandate', { in_scope: 'inside the mandate', out_of_scope: 'outside the mandate', unavailable: 'could not be compared', inconsistent: 'the records contradict each other' }],
   reservation: ['The amount reserved on the mandate', { held: 'reserved, outcome of the payment not seen', settled: 'reserved and paid', released: 'given back', none: 'not reserved', missing: 'not found' }],
   keyCompromise: ['The agent\'s key', { none: 'not reported as compromised', suspected: 'suspected to be compromised', confirmed: 'reported as compromised by its operator', unknown: 'not known' }],
-  manipulation: ['Trace of manipulation', { trace_found: 'found', no_trace_found: 'none found (the check misses most of it)', page_limit: 'not checked in full: too many pages', incomplete: 'the check was incomplete', not_checked: 'not checked' }]
+  manipulation: ['Trace of manipulation', { trace_found: 'found', no_trace_found: 'none found (the check can miss it)', page_limit: 'not checked in full: too many pages', incomplete: 'the check was incomplete', not_checked: 'not checked' }]
 })
 export function findingFact({ fact, value }) {
   const [label, values] = FINDING[fact] ?? [plain(fact), {}]
@@ -112,6 +112,10 @@ export function confirmBlocks(c) {
   if (!c.dispute) return c.reopened && debitLanded(c) ? [] : [`${NO_DISPUTE}, so nobody can be confirmed for it.`]
   return c.evidence === 'not_read' ? [NOT_READ] : []
 }
+/** Beside the suggestion, so that nobody confirms too early. */
+export const LATER_CHECK_OPEN_TEXT = 'The later page check of this purchase has not been made yet, and it can still add a warning. It comes within 24 hours of the purchase or not at all.'
+/** Above the answer on evidence that has changed since, for example by a later page check. */
+export const PRESENT_TEXT = 'The rules on the evidence as it is now. This changes nothing that a person decided.'
 /** Changed evidence is no block: the click is what makes the suggestion again when nothing else does. */
 export const CHANGED_TEXT = 'The evidence has changed since this suggestion was made. A confirmation will not be recorded: the click makes the suggestion again, and you read it before you decide.'
 
@@ -177,7 +181,9 @@ export function historyText(h) {
   const detail = [h.party && partyText(h.party), h.reasonCode && plain(h.reasonCode), h.code && plain(h.code)].filter(Boolean).join(', ')
   return `${fmtTime(h.at)} · ${STEP[h.action] ?? plain(h.action)}${detail ? ` (${detail})` : ''} · by ${h.by === 'system' ? 'the system' : h.by}`
 }
-export const flagText = (code) => codeText(code)
+/** Changed evidence after the money was taken: a recovered case cannot be reopened, only its recovery reversed. */
+const CHANGED_AFTER_RECOVERY = 'The evidence changed after the confirmation. The money was already taken; reverse the recovery if it was wrong.'
+export const flagText = (code, status) => (code === 'inputs_changed' && status === 'recovered' ? CHANGED_AFTER_RECOVERY : codeText(code))
 
 // ---- answers of the server
 export const confirmResult = (party, r) => (r?.pendingSecondReview

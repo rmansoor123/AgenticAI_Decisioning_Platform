@@ -6,7 +6,7 @@
 // the actions (without migration 031: 503 migration_031_missing, the K1 routes go on). Strict query validation (a repeated parameter arrives as an array: 400), codes-only
 // errors, KYA OFF -> 503 with its reason (migration missing -> migrationRequired). K3 (plan Task 8a): farms, one farm, one operator's
 // reputation (farms-api.js) and the committed benchmark reports; 503 migration_032_missing without 032. K4 (plan Task 4): the liability cases, one
-// case and their sums (liability/views.js); 503 migration_033_missing without 033. Read-only: the analyst
+// case and their sums (liability/views.js); 503 migration_033_missing without 033. K5: the figures of the page classifier. Read-only: the analyst
 // mutations live in analyst-api.js. No WebSocket event.
 import express from 'express';
 import { requireSafetyAdminRead } from '../trust-safety/api/admin-auth.js';
@@ -18,12 +18,12 @@ import { BadRequest, ApiError, servicesOf, createAnswers, undecodablePath } from
 import { createOverviewLoader } from './overview-loader.js';
 import { buildKyaOverview, OVERVIEW_HOURS, REQUEST_SCAN } from './overview.js';
 import { intelligenceOf, listFarms, readFarm, readReputation } from './farms-api.js';
-import { benchmarkReports } from './benchmark-reports.js';
+import { benchmarkReports, hijackEvaluation } from './benchmark-reports.js';
 import { CAMPAIGN_STATUSES, FARM_ID_RE } from './k3-tables.js';
 import { LIABILITY_STATUSES, LIABILITY_ID_RE } from './k4-tables.js';
 import { CASES_PER_PAGE, liabilityOf, listCases, readCase, summarise } from './liability/views.js';
 import { liabilityEvaluation } from './liability/evaluation-report.js';
-import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
+import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView, highestLevel } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
   VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS, INTELLIGENCE_STATUS_KEYS, REPUTATION_STATUS_KEYS, FARM_STATUS_KEYS, MODEL_STATUS_KEYS, LIABILITY_STATUS_KEYS
@@ -164,7 +164,7 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const limit = intQ(req.query, 'limit', 50, 1, PAGE_MAX);
     const byTime = newestFirst('ts', 'verificationId');
     const w = await storesOf().verifications.listSince(sinceIso(hours), REQUEST_SCAN);
-    const rows = w.rows.filter(v => (!result || v.result === result) && (minLevel === 0 || v.hijack?.level >= minLevel)).sort(byTime);
+    const rows = w.rows.filter(v => (!result || v.result === result) && (minLevel === 0 || highestLevel(v) >= minLevel)).sort(byTime);
     const rest = cursor ? rows.filter(v => byTime(cursor, v) < 0) : rows;
     const page = rest.slice(0, limit);
     return { hours, result, minLevel, truncated: w.truncated, total: rows.length, verifications: page.map(verificationView), nextCursor: rest.length > limit ? cursorOf(page.at(-1)) : null };
@@ -218,6 +218,8 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     } catch (err) { report(err); }
     return { reports: benchmarkReports(), model };
   });
+
+  get('/hijack/evaluation', admin, () => hijackEvaluation());   // K5: the committed reports of the page classifier; needs no running part
 
   // K4 (plan Task 4), read only
   get('/liability', admin, (req) => {

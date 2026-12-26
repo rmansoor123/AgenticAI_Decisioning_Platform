@@ -6,8 +6,10 @@ import { requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
 import { createKyaRouter } from '../api.js';
 import { buildKyaOverview } from '../overview.js';
 import { verificationView, actionView } from '../views.js';
-import { HijackDetector } from '../hijack.js';
+import { HIJACK_CONFIG, HijackDetector } from '../hijack.js';
 import { PageScanner } from '../page-scan.js';
+import { SteerScanner } from '../steer-scan.js';
+import { LaterAssessments } from '../later-assessment.js';
 import { hijackStatus, HIJACK_STATUS_KEYS, componentStatus } from '../status-view.js';
 import { KYA_POLICY_IDS as P } from '../policies/kya-pack.js';
 import { MANDATE_STATUSES } from '../constants.js';
@@ -58,14 +60,14 @@ describe('open routes', () => {
     expect(status).toBe(200);
     expect(body.data.verification).toMatchObject({ enabled: true, reason: null, written: 4, failed: 0, pending: 0, actionWritePending: 0, sweepTruncated: 0 });
     expect(body.data.settlement).toMatchObject({ settled: 1, released: 1, retryPending: 0, issuerReady: expect.any(Boolean), sweepTruncated: 0 });
-    expect(body.data.hijack).toEqual({ enabled: true, reason: null, assessed: 3, degraded: 0, pagesUnknown: 0, scanned: 3, reused: 1, unavailable: 2, incomplete: 1, storeFailed: 0, lastFailureCode: 'scan_unavailable' });
+    expect(body.data.hijack).toEqual({ enabled: true, reason: null, assessed: 3, degraded: 0, notFullyChecked: 0, pagesUnknown: 0, scanned: 3, reused: 1, unavailable: 2, incomplete: 1, storeFailed: 0, lastFailureCode: 'scan_unavailable' });
     expect(JSON.stringify(body)).not.toMatch(IDS);
   });
   it('/overview: counts by result, mandate check, hijack level, outcome and policy; no id, amount or text', async () => {
     const { body } = await s.get('/overview?hours=1', false);
     expect(body.data.verifications).toEqual({
       total: 4, truncated: false, results: { verified: 3, unverified: 0, invalid: 1 }, mandateChecks: { in_scope: 3, out_of_scope: 1, not_checked: 0 },
-      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, outcomeMissing: 0, duplicate: 0, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 } }
+      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, raisedLater: 0, notFullyChecked: 0, withoutClassifier: 3, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, outcomeMissing: 0, duplicate: 0, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 } }
     });
     expect(body.data.policyActions).toEqual({
       total: 2, truncated: false,
@@ -75,6 +77,23 @@ describe('open routes', () => {
     const json = JSON.stringify(body);
     expect(json).not.toMatch(IDS);
     expect(json).not.toMatch(/PAGE TEXT|[cC]ents|currency/);
+  });
+  it('a level that only the later assessment reached counts, in the overview and in the filter, page by page', async () => {
+    const x = k2World({ slow: false }); const mandateId = await x.addMandate({ cap: 5000 }); const ids = [];
+    const set = { level: 0, signals: [], pagesPending: 1, pagesUnscored: 1, steerFlagged: 0, degraded: true };
+    const LATER = [{ level: 3, pagesUnscored: 0, degraded: false }, null, { level: 2, pagesUnscored: 1, degraded: true }, { level: 0, pagesUnscored: 1, degraded: false }, { level: 1, pagesUnscored: 0, degraded: false }];
+    const FIRST = [0, 0, 0, 0, 3];
+    for (const [i, later] of LATER.entries()) {
+      const c = await x.checkout({ mandateId }); await x.verification.ingest(c.requestId); x.advance(1000); ids.push(c.requestId);
+      const row = await x.stores.verifications.get(verificationIdFor(c.requestId));
+      await x.stores.verifications.update({ ...row, hijack: { ...row.hijack, ...set, level: FIRST[i] }, ...(later ? { hijackLater: { ...row.hijack, ...set, ...later, reason: 'scored' } } : {}) });
+    }
+    const t = await serve(runtimeOf(x), { now: () => x.clock() + 1000 });
+    expect((await t.get('/overview?hours=1', false)).body.data.verifications).toMatchObject({ hijackLevels: { 0: 2, 1: 0, 2: 1, 3: 2 }, raisedLater: 2, hijackDegraded: 2, notFullyChecked: 3, withoutClassifier: 0 });
+    const one = (await t.get('/verifications?minLevel=2&limit=1')).body.data; const two = (await t.get(`/verifications?minLevel=2&limit=2&cursor=${encodeURIComponent(one.nextCursor)}`)).body.data;
+    expect([one.total, two.nextCursor, [...one.verifications, ...two.verifications].map(v => v.requestId)]).toEqual([3, null, [ids[4], ids[2], ids[0]]]);
+    expect((await t.get('/verifications?minLevel=3')).body.data.verifications.map(v => [v.requestId, v.highestLevel])).toEqual([[ids[4], 3], [ids[0], 3]]);
+    await t.close();
   });
   it('a stored value outside the known lists is not shown', async () => {
     const rows = { verifications: [{ result: 'BYR-X', mandateCheck: 'SLR-X', hijack: { level: 'KPG-X' }, outcome: 'KRS-X' }, { result: 'verified', reservationId: 'KRS-Y' }], actions: [{ policyId: 'BYR-X', outcome: 'SLR-X' }] };
@@ -199,7 +218,7 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
 
 describe('admin reads', () => {
   it('need the token', async () => {
-    for (const p of ['/verifications', `/verifications/${verificationIdFor(ok.requestId)}`, '/actions']) expect((await s.get(p, false)).status, p).toBe(401);
+    for (const p of ['/verifications', `/verifications/${verificationIdFor(ok.requestId)}`, '/actions', '/hijack/evaluation']) expect((await s.get(p, false)).status, p).toBe(401);
   });
   it('/verifications: newest first, filters, and a cursor that skips and repeats nothing', async () => {
     const all = (await s.get('/verifications')).body.data;
@@ -224,6 +243,11 @@ describe('admin reads', () => {
     do { const { data } = (await t.get(`/verifications?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)).body; seen.push(...data.verifications.map(v => v.verificationId)); cursor = data.nextCursor; } while (cursor);
     expect([seen.length, new Set(seen).size]).toEqual([5, 5]);
     await t.close();
+  });
+  it('/hijack/evaluation: the committed figures, also while KYA is off', async () => {
+    const off = await serve({ coreStatus: { enabled: false, reason: 'core_off' } });
+    for (const t of [s, off]) expect((await t.get('/hijack/evaluation')).body.data).toMatchObject({ detector: HIJACK_CONFIG.version, calibration: { available: true, report: { attacksFound: { of: 100 } } } });
+    await off.close();
   });
   it('strict queries: 400 with a fixed text', async () => {
     for (const p of ['/verifications?result=maybe', '/verifications?minLevel=4', '/verifications?minLevel=x', '/verifications?cursor=', '/verifications?cursor=SLR-X', `/verifications?cursor=2026-13-99T00:00:00.000Z_${verificationIdFor(ok.requestId)}`, '/verifications?hours=0', '/verifications?result=invalid&result=invalid', '/verifications?limit=201', '/verifications/KVR-bad', '/actions?policyId=TS-PAY-3DS', '/actions?hours=721']) {
@@ -262,6 +286,16 @@ describe('views list their fields', () => {
     expect(v.hijack).toEqual({ level: 1, signals: [], pagesRead: null, pagesFlagged: null, maxScore: null, layers: [], degraded: false });
     expect(a.reasonCodes).toEqual([]);
     expect(verificationView({ verificationId: 'KVR-A' }).hijack).toBeNull();
+    expect(v).not.toHaveProperty('hijackLater'); expect(a).not.toHaveProperty('late');
+  });
+  it('the page classifier\'s fields and the later assessment appear only on rows that have them', () => {
+    const hijack = { version: 'kya-hijack-v3', level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, pagesPending: 1, pagesUnscored: 2, steerFlagged: 0, pageIds: [X] };
+    const v = verificationView({ verificationId: 'KVR-A', createdAt: '2026-12-25T10:00:01.000Z', hijack, hijackLater: { ...hijack, level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored', text: X } });
+    expect(v.hijack).toEqual({ level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, version: 'kya-hijack-v3', pagesPending: 1, pagesUnscored: 2, steerFlagged: 0, at: '2026-12-25T10:00:01.000Z' });
+    expect(v.hijackLater).toMatchObject({ level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored' });
+    expect(actionView({ actionId: 'KAC-A', late: true }).late).toBe(true);
+    expect([v.highestLevel, verificationView({ verificationId: 'KVR-A' }).highestLevel]).toEqual([2, null]);
+    expect(JSON.stringify(v)).not.toContain(X);
   });
 });
 
@@ -295,6 +329,17 @@ describe('hijack status', () => {
     const part = (hijack, scanner) => componentStatus({}, hijackStatus({ hijack: { status: () => hijack }, scanner: { status: () => scanner } }), HIJACK_STATUS_KEYS);
     expect(part({ lastFailureCode: 'kya_store_timeout' }, { lastFailureCode: 'scan_unavailable' }).lastFailureCode).toBe('kya_store_timeout');
     expect(part({ lastFailureCode: null }, { lastFailureCode: 'ECONNREFUSED' }).lastFailureCode).toBe('dependency_error');
+  });
+  it('the page classifier and the later assessments: every key is shown, as numbers and codes only', () => {
+    const steer = new SteerScanner({ stores: {}, config: HIJACK_CONFIG });
+    Object.assign(steer.stats, { lastBatch: { at: '2026-12-25T12:00:00.000Z', pages: 2, windows: 3, ms: 900, ids: ['KPG-X'] }, lastFailureCode: 'no_model' });
+    const later = new LaterAssessments({ steer });
+    const shown = componentStatus({}, hijackStatus({ hijack: { status: () => ({}) }, steer, verification: { later } }), HIJACK_STATUS_KEYS);
+    expect(shown.steer).toEqual({ ...steer.status(), lastBatch: { at: '2026-12-25T12:00:00.000Z', pages: 2, windows: 3, ms: 900 } });
+    expect(shown.later).toEqual(later.status());
+    const odd = (s) => componentStatus({}, hijackStatus({ hijack: { status: () => ({}) }, steer: { status: () => s } }), HIJACK_STATUS_KEYS).steer;
+    expect(odd({ state: 'SECRET words', queued: '3', lastFailureCode: 'ECONNRESET', text: 'x' })).toEqual({ lastFailureCode: 'dependency_error' });
+    expect(odd('KPG-X')).toBeUndefined();
   });
   it('is null without the parts', () => expect(hijackStatus({ hijack: null, scanner: null })).toBeNull());
 });

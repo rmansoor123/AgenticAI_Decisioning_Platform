@@ -1,7 +1,7 @@
 // backend/evaluation/kya/seeds.js — the KYA seed block, named once (spec §11, plan K1 R11, ruling 20). K1 evaluates the
 // cryptographic floor on 3011-3016 (not a held-out set: K1 tunes nothing; the report is write-once anyway). Calibration
-// 3101-3106 and every held-out range 3201+ (3201-3206 K2, 3301-3306 K3, 3401-3406 K4, the rest of the block unassigned)
-// belong to K2-K4 and are refused for every run and evaluation. Kept live run 3030, WS check 3031, integration default 3047.
+// 3101-3106 and every held-out range 3201+ (3201-3206 K2, 3301-3306 K3, 3401-3406 K4, 3801-3806 K5, the rest of the block unassigned)
+// belong to K2-K5 and are refused for every run and evaluation. Kept live run 3030, WS check 3031, integration default 3047.
 // K3 opens its own ranges through assertK3Seed only, by purpose; K4 through assertK4Seed, which stands in the simulator's
 // seed-rules.js because planK4Run itself calls it (development 1-99, held-out 3401-3406, live 3070, disposable 3071, integration 3073).
 import { K4_NAMED_SEEDS, K4_SEED_SETS, assertK4Seed } from '../../services/kya/simulator/seed-rules.js';
@@ -69,4 +69,15 @@ export function assertK3Seed(seed, purpose) {
   if (!Object.hasOwn(K3_SETS, purpose)) refuse('purpose_unknown');
   if (!K3_SETS[purpose].includes(seed)) refuse('seed_purpose_mismatch');
   return seed;
+}
+
+/** K5: purchases with the held-out page texts, used once by hijack-classifier/held-out.js, and its rehearsal. In the block that every other guard refuses. */
+export const KYA_K5_SEEDS = Object.freeze({ held_out_k5: range(3801, 3806), smoke: Object.freeze([3811]) });
+/** The only way into them: the whole set of a purpose, so that none is tried alone. */
+export function assertK5Seeds(seeds, purpose) {
+  const refuse = (code) => { throw Object.assign(new Error(code), { code }); };
+  if (!Object.hasOwn(KYA_K5_SEEDS, purpose)) refuse('purpose_unknown');
+  const set = KYA_K5_SEEDS[purpose];
+  if (!Array.isArray(seeds) || seeds.length !== set.length || !set.every(s => seeds.includes(s))) refuse(`seeds_not_the_${purpose}_set`);
+  return seeds;
 }

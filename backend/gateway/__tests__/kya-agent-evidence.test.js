@@ -32,7 +32,7 @@ let db; let port; let builder;
 
 const boot = (over = {}) => startKyaServices({
   env: { KYA_HASH_KEY: 'ab'.repeat(32) }, getDb: () => db, getStreaming: async () => ({ createConsumerGroup: () => ({ poll: () => [] }), produce: async () => {} }), getStreamingBackendType: () => 'kafka', getRedis: () => null, isRedisAvailable: () => false,
-  disputeReader: createAgentDisputeReader({ getDb: () => db }), clock: () => NOW, log: () => {}, ...over
+  disputeReader: createAgentDisputeReader({ getDb: () => db }), createPageScore: () => null, clock: () => NOW, log: () => {}, ...over
 });
 /** One signed checkout through KYA's real services, and the same purchase as Payments stored it. */
 async function purchase({ buyerId = PRINCIPAL } = {}) {

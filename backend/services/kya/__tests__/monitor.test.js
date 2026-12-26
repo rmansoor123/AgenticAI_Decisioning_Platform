@@ -215,6 +215,17 @@ describe('KyaStreamMonitor: verification and settlement (plan K2 Task 4)', () =>
     expect(order).toEqual(['ingest', ['scan', [...PAGES, other], false]]);
     expect(p.settlement.retry).toHaveBeenCalledTimes(2);
   });
+  it('the page classifier is told to go on after the scans of a tick, and to stop; the later assessments follow the sweeps', async () => {
+    const order = []; const p = parts(); let now = 0;
+    p.verification.scanPages = async () => { order.push('scan'); }; p.verification.sweepLater = async () => { order.push('later'); }; p.settlement.sweep = async () => { order.push('settlement'); };
+    const steer = { tick: vi.fn(() => { order.push('steer'); }), stop: vi.fn() };
+    const mon = monitorOf({ requests: [event({})], get: async () => ({ ...ROW, route: 'browse', pageIds: PAGES }), ...p });
+    Object.assign(mon, { steer, clock: () => now });
+    await mon.tick(); now = 30000; await mon.tick();
+    expect(order).toEqual(['scan', 'steer', 'steer', 'settlement', 'later']);
+    await mon.stop();
+    expect(steer.stop).toHaveBeenCalledOnce();
+  });
   it('51 refused checkouts in batches of 50 all keep their signed amount, also when a sweep is due', async () => {
     for (const age of [0, 30000]) {
       const w = k2World({ slow: false }); const mandateId = await w.addMandate({ per: 100 }); const events = [];

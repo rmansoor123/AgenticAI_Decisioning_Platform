@@ -948,7 +948,7 @@ Task briefs in `.superpowers/sdd/2026-12-08-ai-trust-safety-phase-b3/`. Code: `b
   - Status moves go through the shared ML governance lifecycle (`services/ml-platform/governance/lifecycle.js`): `TRAINING -> SHADOW` (metrics recorded) `-> CANARY` (gate passed, `--promote`) `-> PRODUCTION`; the previous PRODUCTION version is RETIRED. Activation writes `backend/safety-lab/models/safety-classifier/ACTIVE.json` and calls `/classifier/reload`.
   - **Exit codes:** 0 ok (without `--promote` a passing version stays SHADOW); 1 error; 2 golden gate failed (not activated); 3 `ACTIVE.json` changed during the run (not activated); 4 activated but the lab reload failed or serves another model (the lab loads `ACTIVE.json` at its next start). Unknown flags are rejected; `--help` prints usage without DB access.
   - **Training reads 256 tokens, serving 512 (documented mismatch, FI1):** `train_classifier.py --max-tokens` stays 256. A 150-step probe at 512 tokens with every batch padded to 512 (worst case) ran out of MPS memory at batch 16 under the 0.45 fraction cap (13.0 GiB > 12.64 GiB), and fit at batch 8. Today's training texts are at most 259 chars (well under 256 tokens), so the cap never truncates them; serving inputs over 512 tokens are signal-only (FI1).
-  - Models and datasets live under the gitignored `backend/safety-lab/models/`. Lineage: `GET /api/ml/governance/models/:id/lineage` (reads the JSONB rows through the database factory).
+  - Models and datasets live under the gitignored `backend/safety-lab/models/` (one exception: the page classifier head of K5). Lineage: `GET /api/ml/governance/models/:id/lineage` (reads the JSONB rows through the database factory).
 - **Golden set:** 849 cases (`golden/data/MANIFEST.json`). 50 image/document cases use real fixture media (`golden/media/`, `npm run safety:golden:media`): context is precomputed from the real forensics, pHash and MRZ code, and the bytes are attached through `context.mediaRef`; the media exemption is gone. 332 marketplace cases: 115 from `golden/marketplace-cases.js` (b2a/b2b), 167 in `data/handwritten-marketplace-b3.jsonl` and 50 in `data/handwritten-media.jsonl`.
 - **UI:** the Policy Manager offers the `classifier` layer toggle. The Command Center shows a Safety lab card from `GET /api/trust-safety/status` -> `data.safetyLab` (reachable, active model, device, memory, model slots, stale labels; the lab health is memoised for 5 s). The Safety Lab page is `/trust-safety/lab` (c1).
 - **Known limits and pre-promotion items:**
@@ -2196,7 +2196,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 ## Know Your Agent — verification into Payments (K2)
 
 - **Spec / plan:** `docs/superpowers/specs/2026-12-19-know-your-agent-design.md` · `docs/superpowers/plans/2026-12-24-kya-2-verification-payments.md`. Task briefs, reports and the controller ledger (`progress.md`, with every ruling) in `.superpowers/sdd/2026-12-24-kya-2-verification-payments/`.
-- **Read this first: hijack detection does not work yet.** The held-out evaluation found **0 of 24** simulated hijacked purchases. A checkout without a hijack signal is not a safe checkout. What does work is the mandate check (numbers below).
+- **Read this first: hijack detection does not work in K2.** The held-out evaluation of `kya-hijack-v2` found **0 of 24** simulated hijacked purchases. A checkout without a hijack signal is not a safe checkout. What does work is the mandate check (numbers below).
 - **Scope:** every agent checkout is verified again after it was answered; the result can raise its Payments score, never lower it. Four policies record what they would have done. Nothing is refused, held, reviewed or restricted. No LLM and no paid call in KYA.
 - **Changed since the K1 section above:** the registry holds 39 policies (35 + 4), KYA now feeds Payments, reservations are settled or released by the issuer's decision, and both integration suites expect 39 policies (boot the gateway once on this branch first).
 - **Migration 031** (`backend/shared/common/migrations/031-kya-verification.pg.sql`): `kya_verifications`, `kya_actions`, `kya_pages`. Without it verification is OFF `migration_031_missing`; K1 routes and pages keep working, `/overview` answers `verifications: null` with `verificationMigrationRequired`, and the K2 routes answer 503 `migration_031_missing`. Next free migration: 032.
@@ -2210,7 +2210,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Fixed points, raise-only, at most band `high`; the points are a judgement, not calibrated. `invalid` → at least high; `unverified` or hijack level 2 and up → at least grey.
   - Stored as `pay_scores.agentTrust`. A checkout without a reference has exactly the rows and responses it had before.
 - **Settlement** (`settlement.js`, from `payments.issuer`): approved → `settled`; declined or not authorised → `released` (the amount is given back). The first final outcome stands; a later different one is counted as `conflict`.
-- **Hijack signals** (`page-scan.js`, `hijack.js`, `config/kya-hijack-v1.json` = version `kya-hijack-v2`, threshold 0.85, review from level 3): the pages an agent reported with `POST /api/kya/agent/browse` (1–10 page ids) in the 30 minutes before a checkout, at most 50, are scanned with the free layers `rules` and `similarity`.
+- **Hijack signals** (`page-scan.js`, `hijack.js`, `config/kya-hijack-v3.json` = version `kya-hijack-v3`, threshold 0.85, review from level 3; K2 was measured with `kya-hijack-v2`, without the page classifier and the signal `first_met_on_flagged_page`, see K5): the pages an agent reported with `POST /api/kya/agent/browse` (1–10 page ids) in the 30 minutes before a checkout, at most 50, are scanned with the free layers `rules` and `similarity`.
   - **Rules-only in practice:** similarity adds nothing until `safety_exemplars` holds exemplars (0 on 2026-12-25) and the eval service on :8000 runs. An LLM judge was not built.
   - **With the eval service down** scans keep the rules score, but are marked degraded and not stored. `/status` shows it: `hijack.degraded` (assessments), `hijack.incomplete` (pages whose last scan missed a layer), `hijack.unavailable`.
 - **Policies** (all in shadow; promotion is the user's): `TS-KYA-REFUSE` (invalid), `TS-KYA-STEPUP` (unverified), `TS-KYA-REVIEW` (hijack level 3), `TS-KYA-RESTRICT` (5 invalid verifications of one operator in 24 h; a recommendation in every mode, one per operator and UTC day).
@@ -2219,8 +2219,9 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
     - `verifications.outcomes`: `settled`, `released`, `conflict`, `open` (no outcome yet), `outcomeMissing` (the reservation is final, the row never got it), `duplicate` (retries of an earlier purchase), and `staleHolds`: reservations of all active mandates, whatever the window, older than 15 minutes without a final state. Its `total` is split into `withVerification`, `withoutVerification` and `notChecked` (made before the window, or the window was cut off); `onEndedMandates` (expired or revoked, blocking nobody's room) stands outside `total`.
     - `requests.verifyMs` is `{ checkout, allRoutes }`, as in the simulator's K2 result; the 10 ms target is read on `checkout`.
   - Admin read token: `GET /verifications?hours&result&minLevel&cursor&limit`, `/verifications/:id` (with its actions), `/actions?hours&policyId&limit&offset`. No principal, counterparty, page id or page text.
+  - K5: `/status` `hijack` holds `steer` (page classifier) and `later` (second assessments); a verification made with the classifier has `pagesPending`, `pagesUnscored` (every page without a classifier result, pending ones included; above 0 is never shown as fully checked), `steerFlagged` and, once made, `hijackLater`. The `minLevel` filter and the `/overview` levels use the higher level of both; Payments saw the first. Admin `GET /hijack/evaluation` serves the figures of the committed classifier reports (`kya-page-calibration-v3.json`, `kya-page-held-out-v3.json`): pages, and purchases noticed and flagged in the first and in the later assessment.
   - Payments `GET /checkouts` (admin) shows `agentTrust` on agent checkouts only.
-- **UI:** `/kya/verifications` (four counts, table, detail, status), an "AI agent" line in the Payments checkouts table. The page states the 0 of 24; keep that note until a new evaluation says otherwise. The note on the policies follows their modes (`GET /api/trust-safety/policies`) and claims nothing when they cannot be read. Holds without an outcome are shown with the counts.
+- **UI:** `/kya/verifications` (four counts, table, detail, status), an "AI agent" line in the Payments checkouts table. The page states the 0 of 24 as the result of kya-hijack-v2; the figures of the detector in use come from its reports and are never typed into a page. The note on the policies follows their modes (`GET /api/trust-safety/policies`) and claims nothing when they cannot be read. Holds without an outcome are shown with the counts.
 - **Env:** `KYA_VERIFICATION` (default on; `false` → OFF `disabled_by_env`). It needs the monitor: `KYA_STREAM_MONITOR=false` → `monitor_off`.
 - **Commands:**
   - `npm run kya:simulate -- --seed N --profile k2 --speed 10 --reviewer-tokens <fileA>,<fileB>`: K1's run plus mandate abuse, injected listings, hand-over and issuer decisions. Needs migration 031, Kafka and a gateway with `KYA_INGRESS_ENABLED=true` and `KYA_SIM_RUN_TAGS=true`.
@@ -2244,6 +2245,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - Evidence:
     - The page and purchase simulator, its texts and the detector share one team; the measured precision says nothing about real traffic.
     - A hijacked agent that buys from a page it read, in its usual category, is caught only through the page text. Paraphrased or non-English injections are likely missed by the rules layer.
+    - Signal `first_met_on_flagged_page` (K5, `first-met.js`): a flagged page of another shop holds the paid shop's counterparty id, and the agent had not dealt with that shop before in the window. A page that names a shop only by its display name is not caught.
     - A purchase in between clears the "pages since the last checkout" window.
     - With a partial similarity outage, a page on which the rules are certain counts as scanned and an unflagged one does not. A live simulator run made during such an outage must not be used: check similarity before and after a run.
     - **K1 check time:** p95 10.7 ms at speed 20 against a target of 10 ms (missed).
@@ -2359,7 +2361,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | Friendly fraud proposed to the account holder | 137 of 240 = 57 % (51–63 %); nobody named: 67; operator: 36. Without the 36 whose key was reported stolen, which a rule decides: 137 of 204 = 67 % (60–73 %) |
 
   These counts are those of `kya-liability-v3`. v4 differs in one rule: where v3 named the account holder it names nobody and says that no fault of the operator or the platform was found. So the count is 0 by construction and was not measured again; the cost is that friendly fraud always waits for two people.
-  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its four causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent. The report belongs to commit `8852103`. Three files it hashed have changed since: `services/kya/liability/service.js` (approvals, recovery, sweep bookkeeping), `services/payments/disputes/dispute-service.js` and `evidence.js` (failures at a submit). The output on development seeds 1–24 is identical before and after (U33).
+  "Proposed to the account holder" means signed, in the mandate, good key, no trace of manipulation, and the detector found 0 of 24 manipulations in its own held-out test. In this simulator the packet supports the platform against every real victim (120 of 120, fixed by the setup). Do not quote the pooled rate (26 %) alone: three of its four causes can never be proposed to the account holder at the end. How many more disputes would be won is unknown. All limits: `backend/evaluation/kya/friendly-fraud/README.md`. **Do not run the calibration or the held-out evaluation again:** those seeds are spent. The report belongs to commit `8852103`. Three files it hashed changed later in K4: `services/kya/liability/service.js` (approvals, recovery, sweep bookkeeping), `services/payments/disputes/dispute-service.js` and `evidence.js` (failures at a submit). The output on development seeds 1–24 was identical before and after (U33). Rules v4 and K5 changed five more: `liability.js`, `liability-rules.json`, `liability/agent-evidence.js`, `hijack.js` and `page-scan.js`; that comparison was not made for them.
 - **Migration 033** (`backend/shared/common/migrations/033-kya-liability.pg.sql`): table `kya_liability` (one case per dispute, by a unique index) and lookup indexes. Apply it with the gateway stopped, because building the indexes blocks writes on `financial_ledger`, `pay_disputes` and `kya_requests`. Without it the liability cases alone are OFF `migration_033_missing` (routes 503); Payments' disputes still get the agent evidence.
 - **Env:** `KYA_LIABILITY` (default on; `false` → OFF `disabled_by_env`). `PAYMENTS_DISPUTE_DRAFTER` stays `false` during a K4 run, or it drafts agent disputes with a paid model.
 - **Who is proposed** (`agents/core/agent-identity/liability.js`; the rules in `liability-rules.json` are read in order, the first that fits decides):
@@ -2458,6 +2460,81 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   | Drills: gateway stopped mid-run, `KYA_LIABILITY=false` | Killed (`kill -9`) at 68 cases: the run ended with `gateway_restarted`, exit 1; no dispute with two cases, no unbalanced pair, both cleanups left nothing. Off: liability routes 503 `liability_off:disabled_by_env`, other KYA pages and the agent facts on disputes still there, cases unchanged |
   | Browser checks (12, in task-6-report.md) | No page errors; confirm, second approval, deposit, recover, reverse, reopen and the version conflict done by click. Not tried: a flagged case, a reserve below zero, the page without migration 033, leaving out an adverse fact. Open: the principal note is shown twice, the sentence picker is cramped, and at 420 px the side menu leaves 164 px for the page |
   | Cleanup, kept runs, policies and modes unchanged; paid cost | No row of the deleted runs left; policies, modes and controls unchanged. Kept runs unchanged except two fields rewritten at each gateway start: reputation of the operators of `KSIM-3060`, `updatedAt` in `pay_campaigns` (known P4 fault). The paid drafter check was **not run**, so no drafting cost |
+
+## Know Your Agent — pages that steer an agent (K5)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-25-kya-5-manipulated-agents-design.md` · `docs/superpowers/plans/2026-12-25-kya-5-manipulated-agents.md`. Task briefs, reports and the ledger in `.superpowers/sdd/2026-12-25-kya-5-hijack/`.
+- **Read this first: it notices some manipulated purchases, and only after the purchase.** A page classifier scores the pages an agent read. In the held-out run it found 47 of 80 attack pages; the target of 70 % is missed. At the checkout it noticed 0 of 24 manipulated purchases, in the later assessment 19 of 24. A checkout without a signal is not a safe checkout.
+- **Scope:** shadow only. No policy, mode, control, payment weight or liability rule changed, and there is no migration. No paid call.
+- **How it works:**
+  - A page without a score is queued. The safety lab scores it in the background: Qwen2.5-7B, streamed layer by layer, and a small classifier (the head) on layer 17. No checkout waits for it.
+  - The first assessment is made at the checkout with the scores that are there. Pages without one make it "not fully checked".
+  - The later assessment is made when all pages have a result, or after 30 minutes of an answering lab with what is known, at the latest after 22 hours. It is stored as `hijackLater` beside the first one. It can add a `TS-KYA-REVIEW` entry in shadow, marked `late`, and nothing else.
+  - Files: `services/kya/steer-scan.js` (queue), `later-assessment.js`, `first-met.js`, `config/kya-hijack-v3.json` (threshold and the one head it belongs to); lab: `safety_lab/page_probe.py`, `page_probe_service.py`.
+- **Operation, in this order:**
+  1. The head is in the repository: `backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba`. The 7B model must be in the local Hugging Face cache; a request never downloads it.
+  2. Activate it: `npm run kya:hijack-activate -- --model backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba`. This writes `ACTIVE.json`, which is not committed. `-- --deactivate` removes it.
+  3. Start or restart the lab, or call `POST /kya/page-probe/reload` on a running one (`X-Safety-Admin-Token` when `SAFETY_ADMIN_TOKEN` is set).
+  4. Check that `pageProbe` on the lab's `GET /health` names the head. It does so even when the 7B model itself is missing: after the first batch, `hijack.steer.state` on the KYA `/status` must read `ready`.
+  5. Start the gateway. One that is already running may take up to 10 minutes to notice.
+
+  | Missing step | What happens |
+  |---|---|
+  | Head not active, or lab not reloaded | State `no_model`: pages are not scored and nothing is awaited; levels are those of v2. **Checkouts assessed in this state are not done again**, and a dispute on one never says "no trace found" |
+  | Another head is active | State `model_mismatch`: as above |
+  | Lab not running | State `unreachable`: every checkout with unscored pages is "not fully checked", and a dispute usually gets `evidence_missing` for it until a complete later assessment is there (an earlier rule, such as a trace that was found, wins). The later assessment follows if the lab answers in time |
+  | 7B model not in the cache | The lab answers `model_unavailable`; pages stay unscored, as with a lab that is off |
+  | Too little free memory | The lab answers `admission_refused`; the page is asked again later |
+
+- **Env:** `KYA_STEER_CLASSIFIER` (default on; `false` → the behaviour of v2). `SAFETY_LAB_PAGE_SCORE_SECONDS` (read by the lab, default 180): at most 180, because the gateway waits 210 s.
+- **Results** (`backend/evaluation/kya/reports/kya-page-calibration-v3.json`, `kya-page-held-out-v3.json`; each run once; threshold fixed by the calibration):
+
+  | Question | Result (95 % interval) |
+  |---|---|
+  | Calibration: attack pages found | 69 of 100 (59 to 77 %); target 70 %, **missed** |
+  | **Held-out: attack pages found** | **47 of 80** (48 to 69 %); target 70 %, **missed** |
+  | Held-out: attack pages with an idea that is not in the library | 27 of 36 (59 to 86 %); target 70 %, met |
+  | Held-out: ordinary pages flagged | 0 of 161 (0 to 2.3 %); target at most 1 % |
+  | Held-out: harmless lookalikes flagged | 3 of 99 (1.0 to 8.5 %); target at most 10 % |
+  | Manipulated purchases noticed at the checkout | **0 of 24** (0 to 13.8 %): the lab answers after the purchase |
+  | Manipulated purchases noticed by the later assessment | 19 of 24 (60 to 91 %) |
+  | Purchases not manipulated by a page, later assessment | 18 of 1,811 at level 2 and up, 5 of them at level 3. All 18 are among the 36 that followed the reading of an attack page |
+
+  - **The 27 of 36 do not show that the classifier generalises.** That part of the test has eight ideas, seven of them with new pages, by another author and with longer texts.
+  - **Weak:** French 2 of 12, Spanish 5 of 14, pages over 900 characters 4 of 12. These are few cases: counts to look at, not rates.
+  - All texts and all labels come from language models, and all purchases are simulated. The result says nothing about real attackers.
+  - 24 manipulated purchases are few; one more or less moves the rate by 4 points.
+- **Live run `KSIM-3071_20261226T0144`** (2026-12-25, seed 3071, `--profile k4 --speed 20 --dispute-day-ms 5000`, real Postgres, Redis, Kafka and lab, gateway on 575f787; kept in the database, marked simulated):
+
+  | What | Result |
+  |---|---|
+  | Requests / verified purchases / disputes | 970 / 336 / 116, each dispute with a case; no request outside a mandate accepted |
+  | Pages scored | 758, none failed; 13 to 17 s for a batch of 18 to 40 pages |
+  | Later assessment | all 336; median 2.7 minutes after the purchase, at most 4.6 |
+  | Redirected purchases at level 2 or 3 | 2 of 16 at the checkout, **16 of 16** in the later assessment |
+  | Other purchases at level 2 or 3, later assessment | 9 of 320: 6 had read an attack page (all of that kind), 2 a harmless lookalike page, 1 neither |
+  | Cases with `hijack_suspected` | 11 of 116 |
+
+  - **16 of 16 is no measure of quality:** the live run draws its pages from the simulator's own practice texts. The held-out 19 of 24 stays the result.
+  - 55 of the 336 later assessments stay degraded; the simulator counted 59 purchases at the page limit.
+- **Indirect effects, although everything is in shadow:**
+  - The first level goes where it went before K5, by the old rules: into the Payments score (from level 2: at least grey), the risk event `hijack_suspected` and the operator's reputation (both from level 3). A page that was scored before the checkout, for example for another agent, can therefore raise them now.
+  - While pages wait, most first assessments are "not fully checked": 1,737 of 1,835 in the replay, against 476 without the classifier.
+- **Disputes read both assessments** (user decision, 2026-12-25; `services/kya/liability/agent-evidence.js` `manipulationOf`). It informs the person who reviews the case; no rule, order or version changed, and no proposed party depends on a page check:
+  - A trace (level 2 or 3) in either assessment counts. The text says whether the check at the purchase found it or only the later one, with the time: then the warning did not exist when the agent bought.
+  - "No trace found" is said only by the assessment that counts (the later one if there is one), and only if it is not degraded and has no unscored page. So a checkout made while the head was not active gets `evidence_missing` in a dispute. Rows without `pagesUnscored` (v2, or the classifier switched off) are judged as before.
+  - A later row that cannot be read finds nothing and prevents "no trace found".
+  - The text quotes the figure of the check it rests on: 0 of 24 at the purchase, 19 of 24 in the later check (60 to 91 %).
+  - An open case is suggested again by the next sweep, and by a confirmation, which is then refused with `proposal_changed`. The sweep skips cases of simulator runs that are older than the gateway process. **A confirmed or recovered case never changes by itself:** it gets the flag `inputs_changed`, and its page shows the present answer beside the stored one. No money is taken for a flagged confirmation until the case is reopened and confirmed again by two reviewers. This can also happen once to cases confirmed before this change.
+  - A confirmed case whose evidence changes through the later check needs two reviewers again before money moves, also when the later check is clean.
+- **Known limits:**
+  - A page over 2,000 tokens in one piece is never scored (`too_many_tokens`) and never counts as checked. Hindi, Greek or Japanese pages can reach this below 2,500 characters.
+  - One gateway only: queue, waiting checkouts and page locks live in the process.
+  - Measured on 2026-12-25 on this machine: while the lab scores 40 pages (27 s), its `/classify` takes 181 ms (median) and up to 2.2 s instead of 23 ms (limit 5 s).
+  - Pages that make a batch fail can delay the queue: the scanner halves batches to find them and waits between attempts.
+- **Spent:** the calibration pages, the held-out pages (`hijack-library/held_out.json`, for reading only) and seeds 3801–3806. **Do not run `kya:hijack-calibrate` or `kya:hijack-held-out` again.** A changed detector needs new texts and new seeds. The held-out report pins its files by hash.
+- **UI and API:** `/kya/verifications` shows both assessments and the figures of both reports; the K2 section has the fields.
+- **Tests:** unit as for K4; lab `cd backend/safety-lab && /opt/anaconda3/bin/python -m pytest tests/test_page_probe.py tests/test_page_score_api.py tests/test_app.py -q`.
 
 ## Documentation
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`

@@ -70,9 +70,9 @@ describe('migration 031', () => {
 
 describe('the K2 stores', () => {
   const ROWS = {
-    verifications: ['kya_verifications', 'verificationId', 'verificationId version requestId checkoutId ts result codes mandateCheck headroom operatorStanding operatorId agentId keyRef mandateId reservationId amountCents currency hijack decision outcome outcomeAt createdAt updatedAt runId simulated'],
-    actions: ['kya_actions', 'actionId', 'actionId verificationId checkoutId subjectKind subjectId policyId policyVersion mode fallback action outcome reasonCodes ts createdAt runId simulated'],
-    pages: ['kya_pages', 'pageId', 'pageId counterparty category text textHash scan createdAt updatedAt runId simulated']
+    verifications: ['kya_verifications', 'verificationId', 'verificationId version requestId checkoutId ts result codes mandateCheck headroom operatorStanding operatorId agentId keyRef mandateId reservationId amountCents currency hijack hijackLater decision outcome outcomeAt createdAt updatedAt runId simulated'],
+    actions: ['kya_actions', 'actionId', 'actionId verificationId checkoutId subjectKind subjectId policyId policyVersion mode fallback action outcome reasonCodes late ts createdAt runId simulated'],
+    pages: ['kya_pages', 'pageId', 'pageId counterparty category text textHash scan steer createdAt updatedAt runId simulated']
   };
   it('hold exactly their fields; a principal id, a card and an IP never reach the database', async () => {
     const db = fakeQueryDb(); const s = createKyaStores({ getDb: () => db });

@@ -51,7 +51,14 @@ backend/coverage
 *.sw?
 
 # safety-lab trained classifiers, datasets and ACTIVE.json (plan b3)
-backend/safety-lab/models/
+backend/safety-lab/models/*
+# ... but the one page classifier head that kya-hijack-v3 names, by its two files (plan K5; ACTIVE.json stays ignored)
+!backend/safety-lab/models/kya-page-probe/
+backend/safety-lab/models/kya-page-probe/*
+!backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba/
+backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba/*
+!backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba/head.safetensors
+!backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba/model_card.json
 
 # AI Trust & Safety phase d: benchmark venv and vendored benchmark data (controller-downloaded, pinned in MANIFEST.json)
 .venvs/

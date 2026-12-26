@@ -14,8 +14,10 @@ const KIND = {
   counts: (v) => v && typeof v === 'object' && !Array.isArray(v),
   latency: (v) => v && typeof v === 'object' && !Array.isArray(v)
 };
+/** A kind that is itself a list of keys: a part within a part. */
 function pick(kind, v) {
   if (v === null) return null;
+  if (typeof kind === 'object') return KIND.counts(v) ? whitelist(v, kind) : undefined;
   if (!KIND[kind](v)) return undefined;
   if (kind === 'reason') return publicReason(v);
   if (kind === 'failure') return publicCode(v);
@@ -57,12 +59,19 @@ export const SETTLEMENT_STATUS_KEYS = Object.freeze({
   unchanged: 'count', conflict: 'count', notFound: 'count', failed: 'count', lastFailureCode: 'failure',
   retried: 'count', retryDropped: 'count', reconciled: 'count', sweepTruncated: 'count', retryPending: 'count', issuerReady: 'bool'
 });
+/** Plan K5 Task 5. `state`: what the safety lab said last; `never_seen`: no answer yet; `failing`: it answers, but the last batch failed. `failed`: pages it could not score; `dropped`: pages the full queue let go. */
+const STEER_KEYS = Object.freeze({
+  version: 'code', modelId: 'code', state: 'code', queued: 'count', scored: 'count', flagged: 'count', failed: 'count', dropped: 'count',
+  lastBatch: Object.freeze({ at: 'ts', pages: 'count', windows: 'count', ms: 'count' }), lastFailureCode: 'failure'
+});
+/** Checkouts assessed again: `scored` with all results, `waited` without; `raised`: now at the review level, before not. */
+const LATER_KEYS = Object.freeze({ waiting: 'count', scored: 'count', waited: 'count', raised: 'count', expired: 'count', dropped: 'count', truncated: 'count', failed: 'count', lastFailureCode: 'failure' });
 /** `enabled` and `reason` are the verification's: without it nothing is assessed. `degraded`: assessments that could not read,
  *  find or scan everything; `unavailable`: scans that no layer answered; `incomplete`: pages whose last scan missed a layer, so
  *  its result was not stored. */
 export const HIJACK_STATUS_KEYS = Object.freeze({
-  enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', pagesUnknown: 'count',
-  scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure'
+  enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', notFullyChecked: 'count', pagesUnknown: 'count',
+  scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure', steer: STEER_KEYS, later: LATER_KEYS
 });
 /** Plan K3. `available`: a checkout would get numbers now; if not, `unavailableReason`. `lateEvents`: events more than a minute old when they came; if it keeps
  *  growing while the stream catches up, a partition lags or a producer's clock is behind. `ok`, `partial`, `unavailable`: what the observed checkouts were answered. `modelRowsFailed`:
@@ -94,13 +103,16 @@ export const LIABILITY_STATUS_KEYS = Object.freeze({
   enabled: 'bool', reason: 'reason', statusError: 'failure', proposed: 'count', refreshed: 'count', confirmed: 'count', recovered: 'count', reversed: 'count', reopened: 'count', adopted: 'count', attention: 'count',
   riskEventsFailed: 'count', riskEventsCapped: 'count', reserveNegative: 'count', sweeps: 'count', sweepFailed: 'count', lastFailureCode: 'failure'
 });
-/** The detector and its page scanner as one component, or null without them. */
-export function hijackStatus({ hijack = null, scanner = null } = {}) {
+/** The detector, its page scanner, the page classifier and the later assessments as one component, or null without the first two. */
+export function hijackStatus({ hijack = null, scanner = null, steer = null, verification = null } = {}) {
   if (!hijack && !scanner) return null;
   return {
     status() {
       const h = hijack?.status() ?? {}; const s = scanner?.status() ?? {};
-      return { ...s, incomplete: scanner?.waiting?.size, ...h, lastFailureCode: h.lastFailureCode ?? s.lastFailureCode ?? null };
+      return {
+        ...s, incomplete: scanner?.waiting?.size, ...h, lastFailureCode: h.lastFailureCode ?? s.lastFailureCode ?? null,
+        ...(steer ? { steer: steer.status() } : {}), ...(verification?.later ? { later: verification.later.status() } : {})
+      };
     }
   };
 }

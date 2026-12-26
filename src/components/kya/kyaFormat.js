@@ -45,8 +45,8 @@ export const spentRatio = (spent, cap) => (cap > 0 && Number.isFinite(spent) ? M
 export const codesText = (codes) => (Array.isArray(codes) && codes.length ? codes.join(', ') : '—')
 
 // ---- verifications (plan K2)
-/** The result of the one held-out evaluation, unsoftened. Change it only with a new evaluation. */
-export const HIJACK_NOTE = 'Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.'
+/** The result of the held-out evaluation of kya-hijack-v2, unsoftened. The figures of the detector in use come from its reports (DetectorFigures.jsx). */
+export const HIJACK_NOTE = 'The earlier detector kya-hijack-v2 found 0 of 24 simulated hijacks in its held-out test. A clear result here is not proof of safety.'
 export const SHADOW_NOTE = 'All four KYA policies only record what they would have done (shadow): no checkout is refused, held or sent to review by them, and no operator is restricted.'
 /** Mirrors services/kya/policies/kya-pack.js KYA_POLICY_IDS (pinned equal by ui-kya-format.test.js). */
 export const KYA_POLICIES = Object.freeze(['TS-KYA-REFUSE', 'TS-KYA-STEPUP', 'TS-KYA-REVIEW', 'TS-KYA-RESTRICT'])

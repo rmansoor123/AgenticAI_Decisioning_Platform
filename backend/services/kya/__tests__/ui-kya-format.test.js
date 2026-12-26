@@ -6,12 +6,15 @@ import { KYA_POLICY_IDS } from '../policies/kya-pack.js';
 import { STATUS_CLASS, VERDICT_CLASS, ANALYST_REASONS as UI_REASONS, ACTIONS_FOR, CODE_TEXT, fmtCents, spentRatio, codesText, errorText, needsConfirm, actionResultText, actionErrorNote, scopeText, PAGE_SIZE, pageInfo, CONFIRM_TEXT, operatorsPath, emptyRequestsText, keyBadge, headroomText, hijackText, outcomeText, verificationsPath, DECISION_TEXT, HIJACK_NOTE, SHADOW_NOTE, KYA_POLICIES, policyModeNote } from '../../../../src/components/kya/kyaFormat.js';
 import { ANALYST_REASONS, OPERATOR_STATUSES } from '../constants.js';
 import { KYA_CODES } from '../public-codes.js';
+import { SIGNAL_TEXT } from '../../../../src/components/kya/kyaCodes.js';
+import { HIJACK_SIGNALS } from '../../../agents/core/agent-identity/hijack-signals.js';
 import { MANDATE_VIEW_STATUSES } from '../views.js';
 import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js';
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
 const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'components/kya/KyaPager.jsx', 'components/kya/kyaActions.js', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx',
-  'components/kya/VerificationTiles.jsx', 'components/kya/VerificationsTable.jsx', 'components/kya/VerificationDetail.jsx', 'pages/kya/KyaVerifications.jsx'];
+  'components/kya/VerificationTiles.jsx', 'components/kya/VerificationsTable.jsx', 'components/kya/VerificationDetail.jsx', 'pages/kya/KyaVerifications.jsx',
+  'components/kya/detectorFormat.js', 'components/kya/KyaStat.jsx', 'components/kya/DetectorStatus.jsx', 'components/kya/DetectorFigures.jsx', 'components/kya/HijackComparison.jsx', 'components/kya/AgentChecks.jsx'];
 
 describe('KYA UI helpers', () => {
   it('colour every operator, key and mandate status and every verdict', () => {
@@ -101,6 +104,10 @@ describe('KYA UI helpers', () => {
     expect([outcomeText({ outcome: 'settled' }), outcomeText({ outcome: null, reservationId: 'KRS-A' }), outcomeText({ outcome: null, reservationId: null })]).toEqual(['settled', 'open', '—']);
     expect(Object.keys(DECISION_TEXT)).toEqual(['submit', 'refuse', 'confirm', 'duplicate']);
   });
+  it('every hijack signal has a sentence, and no other', () => {
+    expect(Object.keys(SIGNAL_TEXT)).toEqual([...HIJACK_SIGNALS]);
+    for (const t of Object.values(SIGNAL_TEXT)) expect(t).toMatch(/^[A-Z].{30,}\.$/);
+  });
   it('the policy note follows the modes the server gives; without all four it claims nothing', () => {
     expect([...KYA_POLICIES].sort()).toEqual(Object.values(KYA_POLICY_IDS).sort());
     const list = (over = {}) => [{ policyId: 'TS-PAY-3DS', mode: 'block' }, ...KYA_POLICIES.map(policyId => ({ policyId, mode: over[policyId] ?? 'shadow' }))];
@@ -118,7 +125,7 @@ describe('KYA UI helpers', () => {
     for (const unknown of [null, undefined, {}, [], list().slice(0, -1), list().map(({ policyId }) => ({ policyId })), list({ 'TS-KYA-REFUSE': 'new_mode' })]) expect(policyModeNote(unknown)).toMatch(/modes of the four KYA policies are not known/);
   });
   it('says what the evaluation found, and that the policies only record', () => {
-    expect(HIJACK_NOTE).toBe('Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.');
+    expect(HIJACK_NOTE).toBe('The earlier detector kya-hijack-v2 found 0 of 24 simulated hijacks in its held-out test. A clear result here is not proof of safety.');
     expect(SHADOW_NOTE).toMatch(/four KYA policies only record/);
   });
   it('builds only the documented query', () => {

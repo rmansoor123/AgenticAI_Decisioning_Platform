@@ -38,7 +38,7 @@ export function liabilityRuleCard({ dir } = {}) {
       ...(metrics.status === 'available'
         ? [evaluation.principal.text, 'Because of that result the rules do not suggest the account holder any more. The counts are those of the version before.']
         : ['The rules do not suggest the account holder: they cannot tell a real victim from somebody who denies their own purchase. The counts of the reserved test are not available here.']),
-      `The rules cannot tell a manipulated agent from one that was not: the check for manipulation found ${detector.found} of ${detector.of} manipulated purchases in its reserved test.`,
+      `The rules cannot tell a manipulated agent from one that was not: the check for manipulation (${detector.version}) found ${detector.found} of ${detector.of} manipulated purchases in its reserved test.`,
       'Nobody is named when records are missing, late or contradict each other. That is a result, not a failure, and it is no finding in favour of anybody.',
       'Evidence that supports the purchase says that the signatures and the mandate fit. It says nothing about manipulation.',
       "That a key was compromised is the operator's own report, and the time of a theft is not stored.",

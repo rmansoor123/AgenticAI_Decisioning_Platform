@@ -4,7 +4,7 @@
 // request signed by the operator's own agent, and the result is only a recommendation.
 import { readFileSync } from 'fs';
 import { TRUST_RESULTS, classOf } from '../../agents/core/agent-identity/reason-codes.js';
-import { HIJACK_SIGNALS } from '../../agents/core/agent-identity/verification.js';
+import { HIJACK_SIGNALS } from '../../agents/core/agent-identity/hijack-signals.js';
 import { deepFreeze } from '../ato/constants.js';
 import { KYA_POLICIES, KYA_POLICY_IDS as P } from './policies/kya-pack.js';
 

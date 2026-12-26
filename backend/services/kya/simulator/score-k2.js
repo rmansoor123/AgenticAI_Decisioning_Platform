@@ -4,7 +4,8 @@
 // hand-over, every page read its row, every decision its outcome; a zero where a plan always has something is a problem, and a
 // run with a problem is incomplete. Hijack signals and false positives are measured: neither the exit code nor whether a run counts
 // depends on them, only on whether the assessments worked.
-import { HIJACK_SIGNALS, MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
+import { HIJACK_SIGNALS } from '../../../agents/core/agent-identity/hijack-signals.js';
+import { MANDATE_CODES } from '../../../agents/core/agent-identity/verification.js';
 import { HIJACK_CONFIG } from '../hijack.js';
 import { textHashOf } from '../page-scan.js';
 import { PAYMENTS_CURRENCY } from '../constants.js';

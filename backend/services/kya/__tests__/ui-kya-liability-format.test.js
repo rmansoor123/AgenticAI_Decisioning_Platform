@@ -206,13 +206,26 @@ describe('honest at the point of decision', () => {
     const t = text(CaseFacts, { c, evaluation: EVALUATION }); expect(t).toMatch(/100\.00 USD/); expect(t).toMatch(/not available/); expect(t).toMatch(/not the account of the mandate/i); expect(t).toMatch(/say nothing about manipulation/);
     expect(text(CaseFacts, { c: aCase('operator', { agentFacts: null }), evaluation: EVALUATION })).toMatch(/could not be read/);
   });
+  it('changed evidence: what the rules say now stands beside what the case rests on, and the decision stays', () => {
+    const present = { party: null, rule: 'hijack_suspected', version: 'v', codes: [], text: 'NEW TEXT', facts: [], unknown: [note('payment_outcome_not_seen')], limits: [note('manipulation_trace_found')] };
+    const t = text(CaseFacts, { c: confirmed('operator', { evidence: 'changed', present }), evaluation: EVALUATION });
+    expect(t).toMatch(/On the evidence as it is now.*changes nothing that a person decided.*Would suggest nobody\. NEW TEXT.*steered this purchase.*Confirmed: the agent's operator/is);
+    expect(text(CaseFacts, { c: confirmed('operator', { present: null }), evaluation: EVALUATION })).not.toMatch(/as it is now/);
+  });
+  it('a later page check that is still open is said beside the suggestion', () => {
+    const show = (laterCheckOpen) => text(CaseFacts, { c: aCase('nobody', { laterCheckOpen }), evaluation: EVALUATION });
+    expect(show(true)).toMatch(/later page check of this purchase has not been made yet/); for (const v of [false, null, undefined]) expect(show(v)).not.toMatch(/not been made yet/);
+  });
   it('money states are said as they are', () => {
     const show = (over) => text(CaseFacts, { c: recovered(over), evaluation: EVALUATION });
     expect(show({ reserve: { balanceCents: null } })).toMatch(/Reserve.*cannot be read \(this is not 0\)/); expect(show({ reserve: { balanceCents: -500 } })).toMatch(/-5\.00 USD.*below zero/s);
     expect(show({ evidence: 'changed' })).toMatch(/evidence has changed since/i); expect(show({ evidence: 'not_read' })).toMatch(/could not be compared/i);
     expect(show({ dispute: null })).toMatch(/dispute could not be found/i);
     const half = recovered(); half.recovery.reversal = { status: 'pending', reviewerId: 'caz', reasonCode: 'appeal_upheld' }; expect(text(CaseFacts, { c: half, evaluation: EVALUATION })).toMatch(/reversal of 49\.99 USD was started by caz, but it is not finished/);
-    for (const code of ['recovery_basis_gone', 'inputs_changed', 'reserve_negative', 'recovery_amount_changed', 'recovery_posting_unexpected', 'recovery_posting_missing', 'reversal_half_posted']) expect(show({ attention: code, attentionCodes: [code] })).toContain(CODE_TEXT[code]);
+    for (const code of ['recovery_basis_gone', 'reserve_negative', 'recovery_amount_changed', 'recovery_posting_unexpected', 'recovery_posting_missing', 'reversal_half_posted']) expect(show({ attention: code, attentionCodes: [code] })).toContain(CODE_TEXT[code]);
+    const changed = { attention: 'inputs_changed', attentionCodes: ['inputs_changed'] }; const taken = /money was already taken; reverse the recovery if it was wrong/;
+    for (const t of [show(changed), text(LiabilityTable, { rows: [recovered(changed)], disputesRead: true, openId: null, onOpen: () => {}, evaluation: EVALUATION })]) { expect(t).toMatch(taken); expect(t).not.toMatch(/reopen the case/); }
+    expect(text(CaseFacts, { c: confirmed('operator', changed), evaluation: EVALUATION })).toContain(CODE_TEXT.inputs_changed);
   });
   it('the recovery dialog always names the amount, the operator and what the reserve holds now and afterwards', () => {
     const t = text(RecoverText, { c: confirmed() }); for (const x of ['Take 49.99 USD', 'KOP-AAAAAAAAAAAAAAAA', '100.00 USD now', '50.01 USD afterwards']) expect(t).toContain(x);

@@ -405,7 +405,9 @@ describe('the overview under a slow or failing store', () => {
     return d;
   }
   const pause = (ms) => new Promise(r => setTimeout(r, ms));
-  const over = (db, opts = {}) => serve(on(createKyaStores({ getDb: () => db, readTimeoutMs: 20 })), opts);
+  const over = (db, { readTimeoutMs = 20, ...opts } = {}) => serve(on(createKyaStores({ getDb: () => db, readTimeoutMs })), opts);
+  /** For what is about the order and not the time: a busy machine needs seconds for reads of a millisecond. */
+  const PATIENT_MS = 60000;
   const DOWN = { status: 503, body: { success: false, error: 'overview_unavailable' } };
 
   it('after a failure no window reads anything for 15 s, then it loads again', async () => {
@@ -435,12 +437,12 @@ describe('the overview under a slow or failing store', () => {
   });
   it('five windows at once: one load after the other, at most 4 reads at a time', async () => {
     const db = database(async () => { await pause(1); return []; });
-    const s = await over(db);
+    const s = await over(db, { readTimeoutMs: PATIENT_MS, overviewWaitMs: PATIENT_MS });
     const all = await Promise.all([...HOURS, ...HOURS].map(h => s.call(`/overview?hours=${h}`)));
     expect(all.map(r => [r.status, r.body.data?.hours])).toEqual([...HOURS, ...HOURS].map(h => [200, h]));
     expect([db.started, db.most]).toEqual([17 * 5, 4]);
     await s.close();
-  });
+  }, PATIENT_MS);
   it('a store that never answers: the abandoned reads are never added to, however often it is asked', async () => {
     let t = NOW; const waiting = [];
     const db = database(() => new Promise(r => { waiting.push(r); }));

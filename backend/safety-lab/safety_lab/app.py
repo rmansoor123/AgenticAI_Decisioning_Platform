@@ -1,25 +1,30 @@
 """safety-lab — native FastAPI service (Apple MPS) serving the constitutional classifier and the NLI
 cross-encoder (AI Trust & Safety b3) and the white-box sentinel: Qwen2.5-1.5B-Instruct probes and attention
 (/whitebox/score, /whitebox/inspect, /whitebox/reload; phase c1), and native-mode generation (`/native/generate`) and
-steering bundles (`/steering/reload`; phase c2a). Loopback only: the launcher
+steering bundles (`/steering/reload`; phase c2a), and the page classifier of Know Your Agent (/kya/page-score,
+/kya/page-probe/reload; plan K5). Loopback only: the launcher
 (safety_lab/__main__.py, defaults 127.0.0.1:8300) refuses any non-loopback --host. Run (from backend/safety-lab):
   /opt/anaconda3/bin/python -m safety_lab
 """
 import asyncio
 import hmac
 import logging
+import signal
+import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from .classifier import POINTER_ERRORS, ClassifierService, NoActiveClassifier
-from .config import ADMIN_TOKEN, SENTINEL_SLOT_WAIT_SECONDS, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION, SENTINEL_KEY
+from .config import ADMIN_TOKEN, SENTINEL_SLOT_WAIT_SECONDS, IDLE_UNLOAD_SECONDS, MODELS_DIR, MPS_MEMORY_FRACTION, PAGE_SCORE_SECONDS, SENTINEL_KEY
 from .models import resolve_model_dir
 from .native import NATIVE_MAX_NEW_TOKENS, NativeService, mps_cap_bytes
 from .nli import NliInputError, NliService, resolve_nli_dir
+from .page_probe_service import PageProbeService, PageScoreError, local_page_model_dir, read_body, read_pages
 from .probes import INSPECT_MAX_CHARS, PROBE_LABELS, AddedTokenInData, NoActiveProbes, WhiteboxService, bounded_reason
 from .resources import (AdmissionRefused, LargeModelBusy, ModelManager, admit, apply_mps_memory_fraction,
                         available_memory_bytes, mps_memory, pick_device, total_memory_bytes)
@@ -28,7 +33,8 @@ from .sentinel import resolve_sentinel_dir
 from .steering import STEERING_VECTORS, SteeringService
 
 log = logging.getLogger("safety-lab")
-ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload", "POST /sae/reload")
+ADMIN_ROUTES = ("POST /classifier/reload", "POST /whitebox/reload", "POST /whitebox/inspect", "POST /steering/reload", "POST /sae/reload",
+                "POST /kya/page-probe/reload")
 
 
 async def sweep_forever(manager, interval):
@@ -40,6 +46,29 @@ async def sweep_forever(manager, interval):
                 log.info("[safety-lab] unloaded idle model %s", name)
         except Exception:  # noqa: BLE001 - the sweep must outlive any single failure
             log.exception("[safety-lab] idle-unload sweep failed; will retry")
+
+
+@contextmanager
+def on_shutdown_signal(callback):
+    """Calls back at SIGTERM or SIGINT, ahead of the server's own handler: uvicorn ends the lifespan only after the last request is
+    answered, which is too late to stop one. Without effect outside the main thread (tests)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+
+    def handler(signum, frame):
+        callback()
+        before[signum](signum, frame)
+
+    installed = [sig for sig, old in before.items() if callable(old)]      # no server handler: the default must still end the process
+    for sig in installed:
+        signal.signal(sig, handler)
+    try:
+        yield
+    finally:
+        for sig in installed:
+            signal.signal(sig, before[sig])
 
 
 class AdmissionCheckRequest(BaseModel):
@@ -82,13 +111,21 @@ class NativeGenerateRequest(BaseModel):
 def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_memory_bytes, clock=time.monotonic,
                idle_seconds=IDLE_UNLOAD_SECONDS, mps_fraction=MPS_MEMORY_FRACTION, admin_token=ADMIN_TOKEN,
                nli_dir_fn=resolve_nli_dir, sentinel_dir_fn=resolve_sentinel_dir, native_dir_fn=resolve_model_dir,
-               mps_cap_fn=mps_cap_bytes, warm=True, background=True) -> FastAPI:
+               mps_cap_fn=mps_cap_bytes, page_dir_fn=local_page_model_dir, page_score_seconds=PAGE_SCORE_SECONDS,
+               warm=True, background=True) -> FastAPI:
     if not admin_token:
         log.warning("[safety-lab] SAFETY_ADMIN_TOKEN is not set: %s are open to any local caller; "
                     "set it in the repo-root .env", ", ".join(ADMIN_ROUTES))
     device = device or pick_device()
     applied_fraction = apply_mps_memory_fraction(mps_fraction, device=device)
-    manager = ModelManager(idle_seconds=idle_seconds, available_fn=available_fn, clock=clock)
+    page_probe = PageProbeService(models_root, device, available_fn=available_fn, dir_fn=page_dir_fn,
+                                  budget_seconds=page_score_seconds, clock=clock)
+
+    def free_for_loads():
+        """Free memory without what a running page batch was admitted for. Bytes it already holds count twice: rather one load refused."""
+        return int(available_fn()) - page_probe.pending_bytes
+
+    manager = ModelManager(idle_seconds=idle_seconds, available_fn=free_for_loads, clock=clock)
     classifier = ClassifierService(manager, models_root, device)
     try:
         classifier.reload()
@@ -114,6 +151,10 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
         log.warning("[safety-lab] SAE disabled: %s", bounded_reason(e))
     whitebox.attach_sae(sae)
     native = NativeService(manager, whitebox, steering, device, dir_fn=native_dir_fn, mps_cap_fn=mps_cap_fn)
+    try:
+        page_probe.reload()
+    except Exception:  # noqa: BLE001 - a bad page probe pointer never stops the lab
+        log.warning("[safety-lab] page probe ignored: invalid_active_pointer")
 
     def warm_models():
         # The sentinel (~2.9 GiB) is warmed only when a probe bundle is active: without one the layer is a no-op.
@@ -134,7 +175,8 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             task = asyncio.create_task(sweep_forever(manager, interval))
         if warm:
             await asyncio.to_thread(warm_models)
-        yield
+        with on_shutdown_signal(page_probe.stop):
+            yield
         if task:
             task.cancel()
 
@@ -146,6 +188,7 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
     app.state.steering = steering
     app.state.sae = sae
     app.state.native = native
+    app.state.page_probe = page_probe
 
     def invalid_input(e, code=None):
         detail = {"error": "invalid_input", "message": str(e)[:200]}
@@ -166,13 +209,14 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
                 "memory": {"availableBytes": int(available_fn()), "totalBytes": total_memory_bytes(),
                            "mps": mps_memory() if device == "mps" else None},
                 "models": manager.snapshot(), "classifier": classifier.info(), "nli": nli.info(),
-                "steering": steering.info(), "sae": sae.info(), "native": native.info(), **whitebox.info()}
+                "steering": steering.info(), "sae": sae.info(), "native": native.info(),
+                "pageProbe": page_probe.info(), **whitebox.info()}
 
     @app.post("/admission/check")
     def admission_check(req: AdmissionCheckRequest):
         """Dry run of the admission rule (spec §11.2 integration test); loads nothing."""
         try:
-            return {"admitted": True, **admit("dry-run", req.sizeBytes, available_fn=available_fn)}
+            return {"admitted": True, **admit("dry-run", req.sizeBytes, available_fn=free_for_loads)}
         except AdmissionRefused as e:
             return {"admitted": False, **e.as_dict()}
 
@@ -323,5 +367,22 @@ def create_app(*, models_root=MODELS_DIR, device=None, available_fn=available_me
             except Exception as e:  # noqa: BLE001
                 raise unavailable(e)
         return {"classifier": classifier.info()}
+
+    @app.post("/kya/page-score")
+    async def page_score(request: Request):
+        """Scores web shop pages for attempts to steer an AI shopping agent. A batch takes seconds to minutes: outside the event loop."""
+        try:
+            body = await read_body(request.headers.get("content-type", ""), request.stream())
+            return await run_in_threadpool(lambda: page_probe.score(read_pages(body)))
+        except PageScoreError as e:
+            raise HTTPException(status_code=e.status, detail=e.detail) from None
+
+    @app.post("/kya/page-probe/reload")
+    def reload_page_probe(x_safety_admin_token: str | None = Header(default=None)):
+        require_admin(x_safety_admin_token)
+        try:
+            return {"pageProbe": page_probe.reload()}
+        except POINTER_ERRORS:           # the previous head keeps serving
+            raise HTTPException(status_code=409, detail={"error": "invalid_active_pointer"}) from None
 
     return app

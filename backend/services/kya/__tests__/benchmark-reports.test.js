@@ -4,7 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } from
 import { tmpdir } from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { REPORTS, REPORTS_DIR, readReport, reportView, benchmarkReports } from '../benchmark-reports.js';
+import { DETECTOR_TARGETS, PAGE_REPORTS, REPORTS, REPORTS_DIR, hijackEvaluation, readReport, reportView, benchmarkReports } from '../benchmark-reports.js';
+import { HIJACK_CONFIG } from '../hijack.js';
+import { LIMIT_PERCENT, outcomeOf } from '../../../evaluation/kya/hijack-classifier/threshold.js';
 import { KYA_K3_HELD_OUT_SEEDS, KYA_K3_BENCHMARK_SEEDS } from '../../../evaluation/kya/seeds.js';
 
 const temp = () => { const dir = mkdtempSync(path.join(tmpdir(), 'kya-reports-')); return { dir, url: pathToFileURL(`${dir}/`) }; };
@@ -51,5 +53,49 @@ describe('the whitelist', () => {
     expect(v.withoutDisclosedSeed.targets).toHaveLength(4);
     expect(v.lookalikes.perKind.office.raised.rate).toBe(raw.lookalikes.perKind.office.raised.rate);
     expect(v.model.measured.auc.value).toBe(raw.model.measured.auc.value);
+  });
+});
+
+describe('the figures of the page classifier (plan K5 Task 6)', () => {
+  const raw = JSON.parse(readFileSync(new URL(PAGE_REPORTS.calibration, REPORTS_DIR), 'utf8'));
+  const dirWith = (files) => { const { dir, url } = temp(); for (const [name, body] of Object.entries(files)) writeFileSync(path.join(dir, name), typeof body === 'string' ? body : JSON.stringify(body)); return url; };
+  it('belong to the detector in use, with the targets of the evaluation', () => {
+    expect(PAGE_REPORTS.calibration).toBe(HIJACK_CONFIG.steerCalibration.report);
+    expect(hijackEvaluation().detector).toBe(HIJACK_CONFIG.version);
+    expect([DETECTOR_TARGETS.ordinaryFlagged.atMost * 100, DETECTOR_TARGETS.lookalikesFlagged.atMost * 100]).toEqual([LIMIT_PERCENT.ordinary, LIMIT_PERCENT.lookalike]);
+    const least = DETECTOR_TARGETS.attacksFound.atLeast * 100;
+    expect([outcomeOf({ count: least, of: 100 }), outcomeOf({ count: least - 1, of: 100 })]).toEqual(['target_met', 'below_target']);
+  });
+  it('are those of the committed report; without a held-out report it says that there was no run', () => {
+    const { calibration, heldOut } = hijackEvaluation(dirWith({ [PAGE_REPORTS.calibration]: raw }));
+    expect(calibration.available).toBe(true);
+    for (const k of ['generatedAt', 'threshold', 'attacksFound', 'ordinaryFlagged', 'lookalikesFlagged', 'limits']) expect(calibration.report[k], k).toEqual(raw[k]);
+    expect(calibration.report.modelId).toBe(raw.head.modelId);
+    expect([calibration.met, heldOut]).toEqual([{ attacksFound: false, ordinaryFlagged: true, lookalikesFlagged: true }, { available: false, reason: 'not_run' }]);
+  });
+  it('serve no page id, family, hash or other field', () => {
+    const json = JSON.stringify(hijackEvaluation(dirWith({ [PAGE_REPORTS.calibration]: { ...raw, text: 'PLANTED', attacksFound: { ...raw.attacksFound, text: 'PLANTED' } } })));
+    expect(json).not.toMatch(/PLANTED|"cal-|sha256|byFamily|highestHarmless/i);
+  });
+  it('the held-out report brings the purchases: noticed and flagged by mistake, at the checkout and later, nothing else of them', () => {
+    const own = JSON.parse(readFileSync(new URL(PAGE_REPORTS.heldOut, REPORTS_DIR), 'utf8'));
+    const { heldOut, calibration } = hijackEvaluation();
+    const of = (part) => ({ manipulatedNoticed: own.purchases.withClassifier[part].fromLevel2.manipulatedNoticed, othersFlagged: own.purchases.withClassifier[part].fromLevel2.honestFlagged });
+    expect(heldOut.report.purchases).toEqual({ first: of('firstAssessment'), later: of('laterAssessment') });
+    expect(calibration.report).not.toHaveProperty('purchases');
+    const planted = structuredClone(own);
+    planted.purchases.withClassifier.laterAssessment.fromLevel2.manipulatedNoticed.text = 'PLANTED';
+    expect(JSON.stringify(hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: planted })))).not.toMatch(/PLANTED|perSeed|honestByKind|"att-/);
+    for (const spoil of [(p) => { p.laterAssessment.fromLevel2.honestFlagged.count = -1; }, (p) => { delete p.firstAssessment; }]) {
+      const bad = structuredClone(own); spoil(bad.purchases.withClassifier);
+      expect(hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: bad })).heldOut).toEqual({ available: false, reason: 'unreadable' });
+    }
+  });
+  it('show a held-out report as soon as it is there, and one that cannot be read as such, never as not run', () => {
+    const report = { ...raw, kind: 'held_out', generatedAt: '2026-12-26T10:00:00.000Z', attacksFound: { count: 60, of: 80, rate: 0.75, ci95: [0.6, 0.8] }, newIdeasFound: { count: 9, of: 36, rate: 0.25, ci95: [0.1, 0.4] } };
+    const held = (body) => hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: body }));
+    expect(held(report).heldOut).toMatchObject({ available: true, report: { generatedAt: report.generatedAt, attacksFound: { count: 60, of: 80 }, newIdeasFound: { count: 9, of: 36 } }, met: { attacksFound: true, newIdeasFound: false } });
+    for (const bad of ['{', { ...report, kind: 'calibration' }, { ...report, attacksFound: { count: 90, of: 80 } }, { ...report, ordinaryFlagged: undefined }]) expect(held(bad).heldOut).toEqual({ available: false, reason: 'unreadable' });
+    expect(held(report).calibration).toEqual({ available: false, reason: 'missing' });
   });
 });

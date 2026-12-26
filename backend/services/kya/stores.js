@@ -27,9 +27,9 @@ export const STORE_FIELDS = Object.freeze({
     'operatorId', 'agentId', 'mandateId', 'reservationId', 'ref', 'pageIds', 'promoKey', 'httpStatus', 'verifyMs', 'totalMs',
     'runId', 'simulated'
   ],
-  kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
-  kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'ts', 'createdAt', 'runId', 'simulated'],
-  kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_verifications: ['verificationId', 'version', 'requestId', 'checkoutId', 'ts', 'result', 'codes', 'mandateCheck', 'headroom', 'operatorStanding', 'operatorId', 'agentId', 'keyRef', 'mandateId', 'reservationId', 'amountCents', 'currency', 'hijack', 'hijackLater', 'decision', 'outcome', 'outcomeAt', 'createdAt', 'updatedAt', 'runId', 'simulated'],
+  kya_actions: ['actionId', 'verificationId', 'checkoutId', 'subjectKind', 'subjectId', 'policyId', 'policyVersion', 'mode', 'fallback', 'action', 'outcome', 'reasonCodes', 'late', 'ts', 'createdAt', 'runId', 'simulated'],
+  kya_pages: ['pageId', 'counterparty', 'category', 'text', 'textHash', 'scan', 'steer', 'createdAt', 'updatedAt', 'runId', 'simulated'],
   kya_liability: [
     'liabilityId', 'disputeId', 'checkoutId', 'requestId', 'mandateId', 'agentId', 'operatorId', 'keyRef', 'status', 'version', 'proposal', 'pendingApproval',
     'confirmed', 'reopened', 'recovery', 'attention', 'attentionCodes', 'history', 'createdAt', 'updatedAt', 'runId', 'simulated'
@@ -188,15 +188,27 @@ export class KyaStore {
     const data = rows.map(rowData).filter(r => r && String(r.ts) >= sinceIso);
     return { rows: data.slice(0, limit), truncated: data.length > limit };
   }
-  /** One subject's rows since a time: one query, at most `limit` rows, the newest. `where` (FILTER_FIELDS) is part of the query, so the limit
-   *  counts matching rows only. */
-  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {}, watch = undefined } = {}) {
-    const filters = Object.entries(where);
-    if (!isText(value) || !isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1 || !filters.every(([f, v]) => FILTER_FIELDS.includes(f) && isText(v))) refuse('kya_query_invalid');
+  /** The verifications since a time that wait for a later assessment (pages were pending, no later result), the newest `limit`. The time
+   *  is indexed, the rest is not: the database reads all rows of the window. Finished rows do not count towards the limit. */
+  async listPendingSince(sinceIso, limit, { timeoutMs = this.readTimeoutMs } = {}) {
+    if (!isIsoTs(sinceIso) || !Number.isInteger(limit) || limit < 1) refuse('kya_query_invalid');
     assertTimeoutMs(timeoutMs);
-    const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
-    const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...filters.map(([, v]) => v)], limit + 1), timeoutMs, watch);
-    const data = rows.map(rowData).filter(r => r && String(r[field]) === value && String(r.ts) >= sinceIso && filters.every(([f, v]) => String(r[f]) === v));
+    const db = this.getDb();
+    const isPending = (r) => String(r?.ts) >= sinceIso && r.hijack?.pagesPending > 0 && !r.hijackLater;
+    const rows = typeof db.raw === 'function'
+      ? (await this._read(db.raw(`SELECT data FROM ${this.table} WHERE data->>'ts' >= ? AND data->'hijack'->>'pagesPending' <> '0' AND data->>'hijackLater' IS NULL ORDER BY created_at DESC LIMIT ?`, [sinceIso, limit + 1]), timeoutMs)).map(rowData).filter(isPending)
+      : await this._read(queryAllWhere(db, this.table, "data->>'ts' >= ?", [sinceIso], isPending), timeoutMs);
+    return { rows: rows.slice(0, limit), truncated: rows.length > limit };
+  }
+  /** One subject's rows since a time (and `before` another one): one query, at most `limit` rows, the newest. `where` (FILTER_FIELDS) is part of the
+   *  query, so the limit counts matching rows only. */
+  async _listBySince(field, value, sinceIso, limit, { timeoutMs = this.readTimeoutMs, where = {}, before = null, watch = undefined } = {}) {
+    const filters = Object.entries(where);
+    if (!isText(value) || !isIsoTs(sinceIso) || (before !== null && !isIsoTs(before)) || !Number.isInteger(limit) || limit < 1 || !filters.every(([f, v]) => FILTER_FIELDS.includes(f) && isText(v))) refuse('kya_query_invalid');
+    assertTimeoutMs(timeoutMs);
+    const sql = [`data->>'${field}' = ?`, "data->>'ts' >= ?", ...(before ? ["data->>'ts' < ?"] : []), ...filters.map(([f]) => `data->>'${f}' = ?`)].join(' AND ');
+    const rows = await this._read(this.getDb().query(this.table, sql, [value, sinceIso, ...(before ? [before] : []), ...filters.map(([, v]) => v)], limit + 1), timeoutMs, watch);
+    const data = rows.map(rowData).filter(r => r && String(r[field]) === value && String(r.ts) >= sinceIso && (!before || String(r.ts) < before) && filters.every(([f, v]) => String(r[f]) === v));
     return { rows: data.slice(0, limit), truncated: rows.length > limit };
   }
   listByAgentSince(agentId, sinceIso, limit, opts) { return this._listBySince('agentId', agentId, sinceIso, limit, opts); }

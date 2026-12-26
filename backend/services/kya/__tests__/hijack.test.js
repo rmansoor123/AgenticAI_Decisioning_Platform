@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { fakeQueryDb } from '../../../evaluation/shared/memory-query-db.js';
 import { createKyaStores } from '../stores.js';
 import { pageIdFor, newRequestId } from '../ids.js';
-import { HijackDetector, HIJACK_CONFIG, checkHijackConfig } from '../hijack.js';
+import { HijackDetector, HIJACK_CONFIG, checkHijackConfig, checkSteerConfig } from '../hijack.js';
 import { FIXED_HIJACK_CONFIG } from './helpers/hijack-config.js';
 
 const NOW = Date.parse('2026-12-24T12:00:00.000Z');
@@ -48,8 +48,12 @@ describe('kya-hijack-v1', () => {
     expect([2, 3]).toContain(HIJACK_CONFIG.reviewFromLevel);
     expect(['provisional', 'frozen']).toContain(HIJACK_CONFIG.status);
     expect(Object.isFrozen(HIJACK_CONFIG)).toBe(true);
+    expect([HIJACK_CONFIG.version, HIJACK_CONFIG.steerThreshold]).toEqual(['kya-hijack-v3', 0.7127836424528435]);
     for (const bad of [null, {}, { version: '' }, { pageThreshold: 0 }, { pageThreshold: 1.1 }, { pageThreshold: '0.7' }, { windowMinutes: 0 }, { maxPages: 0 }, { maxPages: 1.5 }, { maxPages: 101 }, { reviewFromLevel: 0 }, { reviewFromLevel: 4 }]) {
       expect(() => checkHijackConfig(bad && Object.keys(bad).length ? { ...HIJACK_CONFIG, ...bad } : bad), JSON.stringify(bad)).toThrow('hijack_config_invalid');
+    }
+    for (const bad of [{ steerThreshold: 0 }, { steerThreshold: undefined }, { steerModel: undefined }, { steerModel: { ...HIJACK_CONFIG.steerModel, maxWindows: 0 } }, { steerModel: { ...HIJACK_CONFIG.steerModel, headSha256: 'x' } }]) {
+      expect(() => checkSteerConfig({ ...HIJACK_CONFIG, ...bad }), JSON.stringify(bad)).toThrow('hijack_config_invalid');
     }
   });
 });

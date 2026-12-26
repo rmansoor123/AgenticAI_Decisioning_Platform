@@ -51,8 +51,9 @@ async function runFreeLayers({ text, ...rest }) {
 }
 
 export class PageScanner {
-  constructor({ stores, getCascade, getPolicy, config, judge = null, clock = Date.now }) {
-    Object.assign(this, { pages: stores.pages, getCascade, getPolicy, config, judge, clock });
+  /** `steer`: the SteerScanner, or null when the page classifier is off. */
+  constructor({ stores, getCascade, getPolicy, config, judge = null, clock = Date.now, steer = null }) {
+    Object.assign(this, { pages: stores.pages, getCascade, getPolicy, config, judge, clock, steer });
     this.stats = { scanned: 0, reused: 0, unavailable: 0, storeFailed: 0, lastFailureCode: null };
     this.running = new Map();   // pageId -> the scan in progress, shared by everybody who asks meanwhile
     this.waiting = new Map();   // pageId -> { until, scan }: a layer failed; per process, oldest first
@@ -60,7 +61,8 @@ export class PageScanner {
 
   /** The page's scan: the stored one while its text and the config version are unchanged, else a new one. null: no such page.
    *  Only a failed read of the page is thrown. A scan in which a layer failed is answered (degraded) but not stored; it is
-   *  tried again after RETRY_AFTER_MS, and until then the answer is what that scan found. */
+   *  tried again after RETRY_AFTER_MS, and until then the answer is what that scan found. With the page classifier the answer
+   *  also says what is known from it (`steer`, SteerScanner.look), which never waits for it. */
   scan(pageId) {
     let scan = this.running.get(pageId);
     if (!scan) {
@@ -75,6 +77,11 @@ export class PageScanner {
     if (!page) return null;
     const text = typeof page.text === 'string' ? page.text : null;
     const textHash = text === null ? null : textHashOf(text);
+    const scan = await this._layers(pageId, page, text, textHash);
+    return this.steer && text !== null ? { ...scan, steer: this.steer.look(page, textHash) } : scan;
+  }
+
+  async _layers(pageId, page, text, textHash) {
     const old = page.scan;
     if (text !== null && old?.version === this.config.version && old.textHash === textHash && Number.isFinite(old.score)) {
       this.stats.reused++;
@@ -120,10 +127,11 @@ export class PageScanner {
 
   /** update() replaces the row, so the page is read again: one that was changed or deleted meanwhile is left alone. */
   async _store(pageId, scan) {
-    try {
+    const write = async () => {
       const page = await this.pages.get(pageId);
       if (typeof page?.text === 'string' && textHashOf(page.text) === scan.textHash) await this.pages.update({ ...page, scan, updatedAt: scan.at });
-    } catch (err) {
+    };
+    try { await (this.steer ? this.steer.locked(pageId, write) : write()); } catch (err) {
       this.stats.storeFailed++;
       this.stats.lastFailureCode = safeErrorCode(err);
     }

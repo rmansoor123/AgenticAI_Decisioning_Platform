@@ -6,6 +6,7 @@
 import { verificationOf } from '../../agents/core/agent-identity/verification.js';
 import { deepFreeze } from '../ato/constants.js';
 import { selectKyaActions, countOperatorFailures } from './actions.js';
+import { hijackTrace } from './hijack.js';
 import { CURRENCIES, safeErrorCode } from './constants.js';
 import { checkoutIdFor, requestIdOfCheckout, verificationIdFor } from './ids.js';
 import { ROLLUP_EVERY_MS } from './executor.js';
@@ -34,15 +35,16 @@ function purchaseOf({ row, mandate, reservation, event }) {
   };
 }
 /** Field by field: the store filters top-level fields only. */
-const hijackOf = (h) => ({
+export const hijackOf = (h) => ({
   version: h.version, level: h.level, signals: [...h.signals], pagesRead: h.pagesRead, pagesFlagged: h.pagesFlagged, maxScore: h.maxScore,
-  layers: [...h.layers], degraded: h.degraded, judged: h.judged
+  layers: [...h.layers], degraded: h.degraded, judged: h.judged,
+  ...(h.pagesPending === undefined ? {} : { pagesPending: h.pagesPending, pagesUnscored: h.pagesUnscored, steerFlagged: h.steerFlagged })   // only with the page classifier
 });
 
 export class VerificationService {
-  /** `config`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `observers`: async ({ verification, request }) => void, frozen rows. */
-  constructor({ stores, hijack, executor, riskEvents = null, config, clock = Date.now, observers = [], log = (m) => console.warn(m), timeoutMs = INGEST_TIMEOUT_MS, announceTimeoutMs = STORE_TIMEOUT_MS }) {
-    Object.assign(this, { stores, hijack, executor, riskEvents, config, clock, observers, log, timeoutMs: assertTimeoutMs(timeoutMs), announceTimeoutMs: assertTimeoutMs(announceTimeoutMs) });
+  /** `config`: KYA_ACTIONS_CONFIG plus `reviewFromLevel`. `later`: LaterAssessments, or null without the page classifier. `observers`: async ({ verification, request }) => void, frozen rows. */
+  constructor({ stores, hijack, executor, riskEvents = null, config, clock = Date.now, observers = [], later = null, log = (m) => console.warn(m), timeoutMs = INGEST_TIMEOUT_MS, announceTimeoutMs = STORE_TIMEOUT_MS }) {
+    Object.assign(this, { stores, hijack, executor, riskEvents, config, clock, observers, later, log, timeoutMs: assertTimeoutMs(timeoutMs), announceTimeoutMs: assertTimeoutMs(announceTimeoutMs) });
     this.stats = {
       written: 0, exists: 0, rowMissing: 0, notCheckout: 0, failed: 0, lastFailureCode: null, sweeps: 0, swept: 0, sweepTruncated: 0,
       riskEvents: 0, riskEventsCapped: 0, riskEventsFailed: 0, observersFailed: 0
@@ -90,10 +92,11 @@ export class VerificationService {
     if (row.verdict === 'verified' && !reservation) throw fault('reservation_missing');   // nothing says what was signed
     const trust = verificationOf({ verdict: row.verdict, codes: row.codes, operatorStatus: operator?.status, spentCents: mandate?.spentCents, cumulativeCapCents: mandate?.scope?.cumulativeCapCents });
     const { amountCents, currency } = purchaseOf({ row, mandate, reservation, event });
+    const trace = hijackTrace();
     const verification = {
       verificationId, version: trust.version, requestId, checkoutId, ts: row.ts, result: trust.result, codes: trust.codes, mandateCheck: trust.mandateCheck, headroom: trust.headroom,
       operatorStanding: trust.operatorStanding, operatorId: row.operatorId ?? null, agentId: row.agentId ?? null, keyRef: row.keyRef ?? null, mandateId: row.mandateId ?? null, reservationId: row.reservationId ?? null,
-      amountCents, currency, hijack: hijackOf(await this.hijack.assess({ request: row, agent, reservation })), runId: row.runId ?? null, simulated: row.simulated === true
+      amountCents, currency, hijack: hijackOf(await this.hijack.assess({ request: row, agent, reservation, trace })), runId: row.runId ?? null, simulated: row.simulated === true
     };
     const { operatorFailures } = await countOperatorFailures({ stores: this.stores, verification, config: this.config });
     const picked = selectKyaActions(verification, { operatorFailures }, this.config);
@@ -102,6 +105,7 @@ export class VerificationService {
     const at = new Date(this.clock()).toISOString();
     const written = deepFreeze(await verifications.put({ ...verification, decision, outcome: null, outcomeAt: null, createdAt: at, updatedAt: at }));
     this.logged.clear();
+    this.later?.add(written, trace.pending);
     await this._announce({ verification: written, request: deepFreeze(structuredClone(row)) });
     return done('written', written);
   }
@@ -173,6 +177,9 @@ export class VerificationService {
       try { if ((await this.ingest(requestId)).status === 'written') this.stats.swept++; } catch { /* counted; tried again by the next pass */ }
     }
   }
+
+  /** Assesses again what waited for the page classifier (later-assessment.js). Never throws. */
+  async sweepLater(opts) { await this.later?.sweep(opts); }
 
   /** The would-have counts that are still pending go to the audit log. Settles when they are written; never rejects. */
   stop() { return this.executor.flushRollup(); }

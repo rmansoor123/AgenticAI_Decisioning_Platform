@@ -80,7 +80,7 @@ export class KyaExecutor {
     return Object.fromEntries(Object.values(P).map(id => [id, resolve(id)]));
   }
 
-  /** `picked` as selectKyaActions returns it -> { actions, decision }, the stored row of an earlier decision included (for
+  /** `picked` as selectKyaActions returns it (`late`: fired by a later assessment, plan K5) -> { actions, decision }, the stored row of an earlier decision included (for
    *  RESTRICT it can belong to another checkout of that day). Never throws: { failed: code } means not everything is stored,
    *  so the caller writes no verification row and tries again. */
   async decide(args) {
@@ -120,7 +120,7 @@ export class KyaExecutor {
     const outcome = restrict && mode === 'block' ? 'review_queued' : OUTCOME_OF[mode];
     const row = await this._put({
       actionId, verificationId: v.verificationId, checkoutId: v.checkoutId, subjectKind: item.subjectKind, subjectId: item.subjectId, policyId: item.policyId, policyVersion: version,
-      mode, fallback, action: item.action, outcome, reasonCodes: [...item.reasonCodes], ts: v.ts, createdAt: this._now(), runId: v.runId ?? null, simulated: v.simulated === true
+      mode, fallback, action: item.action, outcome, reasonCodes: [...item.reasonCodes], ...(item.late ? { late: true } : {}), ts: v.ts, createdAt: this._now(), runId: v.runId ?? null, simulated: v.simulated === true
     });
     this.stats.decided++;
     this.stats[STAT_OF[outcome]]++;

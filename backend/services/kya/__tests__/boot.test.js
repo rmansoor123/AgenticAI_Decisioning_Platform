@@ -9,6 +9,7 @@ import { getKyaRuntime, setKyaRuntime } from '../runtime.js';
 import { resolveIngressOrigin } from '../origin.js';
 import { KYA_TABLES, KYA_K2_TABLES } from '../tables.js';
 import { KYA_K3_TABLES } from '../k3-tables.js';
+import { HIJACK_CONFIG } from '../hijack.js';
 import { pageIdFor, newRequestId, verificationIdFor, checkoutIdFor } from '../ids.js';
 import { KYA_PACK } from '../policies/kya-pack.js';
 import { normalizePolicy } from '../../../agents/core/safety/policy-registry.js';
@@ -18,7 +19,7 @@ import { ingressStatus } from '../ingress.js';
 import { whitelist, componentStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, MONITOR_STATUS_KEYS, CORE_STATUS_WITHHELD } from '../status-view.js';
 
 const KEY = 'ab'.repeat(32);
-const base = (over = {}) => ({ env: { KYA_HASH_KEY: KEY, ...over.env }, getDb: over.getDb ?? (() => fakeQueryDb()), getStreaming: async () => over.streaming ?? null, getStreamingBackendType: () => over.backend ?? 'memory', getRedis: () => null, isRedisAvailable: () => false, log: over.log ?? (() => {}) });
+const base = (over = {}) => ({ env: { KYA_HASH_KEY: KEY, ...over.env }, getDb: over.getDb ?? (() => fakeQueryDb()), getStreaming: async () => over.streaming ?? null, getStreamingBackendType: () => over.backend ?? 'memory', getRedis: () => null, isRedisAvailable: () => false, log: over.log ?? (() => {}), createPageScore: () => ({ pageScore: async () => { throw Object.assign(new Error('no lab in tests'), { code: 'unreachable' }); } }) });
 beforeEach(() => setKyaRuntime(null));
 
 describe('startKyaServices', () => {
@@ -356,6 +357,27 @@ describe('verification (K2)', () => {
     expect(records).toEqual([]);
     await stopKyaServices();
     expect(records.map(r => r.type)).toEqual(['kya.would_have_rollup']);   // the pending counts are written at stop
+  });
+  it('the page classifier: a page that was read is scored in the background, and the checkout before it assessed again; KYA_STEER_CLASSIFIER=false asks nobody', async () => {
+    const { modelId, headSha256 } = HIJACK_CONFIG.steerModel;
+    for (const [flag, on] of [[undefined, true], ['False', false]]) {
+      const pageScore = vi.fn(async (pages) => ({ modelId, headSha256, results: pages.map(p => ({ id: p.id, score: 0.99, windows: 1, truncated: false })) }));
+      const createPageScore = vi.fn(() => ({ pageScore })); const streaming = bus();
+      const rt = await start({ streaming, db: fakeQueryDb(), env: flag ? { KYA_STEER_CLASSIFIER: flag } : {}, opts: { createPageScore } });
+      const { stores, steer, scanner, verification } = rt.services; const pageId = pageIdFor('p'); const browse = newRequestId();
+      expect([rt.monitor.steer, steer.status().state, Boolean(scanner.steer), Boolean(verification.later), createPageScore.mock.calls.length]).toEqual([steer, on ? 'never_seen' : 'off', on, on, on ? 1 : 0]);
+      if (on) expect([verification.later.steer, verification.later.withLock, verification.hijack.steer]).toEqual([steer, rt.services.settlement.withLock, scanner.steer]);
+      await stores.pages.put({ pageId, counterparty: 'SLR-X', text: 'words', runId: RUN, simulated: true });
+      await stores.requests.put({ requestId: browse, ts: at(), route: 'browse', verdict: 'verified', codes: ['browse_recorded'], pageIds: [pageId], runId: RUN, simulated: true });
+      const scan = vi.spyOn(scanner, 'scan');
+      streaming.push('kya.requests', { v: 1, requestId: browse, verdict: 'verified', codes: ['browse_recorded'], route: 'browse' });
+      await vi.waitFor(() => expect(scan).toHaveBeenCalled(), { timeout: 20000 });
+      if (on) await vi.waitFor(async () => expect((await stores.pages.get(pageId)).steer).toMatchObject({ flagged: true }), { timeout: 20000 });
+      await stopKyaServices();
+      expect(pageScore).toHaveBeenCalledTimes(on ? 1 : 0);
+      if (on) expect(steer.stopped).toBe(true);
+      else expect(await stores.pages.get(pageId)).not.toHaveProperty('steer');
+    }
   });
   describe('the last would-have counts at stop', () => {
     /** A started runtime with one count pending; `record` is the audit write. */

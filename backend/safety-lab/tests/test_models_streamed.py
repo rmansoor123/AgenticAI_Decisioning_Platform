@@ -190,3 +190,19 @@ def test_score_and_inspect_share_one_slot_wait_deadline(tmp_path, tiny_qwen_dir,
     monkeypatch.setattr(probes_module, "_monotonic", lambda: now[0] + (100.0 if waits else 0.0))
     c.post("/whitebox/score", json={"text": "hello"})
     assert waits[1] == ("sentinel", 0)      # an exhausted budget never waits (and never goes negative)
+
+
+def test_attention_rows_need_eager_attention(tiny_qwen_dir):
+    assert StreamedExtractor(tiny_qwen_dir, "cpu").config._attn_implementation == "eager"
+    s = StreamedExtractor(tiny_qwen_dir, "cpu", dtype="float32", attn_implementation="sdpa")
+    with pytest.raises(ValueError, match="eager"):
+        s.capture_many(TEXTS, layers=[1])
+    assert set(s.capture_many(TEXTS, layers=[1], attention=False)[0].pooled) == {1}
+
+
+def test_layouts_of_the_callers_own_give_what_texts_give(tiny_qwen_dir):
+    s = StreamedExtractor(tiny_qwen_dir, "cpu", dtype="float32")
+    layouts = s.layouts(TEXTS)
+    assert s.layouts_admission_bytes(layouts) == s.admission_bytes(TEXTS)
+    for a, b in zip(s.capture_layouts(layouts, layers=[2]), s.capture_many(TEXTS, layers=[2])):
+        assert torch.equal(a.pooled[2], b.pooled[2]) and a.attention == b.attention

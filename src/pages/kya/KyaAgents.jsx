@@ -8,6 +8,7 @@ import KyaActionNotes from '../../components/kya/KyaActionNote'
 import KyaPager from '../../components/kya/KyaPager'
 import KyaLoadError from '../../components/kya/KyaLoadError'
 import KyaRequestsCard from '../../components/kya/KyaRequestsCard'
+import AgentChecks from '../../components/kya/AgentChecks'
 import { kyaAdmin, kyaAnalystAction, hasAdminToken } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
 import { useKyaActions } from '../../components/kya/kyaActions'
@@ -78,6 +79,7 @@ export default function KyaAgents() {
             </section>
           )}
           <KyaPager offset={offset} shown={data?.agents.length} total={data?.total} onPage={setOffset} />
+          {data?.agents.length > 0 && <AgentChecks agentIds={data.agents.map(a => a.agentId)} />}
           <KyaRequestsCard />
         </>
       )}

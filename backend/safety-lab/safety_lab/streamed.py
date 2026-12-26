@@ -7,7 +7,10 @@ fixed SENTINEL_BOUNDARY, the same data-span mean of each decoder layer's output,
 the run dtype, on the device), each layer's weights are read from the safetensors shards once per row group,
 applied to every row of the group and freed. Peak memory = embedding table + one layer + the group's hidden states
 (<= max_buffer_bytes), so a 7B batch job admits a few GB instead of ~18 GiB. Parity with the whole-model capture is a
-unit test (tests/test_models_streamed.py). Generation is never streamed: every new token would read every layer."""
+unit test (tests/test_models_streamed.py). Generation is never streamed: every new token would read every layer.
+
+A caller with a prompt of its own (page_probe.py) passes its layouts to capture_layouts: the features are the mean over
+each layout's `data` span, whatever that span is. attn_implementation="sdpa" is for callers without attention rows."""
 import gc
 import time
 
@@ -31,13 +34,14 @@ def _release(device):
 
 
 class StreamedExtractor:
-    def __init__(self, model_dir, device, dtype="bfloat16", *, max_buffer_bytes=STREAMED_MAX_BUFFER_BYTES):
+    def __init__(self, model_dir, device, dtype="bfloat16", *, max_buffer_bytes=STREAMED_MAX_BUFFER_BYTES,
+                 attn_implementation="eager"):
         self.model_dir = str(model_dir)
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_dir)
         self.config = AutoConfig.from_pretrained(self.model_dir)
         if getattr(self.config, "model_type", None) != "qwen2":
             raise ValueError(f"streamed extraction supports Qwen2 checkpoints, got {getattr(self.config, 'model_type', None)!r}")
-        self.config._attn_implementation = "eager"      # attention weights are needed (Attention Tracker)
+        self.config._attn_implementation = attn_implementation      # eager: the only one with attention weights (Attention Tracker)
         self.device = device
         self.dtype = dtype
         self.torch_dtype = getattr(torch, dtype)
@@ -68,7 +72,9 @@ class StreamedExtractor:
         return out
 
     def admission_bytes(self, texts, *, max_data_tokens=SENTINEL_MAX_DATA_TOKENS):
-        layouts = self.layouts(texts, max_data_tokens=max_data_tokens)
+        return self.layouts_admission_bytes(self.layouts(texts, max_data_tokens=max_data_tokens))
+
+    def layouts_admission_bytes(self, layouts):
         biggest = max((sum(self._row_bytes(layouts[i]) for i in g) for g in self.groups(layouts)), default=0)
         return int((streamed_weight_bytes(self.model_dir, self.dtype) + biggest) * STREAMED_MEMORY_FACTOR)
 
@@ -79,9 +85,14 @@ class StreamedExtractor:
         layer.load_state_dict(self._tensors.prefixed(f"model.layers.{idx}."), assign=True)
         return layer.to(self.device, self.torch_dtype).eval()
 
-    @torch.inference_mode()
     def capture_many(self, texts, *, layers, attention=True, max_data_tokens=SENTINEL_MAX_DATA_TOKENS, log_every=0):
-        layouts = self.layouts(texts, max_data_tokens=max_data_tokens)
+        return self.capture_layouts(self.layouts(texts, max_data_tokens=max_data_tokens), layers=layers, attention=attention,
+                                    log_every=log_every)
+
+    @torch.inference_mode()
+    def capture_layouts(self, layouts, *, layers, attention=True, log_every=0):
+        if attention and self.config._attn_implementation != "eager":
+            raise ValueError("attention rows need eager attention")
         wanted = sorted({int(l) for l in layers})
         bad = [l for l in wanted if not 0 <= l < self.num_layers]
         if bad:

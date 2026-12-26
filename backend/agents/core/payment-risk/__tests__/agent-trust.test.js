@@ -28,6 +28,10 @@ describe('agent-trust files', () => {
 });
 
 describe('applyAgentOverlay', () => {
+  it('a hijack level raises by its number alone, whichever signal gave it', () => {
+    const raised = [0, 1, 2, 3].map(hijackLevel => applyAgentOverlay(score(10), normalizeAgentTrust(trust({ hijackLevel }))));
+    expect(raised.map(r => [r.value, r.band, r.floors])).toEqual([[10, 'low', []], [20, 'low', []], [30, 'grey', ['floor:kya_hijack_signal:grey']], [40, 'grey', ['floor:kya_hijack_signal:grey']]]);
+  });
   it('an ordinary verified checkout gets +0: value, band, floors and factors stay as they were', () => {
     for (const v of [0, 10, 45, 70, 90, 100]) {
       const s = score(v);

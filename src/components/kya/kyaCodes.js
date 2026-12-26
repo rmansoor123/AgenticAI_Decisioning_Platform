@@ -98,6 +98,20 @@ const VERIFICATION = {
   scan_unavailable: 'The check of the pages could not run.',
   scan_result_invalid: 'The check of the pages gave a result that is not valid.',
   hijack_config_invalid: 'The configuration of the check for manipulation is not valid.',
+  no_model: 'The page classifier is off: the safety lab has no trained model for it.',
+  model_mismatch: 'The safety lab has another page classifier than the configured one, so its scores are not used.',
+  model_unavailable: 'The safety lab could not load the model of the page classifier.',
+  page_score_busy: 'The page classifier is busy with other pages.',
+  page_score_timeout: 'The page classifier did not finish in time.',
+  admission_refused: 'The page classifier did not run: not enough memory was free.',
+  invalid_input: 'The page classifier refused a page.',
+  too_many_tokens: 'The page has too much text for the page classifier. It is never scored and never counts as clean.',
+  shutting_down: 'The safety lab was shutting down. The pages are tried again.',
+  added_token_in_data: 'The page classifier refused a page that holds control text of the model.',
+  non_finite: 'The page classifier gave no usable number for a page.',
+  unreachable: 'The safety lab cannot be reached.',
+  invalid_response: 'The safety lab gave an answer that is not valid.',
+  circuit_open: 'The safety lab failed too often and is not asked for a while.',
   event_invalid: 'An event is not valid.',
   event_key_unknown: 'An event has a field that is not known.',
   event_identity_invalid: 'An event does not say who it belongs to.',
@@ -294,6 +308,15 @@ const VERDICTS = {
   operator_restricted: 'The operator was restricted.',
   browse_recorded: 'The page visit was recorded.'
 }
+
+/** What each hijack signal means (agents/core/agent-identity/hijack-signals.js; ui-kya-format.test.js compares the lists). */
+export const SIGNAL_TEXT = Object.freeze({
+  page_injection: 'Since its last purchase the agent read a page that was flagged.',
+  page_counterparty_match: 'The purchase went to the shop of a flagged page.',
+  category_outside_agent: 'The purchase is of a category the agent is not registered for.',
+  purpose_no_purchase: 'The agent is registered to track prices, not to buy (information only).',
+  first_met_on_flagged_page: 'A flagged page of another shop named the shop that was paid by its id, and the agent had neither read a page of that shop nor bought there before. A page that gives only the name of a shop is not caught.'
+})
 
 export const CODE_TEXT = Object.freeze({ ...VERDICTS, ...INTELLIGENCE, ...VERIFICATION, ...FAULTS, ...OFF, ...LIABILITY, ...REQUESTS })
 /** The sentence of a code, or the code itself. */

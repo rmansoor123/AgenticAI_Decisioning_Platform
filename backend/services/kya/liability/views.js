@@ -63,6 +63,10 @@ async function agentFactsOf(service, dispute) {
     return AGENT_FACTS.map(kind => ({ kind, value: ['string', 'number'].includes(typeof facts[kind]) ? facts[kind] : null }));
   } catch { return null; }
 }
+/** Whether a later page check can still change what is known; null: it could not be read. */
+async function laterCheckOpen(service, dispute, nowMs) {
+  try { return await service.evidence.laterCheckOpen(dispute, nowMs); } catch { return null; }
+}
 /** Whether the reserve is debited already for the recovery of this case: the service then finishes it whatever has changed since, and
  *  otherwise checks everything again. null: the ledger could not be read. */
 async function debitPosted(service, c) {
@@ -97,7 +101,8 @@ export async function listCases({ service, status = null, attention = null, afte
 }
 
 /** `evidence`: whether what is stored still says what this case rests on: 'same', 'changed', or 'not_read'. While it is the same, the
- *  notes are those of now (a payment that settled since is not called open any more); nothing is written. */
+ *  notes are those of now (a payment that settled since is not called open any more); nothing is written. `present`: what the rules say on
+ *  changed evidence, for example after a later page check, beside what the case rests on; else null. It changes no decision. */
 export async function readCase({ service, liabilityId, nowMs }) {
   const c = await service.store.get(liabilityId);
   if (!c) throw new ApiError('liability_not_found', 404);
@@ -109,7 +114,7 @@ export async function readCase({ service, liabilityId, nowMs }) {
   const shown = current ? live : { ...c.proposal, party: suggestedParty(c) };
   return {
     ...caseView(c), proposed: { party: shown.party, rule: shown.rule }, requestId: c.requestId ?? null, mandateId: c.mandateId ?? null, keyRef: c.keyRef ?? null, attentionCodes: [...(c.attentionCodes ?? [])],
-    proposal: { ...findingView(shown), at: c.proposal.at }, evidence,
+    proposal: { ...findingView(shown), at: c.proposal.at }, evidence, present: evidence === 'changed' ? findingView(live) : null, laterCheckOpen: dispute ? await laterCheckOpen(service, dispute, nowMs) : null,
     pendingApproval: pendingView(c, nowMs), futureApproval: futureView(c, nowMs),
     confirmed: c.confirmed ? { party: c.confirmed.party, override: c.confirmed.override === true, reviewerId: c.confirmed.reviewerId, firstReviewerId: c.confirmed.firstReviewerId ?? null, reasonCode: c.confirmed.reasonCode, at: c.confirmed.at, lossCents: c.confirmed.lossCents ?? null } : null,
     recovery: c.recovery ? recoveryView(c.recovery) : null, debitPosted: await debitPosted(service, c), dispute: dispute ? disputeView(dispute) : null,

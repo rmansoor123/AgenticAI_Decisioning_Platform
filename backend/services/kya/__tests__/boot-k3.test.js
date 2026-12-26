@@ -16,7 +16,7 @@ import { metaOf } from '../model/__tests__/model-helpers.js';
 
 const KEY = 'ab'.repeat(32);
 const streaming = { createConsumerGroup: () => ({ poll: () => [] }), produce: async () => {} };
-const boot = ({ env = {}, ...over } = {}) => startKyaServices({ env: { KYA_HASH_KEY: KEY, ...env }, getDb: () => fakeQueryDb(), getStreaming: async () => streaming, getStreamingBackendType: () => 'kafka', getRedis: () => null, isRedisAvailable: () => false, log: () => {}, ...over });
+const boot = ({ env = {}, ...over } = {}) => startKyaServices({ env: { KYA_HASH_KEY: KEY, ...env }, getDb: () => fakeQueryDb(), getStreaming: async () => streaming, getStreamingBackendType: () => 'kafka', getRedis: () => null, isRedisAvailable: () => false, createPageScore: () => null, log: () => {}, ...over });
 const status = async (rt) => { const layer = createKyaRouter({ getRuntime: () => rt }).stack.find(l => l.route?.path === '/status'); const h = layer.route.stack.at(-1).handle; return new Promise((resolve) => { h({ query: {} }, { json: (b) => resolve(b.data) }); }); };
 const missing = (only) => () => { const db = fakeQueryDb(); const getById = db.getById.bind(db); db.getById = async (t, ...a) => { if (t === only) throw Object.assign(new Error(`relation "${t}" does not exist`), { code: '42P01' }); return getById(t, ...a); }; return db; };
 beforeEach(async () => { await stopKyaServices({ timeoutMs: 500, log: () => {} }); setKyaRuntime(null); });
@@ -116,7 +116,7 @@ describe('the K3 definition files (R14)', () => {
     });
     try {
       const fresh = await import('../boot.js');
-      const rt = await fresh.startKyaServices({ env: { KYA_HASH_KEY: KEY }, getDb: () => fakeQueryDb(), getStreaming: async () => streaming, getStreamingBackendType: () => 'kafka', getRedis: () => null, isRedisAvailable: () => false, log: () => {} });
+      const rt = await fresh.startKyaServices({ env: { KYA_HASH_KEY: KEY }, getDb: () => fakeQueryDb(), getStreaming: async () => streaming, getStreamingBackendType: () => 'kafka', getRedis: () => null, isRedisAvailable: () => false, createPageScore: () => null, log: () => {} });
       await expectOnlyK3Off(rt, 'config_invalid:ENOENT');
       await fresh.stopKyaServices({ timeoutMs: 500, log: () => {} });
       await expect(import('../../../agents/core/agent-identity/behaviour-features.js')).rejects.toThrow('gone');   // the mock does what it says

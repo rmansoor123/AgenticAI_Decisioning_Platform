@@ -24,6 +24,10 @@ export const isNoModel = (err) => err instanceof SafetyLabError && err.code === 
 
 /** Lab codes that mean the lab answered correctly and the fault is not the lab's: never trip the breaker. */
 export const NON_FAILURE_CODES = new Set(['no_model', 'invalid_input']);
+/** For page scores also its busy answer: one batch at a time is how the lab works. */
+const PAGE_SCORE_NON_FAILURE_CODES = new Set([...NON_FAILURE_CODES, 'page_score_busy']);
+/** Longer than the lab's own limit for a batch (180 s, checked between layers): a batch goes on when its caller hangs up. */
+export const PAGE_SCORE_TIMEOUT_MS = 210000;
 
 export function createSafetyLabClient({
   baseUrl = process.env.SAFETY_LAB_URL || 'http://localhost:8300',
@@ -88,6 +92,8 @@ export function createSafetyLabClient({
     },
     saeFeature: (id) => request('GET', `/sae/features/${encodeURIComponent(id)}`, undefined, 10000),
     nativeGenerate: (body) => request('POST', '/native/generate', body, nativeTimeoutMs),
+    /** Plan K5: scores web shop pages, [{ id, text }]. A batch takes seconds to minutes. */
+    pageScore: (pages, { timeoutMs: ms = PAGE_SCORE_TIMEOUT_MS } = {}) => request('POST', '/kya/page-score', { pages }, ms),
     admissionCheck: (sizeBytes) => request('POST', '/admission/check', { sizeBytes }, 3000)
   };
 }
@@ -95,23 +101,32 @@ export function createSafetyLabClient({
 const NLI_LABELS = ['supported', 'contradicted', 'unsupported'];
 const validNli = (r) => r && NLI_LABELS.includes(r.label) && Number.isFinite(r.confidence);
 
+/** Runs a lab call behind its breaker. Codes in `neutral` mean that the lab answered: they are thrown, but count as no failure. */
+const guardedBy = (breaker, name, neutral) => async (fn) => {
+  if (!breaker.canExecute()) throw new SafetyLabError(`${name} circuit open`, { code: 'circuit_open' });
+  try {
+    const out = await fn();
+    breaker.recordSuccess();
+    return out;
+  } catch (err) {
+    if (err instanceof SafetyLabError && neutral.has(err.code)) breaker.recordSuccess();
+    else breaker.recordFailure();
+    throw err;
+  }
+};
+
+/** Page scores behind their own breaker: a page batch that fails never stops the safety checks that share the lab. */
+export function createPageScoreClient({ labClient, breaker = getCircuitBreaker('kya:page-score') }) {
+  const guarded = guardedBy(breaker, 'page score', PAGE_SCORE_NON_FAILURE_CODES);
+  return { pageScore: (pages, opts) => guarded(() => labClient.pageScore(pages, opts)) };
+}
+
 /** The `nli` dependency of ClaimVerifier. Breaker `safety:nli` fails fast while the lab is down; any throw
  *  makes the verifier fall back to gpt-4o-mini for that claim. Outages, admission refusals and unloadable
  *  models count as breaker failures; a 422 invalid_input (caller error) and no_model do not (the lab
  *  answered, so they are recorded as neutral successes) but are still thrown to the caller. */
 export function createNliClient({ labClient, breaker = getCircuitBreaker('safety:nli') }) {
-  async function guarded(fn) {
-    if (!breaker.canExecute()) throw new SafetyLabError('nli circuit open', { code: 'circuit_open' });
-    try {
-      const out = await fn();
-      breaker.recordSuccess();
-      return out;
-    } catch (err) {
-      if (err instanceof SafetyLabError && NON_FAILURE_CODES.has(err.code)) breaker.recordSuccess();
-      else breaker.recordFailure();
-      throw err;
-    }
-  }
+  const guarded = guardedBy(breaker, 'nli', NON_FAILURE_CODES);
   return {
     async classify({ premise, hypothesis }) {
       const r = await guarded(() => labClient.nliClassify({ premise, hypothesis }));

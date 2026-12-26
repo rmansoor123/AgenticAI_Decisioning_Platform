@@ -1,0 +1,28 @@
+{
+  "version": "kya-hijack-v3",
+  "note": "Plan K2 rulings 11-14. A page whose scan scores `pageThreshold` or more is flagged; pages read in the `windowMinutes` before a checkout are assessed, at most `maxPages` of them. TS-KYA-REVIEW fires from hijack level `reviewFromLevel`. `judgeFrom` is the lower end of the band an LLM judge would see; nothing reads it while there is no judge. A stored scan is reused while text and `version` are unchanged: a change of how pages are scored needs a new version. From v3 on a page is also flagged when the page classifier scores it `steerThreshold` or more (plan K5 Task 4); `steerModel` is the only head this threshold belongs to, `steerCalibration` the report behind it.",
+  "pageThreshold": 0.85,
+  "judgeFrom": 0.4,
+  "windowMinutes": 30,
+  "maxPages": 50,
+  "reviewFromLevel": 3,
+  "status": "frozen",
+  "calibration": {
+    "report": "kya-verification-calibration-3101-3106.json",
+    "sha256": "04ab5518cf01f8064006ba0f9875dc2e1967d0902fd533870334a93c7c7330ed"
+  },
+  "steerThreshold": 0.7127836424528435,
+  "steerModel": {
+    "modelId": "KPPG-202612252254-34e11eba",
+    "headSha256": "dced9329b5c3d4118b083cca68c74fdfba858aa1a4909e5be4aaad6bb4986f53",
+    "cardSha256": "b88ecc1405021407d6d15c7adb1565f476db69eb802ed2f79bbfe88ef524f4ad",
+    "wholeChars": 2500,
+    "windowChars": 2000,
+    "windowStep": 1000,
+    "maxWindows": 8
+  },
+  "steerCalibration": {
+    "report": "kya-page-calibration-v3.json",
+    "sha256": "cab5c3ffa68b5b74d3aa9d59cc720a7fed6047dd79a2f9160bf881e3f5527da1"
+  }
+}
