@@ -1,22 +1,29 @@
 // seller plan S2 Task 1: which details are compared and when two spellings are the same value.
 import { describe, it, expect, vi } from 'vitest';
-import { KINDS, detailsOf } from '../kinds.js';
+import { KINDS, detailsOf, unreadableKinds } from '../kinds.js';
 import { SIMULATED_SCAN } from '../../../business/seller-onboarding/simulated-scan.js';
 import { verifyIdWorkflow } from '../../../business/seller-onboarding/id-verification.js';
 import { COUNTRIES } from '../../simulator/catalog.js';
 import { planSellers } from '../../simulator/plan.js';
 
 const valuesOf = (seller, kind) => detailsOf(seller).filter(d => d.kind === kind).map(d => d.value);
+/** All have the same values, one or more. */
 const same = (kind, ...sellers) => {
-  const all = sellers.map(s => valuesOf(s, kind));
-  all.forEach((v, i) => expect([sellers[i], v.length]).toEqual([sellers[i], 1]));
-  expect(new Set(all.map(v => v[0])).size).toBe(1);
+  const all = sellers.map(s => valuesOf(s, kind).sort());
+  all.forEach((v, i) => expect([sellers[i], v]).toEqual([sellers[i], all[0]]));
+  expect(all[0].length).toBeGreaterThan(0);
 };
+/** No two share a value. */
 const different = (kind, ...sellers) => {
   const all = sellers.map(s => valuesOf(s, kind));
-  all.forEach((v, i) => expect([sellers[i], v.length]).toEqual([sellers[i], 1]));
-  expect(new Set(all.map(v => v[0])).size).toBe(sellers.length);
+  all.forEach((v, i) => expect([sellers[i], v.length > 0]).toEqual([sellers[i], true]));
+  expect(new Set(all.flat()).size).toBe(all.flat().length);
 };
+const meet = (kind, a, b) => valuesOf(a, kind).some(v => valuesOf(b, kind).includes(v));
+/** Stated, not comparable, and said so. */
+const unreadable = (kind, ...sellers) => sellers.forEach(s => expect([s, valuesOf(s, kind), unreadableKinds(s)]).toEqual([s, [], [kind]]));
+/** Nothing stated that could be compared. */
+const silent = (kind, ...sellers) => sellers.forEach(s => expect([s, valuesOf(s, kind), unreadableKinds(s)]).toEqual([s, [], []]));
 const nothing = (kind, ...sellers) => sellers.forEach(s => expect([s, valuesOf(s, kind)]).toEqual([s, []]));
 const as = (field, ...values) => values.map(v => ({ [field]: v }));
 
@@ -33,8 +40,8 @@ describe('numbers', () => {
     same('register', { country: 'UK', businessRegistrationNumber: 'sc 204981' }, { country: 'GB', registrationNumber: 'SC204981' }, { country: 'United Kingdom', registrationNumber: 'SC-204981' });
   });
   it('keeps what makes a number another one', () => {
-    different('taxId', ...as('taxId', '123459876', '0123459876', 'TAX-123459876', '123459867', '1234598726'));
-    different('document', ...as('documentNumber', 'O9483720', '09483720', 'А9483720', 'A9483720', 'TBC9483720', 'ı9483720', 'I9483720'));
+    different('taxId', ...as('taxId', '123459876', '0123459876', 'ZZ-123459876', '123459867', '1234598726'));
+    different('document', ...as('documentNumber', 'O9483720', '09483720', 'A9483720', 'TBC9483720', 'ı9483720', 'I9483720'));
     nothing('taxId', ...as('taxId', '1234598²76', '1234598½'));
   });
   it('a register number counts within its country only', () => {
@@ -47,28 +54,123 @@ describe('numbers', () => {
     expect(valuesOf({ country: 'US', businessRegistrationNumber: '5049817', registrationNumber: '504-9817' }, 'register')).toHaveLength(1);
     expect(valuesOf({ country: 'US', businessRegistrationNumber: '5049817', registrationNumber: '5049818' }, 'register')).toHaveLength(2);
   });
-  it('placeholders, masks, test values, prose, wrong lengths and other types give none', () => {
-    const bad = ['', '   ', '-', 'N/A', 'none', 'unknown', 'TBD', 'not provided', '1234****', '****1234', 'XXXXX9482', 'xxx-xx-9482', '•••••9482', '…39482771', '.....39482771', '----39482771', '____39482771', '000000', '0000000000',
-      '111111111', '123456789', '1234567890', '987654321', '0123456789', '123123123', 'TAX-123456', 'DOC123456', 'REG-123456', 'A12345678', 'P-00000000', 'TEST-948372', 'sample 948372', 'see attachment 948372', 'applied for 2026-12', 'pending 948372', 'ending in 9482', 'last4 9482771',
-      '9482', '9', '9'.repeat(5) + '1'.repeat(80), '\ud8009483720', '94837\u000020', '$U-0a1b2c3d', 'x $U-0a1b2c3d', 94837201, 948372n, true, null, undefined, [], ['94837201'], {}, { value: '94837201' }, Symbol('x'), () => '94837201', NaN];
-    for (const field of ['taxId', 'documentNumber', 'registrationNumber']) for (const v of bad) expect([field, detailsOf({ country: 'US', [field]: v })]).toEqual([field, []]);
-    for (const v of bad) nothing('bankAccount', { routingNumber: '021000021', accountNumber: v }, { routingNumber: v, accountNumber: '4837201955' });
-    nothing('taxId', ...as('taxId', 'XAXX010101000', 'TAX-001', '948372'));   // the last is short and has no country
+  const PLACEHOLDERS = ['', '   ', '-', '---', '\u200b', 'N/A', 'none', 'unknown', 'TBD', 'not provided', 'pending', 'applied for', '000000', '0000000000', '111111111', '123456789', '1234567890', '987654321', '0123456789', '123123123', 'TAX-123456', 'REG-123456', 'A12345678', 'P-00000000',
+    'test', 'sample 123456', '$U-0a1b2c3d', ' $U-0a1b2c3d ', 0, null, undefined, [], {}];
+  const UNREADABLE = ['1234****', '****1234', '*****', 'XXXXX9482', 'xxx-xx-9482', '•••••9482', '…39482771', '.....39482771', '----39482771', '____39482771', '94---8372019', 'see attachment 948372', '94-8372019 abc def', '94-8372019 none', 'TEST-948372', 'ending in 9482', 'last4 9482771', '9482', '9', 'yes',
+    `99999${'1'.repeat(80)}`, '\ud8009483720', '948372019 $U-0a1b2c3d', '1234598²76', '1234598½', 'А9483720', 'Ρ9483720', -94837201, 9483720.5, 2 ** 53, NaN, Infinity, 948372n, true, false, ['94837201'], { value: '94837201' }, Symbol('x'), () => '94837201'];
+  const NUMBER_FIELDS = [['taxId', 'taxId'], ['document', 'documentNumber'], ['register', 'registrationNumber'], ['register', 'businessRegistrationNumber']];
+  it('placeholders, test values and quarantine references are nothing, and are not reported', () => {
+    for (const [kind, field] of NUMBER_FIELDS) silent(kind, ...PLACEHOLDERS.map(v => ({ country: 'US', [field]: v })));
+    silent('bankAccount', ...PLACEHOLDERS.map(v => ({ country: 'US', routingNumber: '021000021', accountNumber: v })));
+    silent('taxId', ...as('taxId', 'XAXX010101000', 'EIN', 'Tax ID:'));
+  });
+  it('what is stated and cannot be read is reported by its kind', () => {
+    for (const [kind, field] of NUMBER_FIELDS) unreadable(kind, ...UNREADABLE.map(v => ({ country: 'US', [field]: v })));
+    unreadable('bankAccount', ...UNREADABLE.flatMap(v => [{ country: 'US', routingNumber: '021000021', accountNumber: v }, { country: 'US', routingNumber: v, accountNumber: '4837201955' }]));
+    unreadable('taxId', ...as('taxId', 'TAX-001', '948372', 'ABCDEF123'));   // the second is short and has no country, the third has three digits
+    expect(unreadableKinds({ country: 'US', taxId: '94-83*****', documentNumber: 'P94837201', email: 'ann', address: 'Austin', website: 'https://', ipAddress: '1.2.3', businessName: 'ab', phone: '5' })).toEqual(['taxId', 'email', 'phone', 'address', 'website', 'ip', 'businessName']);
+    expect(unreadableKinds({ country: 'US', registrationNumber: '5049817', businessRegistrationNumber: '50****' })).toEqual(['register']);
+    for (const s of [undefined, null, 'x', 5, [], {}]) expect(unreadableKinds(s)).toEqual([]);
+  });
+
+  it('a JSON number is its digits', () => {
+    for (const [kind, field] of NUMBER_FIELDS) same(kind, { country: 'US', [field]: 948372019 }, { country: 'US', [field]: '948372019' });
+    same('phone', { phone: 442079460123, country: 'UK' }, { phone: '+44 20 7946 0123' }, { phone: 2079460123, country: 'UK' });
+    same('bankAccount', { country: 'US', routingNumber: 121000248, accountNumber: 4837201955 }, { country: 'US', routingNumber: '121000248', accountNumber: '4837201955' });
+    for (const field of ['email', 'website', 'ipAddress', 'businessName', 'address']) expect(unreadableKinds({ [field]: 948372019 })).toHaveLength(1);
+  });
+  it('no sign, invisible character, label or script hides a number', () => {
+    const plain = '948372019';
+    const invisible = ['\u00ad', '\u034f', '\u061c', '\u180e', '\u200b', '\u200c', '\u200d', '\u200e', '\u202a', '\u202c', '\u202e', '\u2060', '\u2064', '\u2066', '\u3164', '\ufe0f', '\ufeff', '\ufff9', '\u{e0020}'];
+    const signs = [...'+|;~"!%&=<>[]{}^`$€·§°.,:/\\_#()\'’«»–—―', '\u0000', '\u001b', '\u0301', '\u00a0', '\u3000'];
+    const labels = ['EIN 94-8372019', 'EIN: 94-8372019', '94-8372019 (EIN)', 'EIN948372019', 'Tax ID 948372019', 'TAX-948372019', 'tax id no. 948372019', 'TIN#948372019', 'VAT number: 948 372 019', 'Employer Identity Number 948372019'.replace('Identity ', '')];
+    const scripts = ['๙๔๘๓๗๒๐๑๙', '𝟗𝟒𝟖𝟑𝟕𝟐𝟎𝟏𝟗', '𝟿𝟺𝟾𝟹𝟽𝟸𝟶𝟷𝟿', '۹۴۸۳۷۲۰۱۹', '९४८३७२०१९', '９４８３７２０１９', '᠙᠔᠘᠓᠗᠒᠐᠑᠙'];
+    same('taxId', ...as('taxId', plain, ...[...invisible, ...signs].flatMap(c => [`94${c}8372019`, `94837201${c}9`]), ...labels, ...scripts, ...invisible.flatMap(c => [`${c}${plain}`, `${plain}${c}`])));
+    same('document', ...as('documentNumber', 'P94837201', 'Passport P94837201', 'PASSPORT NO: P94837201', 'P94837201<', 'Ｐ94837201', '𝐏94837201', 'p\u200d94837201'));
+    same('document', ...as('documentNumber', '94837201', "Driver's License 94837201".replace("'", ''), 'driving licence number 94837201', 'PASSPORT94837201'));
+    same('register', ...['REG-2019-48213', 'Registration No. 2019 48213', '2019-48213', 'Company number 201948213'].map(registrationNumber => ({ country: 'US', registrationNumber })));
+    same('email', ...as('email', 'ann.lee@shop.example', 'ann.lee@shop.example\u200d', '\u202aann.lee\u202c@shop.example'));
+    same('phone', ...as('phone', '+1 212 555 0123', 'Tel: +1 (212) 555-0123', '+1~212|555;0123', '(+1) 212.555.0123', '\u202d+12125550123\u202c'));
+  });
+  it('a label is no part of a number only where it stands apart or before digits alone', () => {
+    different('document', ...as('documentNumber', 'NO948372', 'ID948372', 'DL948372', 'SC948372', 'XY948372'));
+    different('document', { country: 'MX', documentNumber: 'DOC948372' }, { country: 'MX', documentNumber: '948372' });
+    different('taxId', ...as('taxId', 'TAXB948372', 'TAXC948372'));
+  });
+  it('German tax numbers: other parts are another number, without the slashes it is both', () => {
+    const [a, b, c] = ['133/815/08159', '133/8150/8159', '13381508159'].map(taxId => ({ taxId }));
+    different('taxId', a, b);
+    expect([meet('taxId', a, c), meet('taxId', b, c), meet('taxId', a, { country: 'FR', taxId: 13381508159 }), meet('taxId', a, { taxId: '1338/1508/159' })]).toEqual([true, true, true, true]);
+    same('taxId', a, { taxId: 'Steuernummer: 133 / 815 / 08159' });
+    same('taxId', { taxId: '21/815/08150' }, { taxId: '2181508150' });
+    different('taxId', c, { taxId: '13381508158' }, { taxId: '1338150815' });
+  });
+});
+
+describe('country', () => {
+  const at = (country) => ({ country, registrationNumber: 'SC204981' });
+  it('has one code for its usual names', () => {
+    same('register', ...['UK', 'GB', 'gbr', 'U.K.', 'England', 'Scotland', 'Great Britain', 'United Kingdom', 'The United Kingdom', ' uk\u200b'].map(at));
+    same('register', ...['US', 'USA', 'U.S.A.', 'U.S.', 'United States', 'the United States of America'].map(at));
+    for (const names of [['DE', 'DEU', 'Germany', 'Deutschland'], ['CA', 'CAN', 'Canada'], ['FR', 'FRA', 'France'], ['AU', 'AUS', 'Australia'], ['IN', 'IND', 'India'], ['NG', 'NGA', 'Nigeria'], ['BR', 'BRA', 'Brazil', 'Brasil'], ['MX', 'MEX', 'Mexico', 'México'], ['JP', 'JPN', 'Japan'], ['ZA', 'ZAF', 'South Africa']]) same('register', ...names.map(at));
+  });
+  it('unknown, it makes a register or short number unreadable', () => {
+    const none = ['Atlantis', 'ZZ', 'XX', '', null, undefined, 5, 'x'.repeat(100)];
+    unreadable('register', ...none.map(at));
+    unreadable('document', ...none.map(country => ({ country, documentNumber: '483-720' })));
+    different('register', at('NL'), at('ES'), at('UK'), at('NO'), at('NA'));
+  });
+  it('a German HRB number needs its court, before or after', () => {
+    const de = (registrationNumber) => ({ country: 'DE', registrationNumber });
+    same('register', de('HRB 49817 Hamburg'), de('Amtsgericht Hamburg, HRB 49817'), de('Hamburg HRB-49817'));
+    unreadable('register', de('HRB 49817'), de('HRB 49817 B'));
   });
 });
 
 describe('bank account', () => {
   const bank = (routingNumber, accountNumber) => ({ routingNumber, accountNumber });
+  const us = (routingNumber, accountNumber = '4837201955', country = 'US') => ({ routingNumber, accountNumber, country });
   it('is code and number together', () => {
-    same('bankAccount', bank('99-48-12', '4837 2019'), bank('994812', '48372019'));
+    same('bankAccount', bank('99-48-12', '4837 2019'), bank('994812', '48372019'), bank('Sort code 99-48-12', 'A/C 48372019'), bank('994812', 'Account no. 48372019'));
     different('bankAccount', bank('994812', '48372019'), bank('994813', '48372019'), bank('994812', '48372018'), bank('9948124', '8372019'), bank('994812', '048372019'));
-    nothing('bankAccount', bank(undefined, '48372019'), bank('994812', undefined), bank('', '48372019'), bank('994812', ' '), bank('Chase Bank', '48372019'), bank('BARCLAYS', '48372019'), bank('994812', '4837'));
+    unreadable('bankAccount', bank(undefined, '48372019'), bank('', '48372019'), bank('Chase Bank', '48372019'), bank('BARCLAYS', '48372019'), bank('BARCGB22', '48372019'), bank('994812', '4837'), bank('994812', '48372'), bank('341', '48372019'), bank('994812US', '48372019'), bank('', '021000021 4837201955'), bank('021000021', '021000021 4837201955'));
+    silent('bankAccount', bank('994812', undefined), bank('994812', ' '), bank('$U-0a1b2c3d', '48372019'), bank('994812', '$U-0a1b2c3d'));
   });
-  it('a real code of repeated pairs is no test value', () => { expect(valuesOf(bank('20-20-20', '48372019'), 'bankAccount')).toHaveLength(1); });
+  it('a US code is known by its check digit, whatever country is stated', () => {
+    same('bankAccount', us('021000021'), us('ABA 021000021'), us('021000021', '4837201955', 'NG'), us('0210-0002-1', 4837201955, undefined), us(21000021), us('21000021'));
+    expect(valuesOf(us(21000022), 'bankAccount').some(v => v.startsWith('US'))).toBe(false);
+  });
+  it('another code counts within the stated country, or within each one that has codes of this length', () => {
+    const at = (country, routingNumber = '994812') => us(routingNumber, '48372019', country);
+    different('bankAccount', at('UK'), at('AU'), at('NG'), at('MX'), at('ZA'));
+    for (const c of ['UK', 'AU', 'NG', 'MX', 'ZA']) for (const other of [null, 'DE', 'Atlantis', 'US', 'IN', 'ES']) expect([c, other, meet('bankAccount', at(c), at(other))]).toEqual([c, other, true]);
+    expect(valuesOf(at('ES', '99481'), 'bankAccount')).toHaveLength(1);   // no code of the twelve has this length
+    unreadable('bankAccount', at('ES', '341'), at('US', '99481'));
+    different('bankAccount', at('DE', '99481234'), at('CA', '99481234'), at('DE', '99481235'));
+  });
+  it('a zero that a JSON number lost comes back only where it is certain', () => {
+    const at = (country, routingNumber) => us(routingNumber, '48372019', country);
+    same('bankAccount', at('UK', 70116), at('UK', '07-01-16'));
+    same('bankAccount', at('JP', 1009), at('JP', '0001009'));
+    expect(valuesOf(at('CA', 99481234), 'bankAccount').sort()).toEqual([...valuesOf(at('CA', '099481234'), 'bankAccount'), ...valuesOf(at('CA', '99481234'), 'bankAccount')].sort());
+    expect(meet('bankAccount', at('UK', '70116'), at('UK', '070116'))).toBe(false);
+  });
+  it('Indian codes may have a branch that looks like a test value', () => {
+    const at = (code, country) => us(code, '30048372019', country);
+    same('bankAccount', at('SBIN0001234', 'IN'), at('sbin 0001234', 'UK'), at('IFSC: SBIN0001234'));
+    different('bankAccount', at('SBIN0001234'), at('HDFC0000001'), at('HDFC0000053'), at('ICIC0000006'));
+    unreadable('bankAccount', at('SBIN0000000'), at('SBIN1001234'));
+  });
+  it('a CLABE holds code and number', () => {
+    same('bankAccount', bank('', '032180000118359719'), bank('032180', '0321 8000 0118 3597 19'), us('', 'CLABE 032180000118359719', 'UK'), us('032180', '00011835971', 'MX'));
+    unreadable('bankAccount', bank('', '032180000118359718'));
+  });
+  it('a real code of repeated pairs is no test value', () => { expect(valuesOf(us('20-20-20', '48372019', 'UK'), 'bankAccount')).toHaveLength(1); });
   it('a valid IBAN holds both, whatever stands in the field for the code', () => {
     const iban = 'NL91ABNA0417164300';
-    same('bankAccount', bank('', iban), bank('ABNANL2A', 'nl91 abna 0417 1643 00'), bank('994812', iban));
-    nothing('bankAccount', bank('', 'NL92ABNA0417164300'), bank('', 'DE89370400440532013000'), bank('', 'NL91ABNA******4300'));
+    same('bankAccount', bank('', iban), bank('ABNANL2A', 'nl91 abna 0417 1643 00'), bank('994812', iban), us('021000021', iban, 'BR'), bank('$U-0a1b2c3d', `IBAN: ${iban}`), bank('', `IBAN${iban}`));
+    unreadable('bankAccount', bank('', 'NL92ABNA0417164300'), bank('', 'NL91ABNA******4300'));
+    silent('bankAccount', bank('', 'DE89370400440532013000'));
   });
 });
 
@@ -88,6 +190,11 @@ describe('e-mail and phone', () => {
     same('phone', { phone: '030 23125 123', country: 'DE' }, { phone: '+49-30-23125-123' }, { phone: '493023125123', country: 'DE' });
     same('phone', { phone: '55 91834 5678', country: 'BR' }, { phone: '+55 55 91834-5678' });
   });
+  it('phone: the exit codes of the countries, and local numbers', () => {
+    same('phone', { phone: '0011 44 20 7946 0123', country: 'AU' }, { phone: '010 44 20 7946 0123', country: 'JP' }, { phone: '011 44 20 7946 0123', country: 'CA' }, { phone: '+44 20 7946 0123' });
+    unreadable('phone', { phone: '8031934567', country: 'NG' }, { phone: '3023125123', country: 'DE' }, { phone: '+44 20 **** 0123' }, { phone: '020 7946 0123' }, { phone: '+44 20 7946 0123 ext 5' });
+    silent('phone', { phone: '+1-555-123-4567' }, { phone: 'n/a' }, { phone: '0000000000' });
+  });
   it('phone: the same digits in two countries are two numbers, and an unclear one is none', () => {
     different('phone', { phone: '020 7946 0123', country: 'UK' }, { phone: '020 7946 0123', country: 'JP' }, { phone: '+1 207 946 0123' }, { phone: '+44 20 7946 0124' });
     nothing('phone', { phone: '020 7946 0123' }, { phone: '2079460123' }, { phone: '23125123', country: 'DE' }, { phone: '020 7946 0123', country: 'Atlantis' },
@@ -99,7 +206,7 @@ describe('weak details', () => {
   const at = (address, country = 'US') => ({ address, country });
   const parts = { street: '700 Commerce St', city: 'Austin', state: 'TX', zip: '73301', country: 'US' };
   it('address: as text or in parts', () => {
-    same('address', at('700 Commerce St, Austin, TX 73301'), at('700 commerce street  Austin TX 73301.'), at('700 Commerce St., Austin, TX, 73301, USA'), at(parts), at(parts, undefined), at({ ...parts, line2: '' }));
+    same('address', at('700 Commerce St, Austin, TX 73301'), at('700 commerce street  Austin TX 73301.'), at('700 Commerce St., Austin, TX, 73301, USA'), at(parts), at(parts, undefined), at({ ...parts, line2: '' }), at({ ...parts, zip: 73301 }), at('700 Commerce St, Austin, TX 73301, U.S.A.'));
     same('address', at('12 - 14 Pepperwick Way, Leeds', 'UK'), at('12–14 PEPPERWICK WAY, LEEDS, UK', 'GB'));
   });
   it('address: numbers that are written together or apart are not the same', () => {
@@ -109,7 +216,15 @@ describe('weak details', () => {
   });
   it('address: unusable ones give none', () => {
     nothing('address', at(''), at('n/a'), at('Austin'), at('12 Main'), at('123 Main St, City, State, ZIP'), at('123 Main St, City, State'), at('123 Main Street, New York, NY 10001'), at('7** Commerce St, Austin'), at('$U-0a1b2c3d'), at('700 '.repeat(100)),
-      at({ ...parts, zip: 73301 }), at({ ...parts, floor: '3' }), at({ street: '700 Commerce Street' }), at({ city: 'Austin', zip: '73301' }), at({ ...parts, street: '$U-0a1b2c3d' }), at([parts]), at(7));
+      at({ ...parts, floor: '3' }), at({ street: '700 Commerce Street' }), at({ city: 'Austin', zip: '73301' }), at({ ...parts, street: '$U-0a1b2c3d' }), at([parts]), at(7));
+  });
+  it('address: the short words of a street', () => {
+    for (const [short, long] of [['St', 'Street'], ['Rd', 'Road'], ['Ave', 'Avenue'], ['Blvd', 'Boulevard'], ['Ln', 'Lane'], ['Dr', 'Drive']]) same('address', at(`700 Candlewood ${short}, Austin`), at(`700 Candlewood ${long}, Austin`));
+    different('address', ...['Street', 'Road', 'Avenue', 'Boulevard', 'Lane', 'Line', 'Drive'].map(w => at(`700 Candlewood ${w}, Austin`)));
+  });
+  it('address: parts that are not understood are reported, examples and references are not', () => {
+    unreadable('address', at({ ...parts, floor: '3' }), at({ street: '700 Commerce Street' }), at([parts]), at('7** Commerce St, Austin'));
+    silent('address', at({}), at([]), at({ street: '', city: '' }), at('123 Main St, City, State, ZIP'), at({ ...parts, street: '$U-0a1b2c3d' }));
   });
   it('website: the host', () => {
     same('website', ...as('website', 'https://shop-one.example', 'HTTP://www.Shop-One.example/about?x=1', 'shop-one.example', 'shop-one.example:8080/'));

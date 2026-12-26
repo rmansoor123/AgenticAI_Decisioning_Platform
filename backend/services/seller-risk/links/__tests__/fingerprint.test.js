@@ -2,7 +2,7 @@
 import { createHmac } from 'crypto';
 import { describe, it, expect } from 'vitest';
 import { FINGERPRINT_RE, fingerprintsOf } from '../fingerprint.js';
-import { KINDS } from '../kinds.js';
+import { KINDS, unreadableKinds } from '../kinds.js';
 
 const key = 'a1'.repeat(32);
 const SELLER = Object.freeze({
@@ -57,15 +57,21 @@ describe('hostile input', () => {
     for (const country of ['__proto__', 'constructor', 'toString', { toString: () => 'US' }]) expect(fingerprintsOf({ country, phone: '(212) 555-0123', address: { __proto__: null, constructor: 'x' } }, { key })).toEqual([]);
     expect({}.taxId).toBe(undefined);
   });
+  it('names the unreadable kinds only', () => {
+    const secret = '94-83****';
+    expect(unreadableKinds({ ...SELLER, taxId: secret, accountNumber: { secret } })).toEqual(['taxId', 'bankAccount']);
+    expect(unreadableKinds({ get taxId() { throw new Error(secret); } })).toEqual([]);
+    expect(unreadableKinds(SELLER)).toEqual([]);
+  });
   it('stays fast with texts of 1 MB', () => {
     const start = performance.now();
-    for (const unit of ['1', 'a', ' ', '-', '.', '1 ', '+', 'a@', '1/', '$U-', '\u0301', '：']) {
+    for (const unit of ['1', 'a', ' ', '-', '.', '1 ', '+', 'a@', '1/', '$U-', 'EIN ', 'NO ', '\u200b', '𝟗', '\u0301', '：']) {
       const long = unit.repeat(Math.ceil(1_000_000 / unit.length));
       const seller = Object.fromEntries([...Object.keys(SELLER), 'registrationNumber'].map(f => [f, long]));
       expect(fingerprintsOf({ ...seller, idVerification: { extractedData: { documentNumber: long, address: long } } }, { key })).toEqual([]);
       expect(fingerprintsOf({ address: { street: long, city: long }, country: long }, { key })).toEqual([]);
     }
-    for (const n of [64, 200, 254, 300]) for (const unit of ['1', ' ', '1 ', '1-', '-.', "'", 'a.']) fingerprintsOf(Object.fromEntries(Object.keys(SELLER).map(f => [f, unit.repeat(n).slice(0, n)])), { key });
+    for (const n of [64, 200, 254, 300]) for (const unit of ['1', ' ', '1 ', '1-', '-.', "'", 'a.', 'EIN ', 'TAX NO ', 'A/C ', '\u200b', '𝟗', 'ABA-']) fingerprintsOf(Object.fromEntries(Object.keys(SELLER).map(f => [f, unit.repeat(n).slice(0, n)])), { key });
     fingerprintsOf({ address: Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`k${i}`, 'x'])) }, { key });
     expect(performance.now() - start).toBeLessThan(1000);
   });
