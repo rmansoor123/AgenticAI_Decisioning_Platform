@@ -1,9 +1,9 @@
 // backend/services/seller-risk/verification/boot.js — puts the parts of outside verification together from the environment (seller
-// verification Task 3), for the gateway and for the command. In the gateway nothing is created, read or logged while everything is off,
-// and what is on is made at its first use. What is missing (key, migration, Postgres) is a code in the answers of the service.
+// verification Task 3), for the gateway and for the command. In the gateway nothing is created, read or logged while everything is off
+// (but the seller page looks for earlier requests), and what is on is made at its first use. What is missing (key, migration, Postgres) is a code in the answers of the service.
 import { getDbOps } from '../../../shared/common/database-factory.js';
 import { resolvePaymentsHashKey } from '../../payments/hash-key.js';
-import { onPostgres } from '../assess.js';
+import { onPostgres, withLimit } from '../assess.js';
 import { renewHonestAssessment } from '../record.js';
 import { verificationConfig, verificationSecrets } from './config.js';
 import { coded } from './http.js';
@@ -11,6 +11,10 @@ import { createPlaidBank } from './plaid-bank.js';
 import { createVerificationService } from './service.js';
 import { CHECK_NAMES, MAX_OPEN, createVerificationStore } from './store.js';
 import { createStripeIdentity } from './stripe-identity.js';
+import { verificationView } from './view.js';
+
+/** The seller page does not wait longer for the requests. */
+const VIEW_LIMIT_MS = 3_000;
 
 const isAnyOn = (config) => CHECK_NAMES.some(c => config[c].status === 'on');
 
@@ -34,8 +38,8 @@ function sellerReader(db, isPostgres) {
   };
 }
 
-/** @returns {{ config: object, keyReason: string|null, store: object, service: object, lacking: () => Promise<string[]> }} keyReason: why there is no usable hash key. Reads nothing yet */
-export function createVerificationRuntime({ env = process.env, getDb = getDbOps, fetch = (...args) => globalThis.fetch(...args), now = Date.now, isPostgres = onPostgres } = {}) {
+/** @returns {{ config: object, keyReason: string|null, store: object, service: object, lacking: () => Promise<string[]>, viewOf: (seller: object) => Promise<object|null> }} keyReason: why there is no usable hash key. Reads nothing yet */
+export function createVerificationRuntime({ env = process.env, getDb = getDbOps, fetch = (...args) => globalThis.fetch(...args), now = Date.now, isPostgres = onPostgres, viewLimitMs = VIEW_LIMIT_MS } = {}) {
   const config = verificationConfig(env), { secret: key = null, reason: keyReason = null } = resolvePaymentsHashKey(env);
   // the database is looked up at each call: it may not be there yet
   const db = Object.fromEntries(['raw', 'run', 'getById'].map(method => [method, async (...args) => getDb()[method](...args)]));
@@ -56,7 +60,10 @@ export function createVerificationRuntime({ env = process.env, getDb = getDbOps,
     }
     return found;
   }
-  return { config, keyReason, store, service, lacking };
+  /** For the seller page; never rejects. */
+  const limited = (read) => (...args) => withLimit(() => read(...args), viewLimitMs);
+  const viewOf = (seller) => verificationView(seller, { store: { newestFor: limited(store.newestFor) }, config, key, answersFor: limited(service.answersFor), now });
+  return { config, keyReason, store, service, lacking, viewOf };
 }
 
 /** What the gateway asks. The switches are looked at each time, the parts are made once. */
@@ -64,13 +71,13 @@ export function createGatewayPart(options = {}) {
   let runtime = null;
   const envOf = () => options.env ?? process.env;
   const isOn = () => isAnyOn(verificationConfig(envOf()));
-  const service = () => {
-    if (!isOn()) return null;
-    runtime ??= createVerificationRuntime(options);
-    return runtime.service;
-  };
+  const parts = () => { runtime ??= createVerificationRuntime(options); return runtime; };
+  const service = () => (isOn() ? parts().service : null);
   return {
     isOn, service,
+    /** The outside checks for the seller page, see verificationView. Also read while off, because earlier requests stay to be seen; the parts for that are
+     *  not kept. */
+    viewOf: (seller) => (isOn() ? parts() : createVerificationRuntime(options)).viewOf(seller),
     /** The fields for recordHonestAssessment: earlier answers about the same details, so that a new run of the agent keeps them. Never throws; {} while off.
      *  When they cannot be read the run goes on without them, and the next refresh puts them in. */
     forAssessment(seller) {

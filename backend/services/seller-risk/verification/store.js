@@ -46,6 +46,8 @@ const SQL = {
   lacking: `SELECT DISTINCT v.seller_id FROM ${TABLE} v JOIN sellers s ON s.seller_id = v.seller_id
     WHERE v.seller_id > ? AND v.state = 'finished' AND v.told_at IS NOT NULL AND v.result->>'outcome' IN ('confirmed', 'contradicted') AND s.data->'honestAssessment' IS NOT NULL
     AND NOT COALESCE(s.data->'honestAssessment'->'verification'->'results' @> jsonb_build_array(v.result), FALSE) ORDER BY v.seller_id LIMIT ?`,
+  // a start that led nowhere has no result and asked nobody
+  newest: `${SELECT} WHERE seller_id = ? AND check_name = ? AND (state <> 'finished' OR result IS NOT NULL) ORDER BY started_at DESC, day_slot DESC LIMIT 1`,
   latest: `${SELECT} WHERE seller_id = ? AND state = 'finished' AND result IS NOT NULL
     ORDER BY CASE WHEN result->>'outcome' IN ('confirmed', 'contradicted') THEN 0 ELSE 1 END, live DESC, started_at DESC, day_slot DESC LIMIT ?`,
 };
@@ -168,5 +170,11 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
     return rowsOf(SQL.latest, [sellerId, MAX_LATEST], r => r.seller_id === sellerId && r.state === 'finished' && isObject(r.result));
   }
 
-  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, untold, lacking, setTold, startedToday, latestFor };
+  /** The last request of a check that reached the seller or is about to, whatever became of it. */
+  async function newestFor(sellerId, check) {
+    need(isText(sellerId), CHECK_NAMES.includes(check));
+    return (await rowsOf(SQL.newest, [sellerId, check], r => r.seller_id === sellerId && r.check_name === check))[0] ?? null;
+  }
+
+  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, untold, lacking, setTold, startedToday, latestFor, newestFor };
 }

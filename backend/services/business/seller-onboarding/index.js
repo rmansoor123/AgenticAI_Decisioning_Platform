@@ -67,15 +67,15 @@ router.get('/sellers/:sellerId', async (req, res) => {
   }
 });
 
-// The honest assessment beside the decision that takes effect, and the linked sellers with the status they have now; for the seller page
+// The honest assessment beside the decision that takes effect, the linked sellers with the status they have now, and the checks by outside services; for the seller page
 router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
   try {
     const seller = await db_ops.getById('sellers', 'seller_id', req.params.sellerId);
     if (!seller) {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
-    const linked = await linkedSellersView(seller.data, createLinkStore({ db: db_ops }));
-    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key: resolvePaymentsHashKey().secret }), ...(linked && { linked }) } });
+    const [linked, verification] = await Promise.all([linkedSellersView(seller.data, createLinkStore({ db: db_ops })), sellerVerification.viewOf({ ...seller.data, sellerId: req.params.sellerId })]);
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key: resolvePaymentsHashKey().secret }), ...(linked && { linked }), ...(verification && { verification }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });

@@ -51,7 +51,16 @@ const LACKS = {
   },
 };
 /** Only a seller of whom that is not said at all, or who is marked as real. */
-const isReal = (seller) => seller.simulated === undefined || seller.simulated === null || seller.simulated === false;
+export const isReal = (seller) => seller.simulated === undefined || seller.simulated === null || seller.simulated === false;
+
+/** Read again through checkResult, so that a row changed by hand finds nothing; a test answer has to say that it is one. @returns null when it cannot be used */
+export function resultOf(row) {
+  try {
+    const result = checkResult(row.result);
+    if (result.check === row.check && (row.live || result.simulated)) return result;
+  } catch { /* not a result */ }
+  return null;
+}
 
 /**
  * @param {object} options store: createVerificationStore; adapters: { identity, bank }; config: verificationConfig(env); readSeller(id): the
@@ -296,15 +305,6 @@ export function createVerificationService({ store, adapters, config, readSeller,
     for (const row of untold) counts[await tell(row) ? 'told' : 'untold']++;
     await restore(counts);
     return counts;
-  }
-
-  /** Read again through checkResult, so that a row changed by hand finds nothing; a test answer has to say that it is one. @returns null when it cannot be used */
-  function resultOf(row) {
-    try {
-      const result = checkResult(row.result);
-      if (result.check === row.check && (row.live || result.simulated)) return result;
-    } catch { /* not a result */ }
-    return null;
   }
 
   /** For one check: the newest finding about the details stated now; without any, the newest answer of a live provider, then that of a test. So a

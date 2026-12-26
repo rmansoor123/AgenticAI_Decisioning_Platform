@@ -1,6 +1,6 @@
 // src/components/seller-risk/HonestAssessment.jsx — the honest assessment of one seller beside the decision at onboarding and the status now
-// (seller plan S1 Task 6): every outside check with its outcome, what it rests on and why, what was only stated, and linked sellers (plan S2 Task 6) or,
-// for rows from before, other sellers with the same details.
+// (seller plan S1 Task 6): every outside check with its outcome, what it rests on and why, what was only stated, the checks by outside services (seller
+// verification Task 4), and linked sellers (plan S2 Task 6) or, for rows from before, other sellers with the same details.
 import { useId } from 'react'
 import { Link } from 'react-router-dom'
 import { requestJson } from '../trust-safety/governance/govApi'
@@ -9,10 +9,11 @@ import { useKyaLoad } from '../kya/useKyaLoad'
 import { fmtTime } from '../ato/atoFormat'
 import Block from './Block'
 import LinkedSellers from './LinkedSellers'
+import OutsideChecks from './OutsideChecks'
 import { hasAnswer } from './linkedSellersFormat'
 import {
   ALL_CONFIRMED, CLAIMS_NOTE, EFFECT_NOTE, NOT_STORED, NO_ASSESSMENT, NO_DECISION, NO_PROOF, OUTCOMES_NOTE, OUTCOME_CLASS, OUTCOME_TEXT, SIMULATED_NOTE, UNREADABLE,
-  basisText, checkText, claimLines, companyText, duplicatesText, honestText, presentText, sellerHref, sharedText, statusText, whyText
+  basisText, checkText, claimLines, companyText, duplicatesText, honestText, presentText, sellerHref, sharedText, sourceText, statusText, whyText
 } from './honestAssessmentFormat'
 
 /** A seller that is not stored is an answer, not a failure: asking again would not help. */
@@ -41,7 +42,7 @@ function ChecksTable({ checks }) {
             <tr key={i} className="border-t border-gray-800 align-top">
               <th scope="row" className="py-1.5 pr-3 font-normal">{checkText(c.check)}</th>
               <td className="py-1.5 pr-3"><span className={`rounded px-2 py-0.5 ${OUTCOME_CLASS[c.outcome] ?? ''}`}>{OUTCOME_TEXT[c.outcome] ?? c.outcome}</span></td>
-              <td className="py-1.5 pr-3">{basisText(c)}{c.source && <span className="text-gray-500"> · {c.source}</span>}{c.simulated && <span className="text-amber-300"> · simulated</span>}</td>
+              <td className="py-1.5 pr-3">{basisText(c)}{c.source && <span className="text-gray-500"> · {sourceText(c.source)}</span>}{c.simulated && <span className="text-amber-300"> · simulated</span>}</td>
               <td className="py-1.5 pr-3">{whyText(c)}</td>
               <td className="whitespace-nowrap py-1.5 text-gray-400">{fmtTime(c.checkedAt)}</td>
             </tr>
@@ -87,7 +88,7 @@ function Details({ honest, linked }) {
 /** An assessment by the first rules is from before links were compared. */
 const knowsLinks = (honest, linked) => Boolean(linked) || honest?.version !== 'seller-honest-v1'
 
-function Assessment({ data: { status, present, honest, unreadable, linked } }) {
+function Assessment({ data: { status, present, honest, unreadable, linked, verification } }) {
   const missing = unreadable ? UNREADABLE : present.decision ? NO_ASSESSMENT : NO_DECISION
   return (
     <>
@@ -99,10 +100,12 @@ function Assessment({ data: { status, present, honest, unreadable, linked } }) {
         </Decision>
         <Decision title="Honest decision" text={honest ? honestText(honest.action) : 'None'}>
           {honest && <p className="text-gray-500">{fmtTime(honest.at)} UTC · rules {honest.version}</p>}
+          {honest?.renewedAt && <p className="text-gray-500">Made again {fmtTime(honest.renewedAt)} UTC, after an outside check</p>}
         </Decision>
         <Decision title="Status now" text={statusText(status)} />
       </div>
       {honest ? <><p className="text-amber-200">{EFFECT_NOTE}</p><Details honest={honest} linked={linked} /></> : <p className={unreadable ? 'text-amber-300' : 'text-gray-400'}>{missing}</p>}
+      <OutsideChecks verification={verification} honest={honest} />
       {knowsLinks(honest, linked) && <LinkedSellers linked={linked} />}
     </>
   )
