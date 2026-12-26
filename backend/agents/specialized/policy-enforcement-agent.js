@@ -9,6 +9,7 @@
  * Domain weight: 0.08
  */
 
+import { countsAgainstSeller } from '../../services/trust-safety/review-queue/case-findings.js';
 import { BaseAgent } from '../core/base-agent.js';
 import { db_ops } from '../../shared/common/database.js';
 import { CONFIDENCE } from '../core/chain-of-thought.js';
@@ -196,7 +197,7 @@ export class PolicyEnforcementAgent extends BaseAgent {
 
       const cases = (await db_ops.getAll('cases', 10000, 0) || [])
         .map(e => e.data)
-        .filter(e => e.sellerId === sellerId);
+        .filter(e => e.sellerId === sellerId && countsAgainstSeller(e));
 
       // Count violations by severity
       const violations = riskEvents.filter(e => e.riskScore >= 50);
@@ -327,7 +328,7 @@ export class PolicyEnforcementAgent extends BaseAgent {
 
       const cases = (await db_ops.getAll('cases', 10000, 0) || [])
         .map(e => e.data)
-        .filter(e => e.sellerId === sellerId);
+        .filter(e => e.sellerId === sellerId && countsAgainstSeller(e));
 
       const transactions = (await db_ops.getAll('transactions', 10000, 0) || [])
         .map(e => e.data)

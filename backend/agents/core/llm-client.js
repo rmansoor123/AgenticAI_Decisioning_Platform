@@ -11,10 +11,15 @@
  * - Cost tracking with per-agent attribution
  * - Native mode (plan c2a, off by default): agents listed in SAFETY_NATIVE_AGENTS get their own client served by the
  *   safety-lab's local Qwen (POST /native/generate); every other agent keeps the shared singleton, unchanged
+ * - In the running platform only (llm-fallback.js): when OpenAI has no credit the same call is answered by the local model, and Ollama
+ *   calls go through the one line in front of it. The cache, the costs and the traces name the model that answered. Native clients and
+ *   clients with `localFallback === false` (the MarketDojo sandbox) never fall back.
  */
 
 import { getLLMCache } from './llm-cache.js';
-import { getCostTracker } from './cost-tracker.js';
+import { getCostTracker, modelPricing, registerFreeModel } from './cost-tracker.js';
+import { OUT_OF_CREDIT_TEXT, answeredBy, createCreditAwareFetch, errorCode, isOutOfCredit, localFallback, reportOutOfCredit } from './llm-fallback.js';
+import { isHostedModelName, localModelName } from './local-model-client.js';
 import { getAgentSafetyHooks } from './safety/index.js';
 import { parseNativeConfig, createNativeTransport } from './safety/native-mode.js';
 import { createSafetyLabClient } from './safety/layers/safety-lab-client.js';
@@ -102,7 +107,7 @@ export class LLMClient {
     const apiKey = process.env.OPENAI_API_KEY;
     if (OpenAI && apiKey && apiKey !== 'your_openai_key') {
       try {
-        this.client = new OpenAI({ apiKey });
+        this.client = new OpenAI({ apiKey, fetch: createCreditAwareFetch() });
         this.enabled = true;
         console.log(`LLM Client initialized (OpenAI, model: ${this.model})`);
       } catch (e) {
@@ -136,6 +141,12 @@ export class LLMClient {
 
   _initOllama() {
     const baseURL = process.env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
+    if (isHostedModelName(this.model)) {   // LLM_PROVIDER was changed and LLM_MODEL was not
+      const model = localModelName(process.env);
+      console.warn(`LLM Client: ${this.model} is no local model; Ollama is asked for ${model}`);
+      this.model = model;
+    }
+    registerFreeModel(this.model);
     if (OpenAI) {
       try {
         this.client = new OpenAI({ baseURL, apiKey: 'ollama' });
@@ -180,6 +191,25 @@ export class LLMClient {
     return guarded.content === result.content ? result : { ...result, content: guarded.content };
   }
 
+  /** The fallback of the running platform; null in scripts and for clients that must keep their model. */
+  _fallback() {
+    if (this.localFallback === false || !(this.provider === 'openai' || this.provider === 'ollama')) return null;
+    const platform = localFallback();
+    return this.provider === 'ollama' && !platform?.local.usable ? null : platform;
+  }
+
+  /** The model that would answer a call for `asked` now. */
+  _modelFor(asked) {
+    if (this.provider === 'ollama') return isHostedModelName(asked) ? this.model : asked;
+    const platform = this._fallback();
+    return platform?.state.peek().local ? platform.local.modelFor(asked) : asked;
+  }
+
+  /** USD per million tokens of the next call: zero while the local model answers, null for a model without a price. */
+  expectedPricing(asked = this.model) {
+    return this._fallback() && (this.provider === 'ollama' || this._fallback().state.peek().local) ? { input: 0, output: 0 } : modelPricing(asked);
+  }
+
   /**
    * Call LLM with system + user prompts.
    * Routes to OpenAI or Anthropic based on provider.
@@ -187,7 +217,7 @@ export class LLMClient {
   async complete(systemPrompt, userPrompt, options = {}) {
     if (!this.enabled) return null;
 
-    const model = this.provider === 'native' ? this.model : (options.model || this.model);   // native: the lab model is fixed per agent
+    const asked = this.provider === 'native' ? this.model : (options.model || this.model);   // native: the lab model is fixed per agent
     const temperature = options.temperature ?? TEMPERATURE;
     const agentId = options.agentId || this.agentId || 'SYSTEM';
     const skipCache = options.skipCache || this.provider === 'native';   // native: every call is a probed forward pass
@@ -195,7 +225,7 @@ export class LLMClient {
     // Check cache first
     if (!skipCache) {
       const cache = getLLMCache();
-      const cached = cache.get(model, temperature, systemPrompt, userPrompt);
+      const cached = cache.get(this._modelFor(asked), temperature, systemPrompt, userPrompt);
       if (cached) {
         this.stats.calls++;
         return this._guardOutput(agentId, cached);
@@ -211,13 +241,14 @@ export class LLMClient {
         if (this.provider === 'native') {
           result = await this.client.generate({ system: systemPrompt, user: userPrompt, maxTokens: options.maxTokens, temperature });
         } else if (this.provider === 'groq' || this.provider === 'openai' || this.provider === 'ollama') {
-          result = await this._callOpenAI(model, temperature, systemPrompt, userPrompt, options);
+          result = await this._callOpenAI(asked, temperature, systemPrompt, userPrompt, options);
         } else {
-          result = await this._callAnthropic(model, temperature, systemPrompt, userPrompt, options);
+          result = await this._callAnthropic(asked, temperature, systemPrompt, userPrompt, options);
         }
 
         const latencyMs = Date.now() - startTime;
         const { inputTokens, outputTokens, content, toolUse } = result;
+        const model = result.model || asked;   // the one that answered
 
         this.stats.calls++;
         this.stats.totalTokens += inputTokens + outputTokens;
@@ -232,7 +263,8 @@ export class LLMClient {
           content,
           usage: { inputTokens, outputTokens },
           latencyMs,
-          toolUse
+          toolUse,
+          model   // the one that answered
         };
 
         // Safety: llm_output checkpoint (skipped for the safety system's own calls)
@@ -257,13 +289,14 @@ export class LLMClient {
             latencyMs,
             tokens: inputTokens + outputTokens,
             agentId,
-            metadata: { temperature, provider: this.provider }
+            metadata: { temperature, provider: result.local ? 'ollama' : this.provider }
           }).catch(() => {});
         } catch (_) { /* non-critical — PromptLayer may not be available */ }
 
         return finalResult;
       } catch (error) {
         lastError = error;
+        if (error?.local || (this.provider === 'openai' && isOutOfCredit(error))) break;   // waiting would not help
         const status = error?.status || error?.statusCode || error?.code;
 
         if (status === 429 || status === 'rate_limit_exceeded') {
@@ -284,21 +317,30 @@ export class LLMClient {
     }
 
     this.stats.errors++;
-    // logErrorDetail === false (set per instance by the benchmark cap, D3): log the status/code only, never provider text
-    console.warn('LLM Client: Call failed after retries:', this.logErrorDetail === false ? `status ${lastError?.status ?? lastError?.code ?? 'unknown'}` : lastError?.message);
+    if (this.provider === 'openai' && reportOutOfCredit(lastError)) console.warn(`LLM Client: ${OUT_OF_CREDIT_TEXT}`);
+    // Code only: the text of a provider can hold a part of the key or of the prompt.
+    else console.warn(`LLM Client: Call failed after retries: status ${lastError?.status ?? errorCode(lastError)}${lastError?.local ? ' (the local model gave no usable answer)' : ''}`);
     return null;
   }
 
   async _callOpenAI(model, temperature, systemPrompt, userPrompt, options) {
-    const response = await this.client.chat.completions.create({
-      model,
+    const params = {
+      model: this.provider === 'ollama' ? this._modelFor(model) : model,
       max_tokens: options.maxTokens || MAX_TOKENS,
       temperature,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
       ]
-    });
+    };
+    if (this.provider === 'ollama') registerFreeModel(params.model);
+    const remote = (extra) => (extra ? this.client.chat.completions.create(params, extra) : this.client.chat.completions.create(params));
+    const platform = this._fallback();
+    const priority = String(options.agentId || this.agentId).startsWith('SAFETY_') ? 'waited' : 'agent';
+    let response;
+    if (!platform) response = await remote();
+    else if (this.provider === 'ollama') response = await platform.local.chat.completions.create(params, { priority });
+    else response = await platform.run({ remote, params, priority, localOnly: options.localOnly === true });
 
     const choice = response.choices?.[0];
     const content = choice?.message?.content || '';
@@ -313,7 +355,7 @@ export class LLMClient {
       input: JSON.parse(toolCalls[0].function?.arguments || '{}')
     } : null;
 
-    return { content, inputTokens, outputTokens, toolUse };
+    return { content, inputTokens, outputTokens, toolUse, model: answeredBy(response, params.model), local: Boolean(response.localModel), remoteUnsettled: response.remoteUnsettled === true };
   }
 
   async _callAnthropic(model, temperature, systemPrompt, userPrompt, options) {
@@ -434,6 +476,7 @@ export class LLMClient {
       enabled: this.enabled,
       provider: this.provider,
       model: this.model,
+      answeringModel: this._modelFor(this.model),
       ...this.stats,
       avgLatencyMs: this.stats.calls > 0
         ? Math.round(this.stats.totalLatencyMs / this.stats.calls)

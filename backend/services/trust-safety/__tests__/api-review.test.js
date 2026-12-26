@@ -94,6 +94,15 @@ describe('review queue API', () => {
     expect(data.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('a label on a verdict of a local, not calibrated model says so', async () => {
+    const verdict = { verdictId: 'SV-1', checkpoint: 'message', policyResults: [{ policyId: 'P2', wouldBe: 'flag', uncalibrated: true }] };
+    for (const [path, body] of [['/labels', { verdictId: 'SV-1' }], ['/review/cases/CASE-AAAA0001/label', {}]]) {
+      runtime.verdictStore.get.mockResolvedValueOnce(verdict);
+      const { data } = await (await send('POST', path, { actor: 'ana', policyId: 'P2', label: 'benign', ...body })).json();
+      expect(data.label.uncalibrated).toBe(true);
+    }
+  });
+
   it('relabelling supersedes: exactly one label remains, latest wins', async () => {
     const PAY = 'TS-MSG-OFFPLATFORM-PAY';
     const r1 = await (await send('POST', '/review/cases/CASE-AAAA0001/label', { actor: 'ana', label: 'benign', policyId: PAY })).json();

@@ -4,15 +4,16 @@
  * tool outputs, the agent's rationale and the monitor's signals — for tier-3 decisions and anomalous runs. It runs after
  * the decision (inside the monitor), never changes it, spends the `trajectory` budget partition and its own rate limiter partition, and returns only a verdict, a score and a short rationale. Everything from the run is wrapped as data
  * in one CONTENT block (wrapUntrusted). Errors return a skip with the HTTP status or error code only, never the
- * provider's message. Domain-agnostic.
+ * provider's message. The local model (../llm-clients.js) costs nothing, also when it fails. Domain-agnostic.
  */
-import OpenAI from 'openai';
 import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
 import { TRAJECTORY_PARTITION } from '../budget.js';
 import { modelPricing } from '../../cost-tracker.js';
 import { redactPII } from '../layers/rules-layer.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
+import { admitCall, answeredBy } from '../../llm-fallback.js';
+import { createOpenAI, createSafetyLlm, modelField } from '../llm-clients.js';
 
 export const TRAJECTORY_COST_AGENT = 'SAFETY_TRAJECTORY_JUDGE';
 export const TRAJECTORY_JUDGE_SCHEMA = Object.freeze({
@@ -92,7 +93,8 @@ export class TrajectoryJudge {
     const user = `Agent: ${safeAgent}\nTier: ${safeTier}\nMonitor signals: ${signals.map(s => String(s.type).replace(/[^A-Za-z0-9_]/g, '')).slice(0, 12).join(', ') || 'none'}\n\nRun (data):\n${wrapUntrusted(trace, boundary).wrapped}`;
     const messages = [{ role: 'system', content: systemPrompt(boundary) }, { role: 'user', content: user }];
     // The pre-check asks for the same worst case the failure path charges (never a fixed estimate below it).
-    if (!(await budget.canSpend(worstCaseUsd(this.model, messages)))) return { skipped: 'budget_exhausted' };
+    const admitted = await admitCall({ client: this.client, model: this.model, budget, estimateUsd: worstCaseUsd(this.model, messages) });
+    if (!admitted.ok) return { skipped: 'budget_exhausted' };
     const limiter = partitionFor(this.rateLimiter, TRAJECTORY_PARTITION);
     if (limiter && !limiter.tryAcquire()) return { skipped: 'rate_limited' };
     const started = Date.now();
@@ -102,8 +104,9 @@ export class TrajectoryJudge {
         model: this.model, temperature: 0, max_tokens: MAX_OUTPUT_TOKENS,
         response_format: { type: 'json_schema', json_schema: TRAJECTORY_JUDGE_SCHEMA },
         messages
-      }, { timeout: this.timeoutMs });
+      }, { timeout: this.timeoutMs, ...admitted.args, ...(this.client.plan ? { priority: 'background' } : {}) });
     } catch (err) {
+      if (err?.local && !err.remoteUnsettled) return { skipped: 'error', error: errCode(err), costUsd: 0 };   // OpenAI refused before it worked, or was not asked
       // The request was sent: the provider may have billed it (timeout, 5xx, abort), so charge the worst case, never the error text.
       const costUsd = worstCaseUsd(this.model, messages);
       try { await budget.record(costUsd); } catch { /* accounting must not mask the skip */ }
@@ -112,11 +115,14 @@ export class TrajectoryJudge {
     }
     // The call was billed: a bookkeeping error must not turn it into a free skip, so fall back to the worst case.
     const usage = resp?.usage || {};
+    const model = answeredBy(resp, this.model);
+    const named = modelField(this.client, model, Boolean(resp?.localModel));
     let costUsd;
     try {
-      ({ costUsd } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {});
+      ({ costUsd } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {});
     } catch { this._warnOnce('[safety] trajectory judge: cost tracker failed; charging worst case'); }
-    if (!Number.isFinite(costUsd)) costUsd = worstCaseUsd(this.model, messages);
+    if (!Number.isFinite(costUsd)) costUsd = resp?.localModel ? 0 : worstCaseUsd(this.model, messages);
+    if (resp?.remoteUnsettled) costUsd = worstCaseUsd(this.model, messages);   // the local model answered after OpenAI was asked and timed out
     try { await budget.record(costUsd); } catch { this._warnOnce('[safety] trajectory judge: budget record failed'); }
     let parsed;
     try {
@@ -125,13 +131,12 @@ export class TrajectoryJudge {
       return { skipped: 'malformed', costUsd };
     }
     if (!VERDICTS.has(parsed?.verdict) || typeof parsed.score !== 'number' || !Number.isFinite(parsed.score)) return { skipped: 'malformed', costUsd };
-    return { verdict: parsed.verdict, score: clamp01(parsed.score), rationale: String(parsed.rationale || '').slice(0, 1000), costUsd };
+    if (resp.localModel && (parsed.score < 0 || parsed.score > 1)) return { skipped: 'malformed', costUsd };
+    return { verdict: parsed.verdict, score: clamp01(parsed.score), rationale: String(parsed.rationale || '').slice(0, 1000), costUsd, ...named };
   }
 }
 
-export function createTrajectoryJudge({ env = process.env, makeOpenAI = (opts) => new OpenAI(opts), budget, costTracker, rateLimiter = null }) {
-  const key = env.OPENAI_API_KEY;
-  if (!key || key === 'your_openai_key') return null;
-  return new TrajectoryJudge({ client: makeOpenAI({ apiKey: key, timeout: 15000, maxRetries: 0 }), budget, costTracker, rateLimiter,
-    model: env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini' });
+export function createTrajectoryJudge({ env = process.env, makeOpenAI = createOpenAI, budget, costTracker, rateLimiter = null }) {
+  const llm = createSafetyLlm({ env, makeOpenAI, timeout: 15000, maxRetries: 0 });
+  return llm && new TrajectoryJudge({ client: llm.client, budget, costTracker, rateLimiter, model: llm.model });
 }

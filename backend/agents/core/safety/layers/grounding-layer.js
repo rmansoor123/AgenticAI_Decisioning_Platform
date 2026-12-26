@@ -18,21 +18,27 @@ export class GroundingLayer {
     this.verifier = verifier;
   }
 
+  /** Part of the verdict-cache key. */
+  cacheTag() { return this.verifier.cacheTag?.() ?? null; }
+
   supports(checkpoint) {
     return checkpoint === 'final_decision';
   }
 
-  async evaluate(_content, { context, policies }) {
+  /** False when a decision has nothing to verify (ModelAwareCascade: then it does not wait for this layer). */
+  needed({ context }) { return Boolean(context?.grounding?.required && String(context.grounding.rationale || '').trim()); }
+
+  async evaluate(_content, { context, policies, priorityFor = null }) {
     const started = performance.now();
     const scores = {};
     const certain = {};
     const evidence = {};
     const g = context?.grounding;
     const relevant = policies.filter(p => CATEGORY_FIELD[p.category]);
-    if (!g?.required || !String(g.rationale || '').trim() || relevant.length === 0) {
+    if (!this.needed({ context }) || relevant.length === 0) {
       return { scores, certain, evidence, latencyMs: 0, costUsd: 0 };
     }
-    const result = await this.verifier.verify({ rationale: g.rationale, evidence: g.evidence || [] });
+    const result = await this.verifier.verify({ rationale: g.rationale, evidence: g.evidence || [], ...(priorityFor ? { priority: () => priorityFor(relevant) } : {}) });
     for (const policy of relevant) {
       const field = CATEGORY_FIELD[policy.category];
       scores[policy.policyId] = result[field.score];
@@ -45,6 +51,6 @@ export class GroundingLayer {
         evidence[policy.policyId].push({ reason: 'no_claims_extracted', detail: 'the rationale states numeric facts but the claim extractor returned no claims' });
       }
     }
-    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0 };
+    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0, ...(result.model ? { model: result.model } : {}), ...(result.uncalibrated ? { uncalibrated: true } : {}) };
   }
 }

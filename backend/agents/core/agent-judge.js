@@ -108,6 +108,7 @@ class AgentJudge {
             reasoning: parsed.reasoning || '',
             judgeAgent: this.selectJudge(originalAgentRole),
             llmEnhanced: true,
+            ...(result.model ? { model: result.model } : {}),
           };
 
           this._updateStats(review.recommendation);

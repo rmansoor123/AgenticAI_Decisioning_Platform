@@ -9,6 +9,7 @@
  * Extends AutonomousAgent with a 10-minute scan interval and 5 registered tools.
  */
 
+import { countsAgainstSeller } from '../../services/trust-safety/review-queue/case-findings.js';
 import { AutonomousAgent } from '../core/autonomous-agent.js';
 import { db_ops } from '../../shared/common/database.js';
 
@@ -182,7 +183,7 @@ export class ProfileMutationAgent extends AutonomousAgent {
           const allCases = await db_ops.getAll('cases', 500, 0);
           const sellerCases = allCases
             .map(e => e.data || e)
-            .filter(c => c.sellerId === sellerId);
+            .filter(c => c.sellerId === sellerId && countsAgainstSeller(c));
 
           const openCases = sellerCases.filter(c =>
             (c.status || '').toLowerCase() === 'open' || (c.status || '').toLowerCase() === 'in_review'

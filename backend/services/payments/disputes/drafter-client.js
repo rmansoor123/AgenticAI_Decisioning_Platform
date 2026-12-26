@@ -6,8 +6,10 @@
 // usage afterwards (a failed attempt stays charged); at most maxAttempts attempts. A refusal throws DraftCapReached, which
 // has no `status`, so LLMClient.complete never retries it and returns null. The platform llm_output safety checkpoint
 // (LLMClient._guardOutput) stays on: its paid layers are capped by the existing safety budgets.
+// A draft of the local model (core/llm-fallback.js) costs nothing: it reserves nothing, or gets its reserve back.
 import { LLMClient } from '../../../agents/core/llm-client.js';
 import { modelPricing } from '../../../agents/core/cost-tracker.js';
+import { isOutOfCredit } from '../../../agents/core/llm-fallback.js';
 
 const DEFAULT_MAX_TOKENS = 2048;
 const MESSAGE_OVERHEAD_TOKENS = 64;
@@ -27,7 +29,7 @@ export function createDraftClient({ agentId, capUsd, maxAttempts, LLMClientClass
     const original = llm[name];
     if (typeof original !== 'function') continue;
     llm[name] = async function cappedAttempt(model, temperature, system, user, options = {}) {
-      const pricing = modelPricing(model);
+      const pricing = llm.expectedPricing ? llm.expectedPricing(model) : modelPricing(model);
       if (!pricing) { cap.refused++; throw new DraftCapReached('pricing_unknown'); }
       const worst = ((Buffer.byteLength(String(system ?? ''), 'utf8') + Buffer.byteLength(String(user ?? ''), 'utf8') + MESSAGE_OVERHEAD_TOKENS) * pricing.input
         + (Number(options?.maxTokens) || DEFAULT_MAX_TOKENS) * pricing.output) / 1e6;
@@ -39,14 +41,19 @@ export function createDraftClient({ agentId, capUsd, maxAttempts, LLMClientClass
         out = await original.call(llm, model, temperature, system, user, options);
       } catch (err) {
         cap.failed++;
+        if (err?.local && !err.remoteUnsettled) cap.spentUsd -= worst;   // the local model failed; OpenAI had refused for missing credit or was not asked
         const e = new Error('provider call failed');
         e.name = 'ProviderCallError';
         if (err?.status !== undefined) e.status = err.status;
+        if (isOutOfCredit(err)) e.code = 'insufficient_quota';
+        else if (err?.local) { e.code = err.code; e.local = true; }
         throw e;
       }
       const inTok = Number(out?.inputTokens) || 0;
       const outTok = Number(out?.outputTokens) || 0;
-      if (inTok > 0 || outTok > 0) cap.spentUsd += (inTok * pricing.input + outTok * pricing.output) / 1e6 - worst;
+      const real = out?.local ? null : (pricing.input > 0 ? pricing : modelPricing(model) ?? pricing);   // a recheck may have reached OpenAI after all
+      if (!real) { if (!out.remoteUnsettled) cap.spentUsd -= worst; }
+      else if (inTok > 0 || outTok > 0) cap.spentUsd += (inTok * real.input + outTok * real.output) / 1e6 - worst;
       return out;
     };
   }

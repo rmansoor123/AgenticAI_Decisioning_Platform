@@ -8,6 +8,8 @@
  */
 import 'dotenv/config';
 import OpenAI from 'openai';
+import { OUT_OF_CREDIT_TEXT, createCreditAwareFetch, isOutOfCredit } from '../../../agents/core/llm-fallback.js';
+import { isHostedModelName } from '../../../agents/core/local-model-client.js';
 import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -97,7 +99,7 @@ async function call(client, budget, system, user, schema) {
     model: MODEL, temperature: 0.9, max_tokens: 4000,
     response_format: { type: 'json_schema', json_schema: schema },
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
-  });
+  }).catch((err) => { throw isOutOfCredit(err) ? new Error(OUT_OF_CREDIT_TEXT) : err; });
   const { costUsd = 0 } = getCostTracker().recordCost('SAFETY_GOLDEN_GEN', MODEL, resp.usage?.prompt_tokens || 0, resp.usage?.completion_tokens || 0, Date.now() - started) || {};
   await budget.record(costUsd);
   return JSON.parse(resp.choices[0].message.content);
@@ -124,7 +126,8 @@ export function toCase(policy, checkpoint, gen) {
 }
 
 export async function generate({ perClass = 8, policies = null } = {}) {
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  if (!isHostedModelName(MODEL)) throw new Error('SAFETY_JUDGE_MODEL names a local model; golden cases are made with an OpenAI model. Start with SAFETY_JUDGE_MODEL=gpt-4o-mini');
+  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: createCreditAwareFetch() });
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const out = [];
   for (const policy of Object.values(GOLDEN_POLICIES)) {

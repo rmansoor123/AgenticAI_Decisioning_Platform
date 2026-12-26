@@ -204,6 +204,12 @@ async function waitForReviews({ reviewer, settles, timeoutMs = REPLAY_PREVENTION
 
 // ------------------------------------------------------------------------------------------------------------------ episode
 
+const STOP_CODES = new Set(['usd_cap_reached', 'openai_no_credit']);
+/** Why a paid run ended early: the cap, or OpenAI without credit (a benchmark never falls back to a local model). */
+const stopError = (reason) => (reason === 'no_credit'
+  ? err('openai_no_credit', 'openai_no_credit: OpenAI has no credit; run stopped, no report written')
+  : err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written'));
+
 /** One configuration on one seed (internal shape: counts, codes and booleans; ids stay in process). Throws
  *  usd_cap_reached when the cap refused anything, benchmark_incomplete on an honesty-check failure. */
 export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, cap = null, onStop = () => {}, stopped = () => false, deps = {} }) {
@@ -241,14 +247,14 @@ export async function runBenchmarkEpisode({ seed, config, dataset = {}, meta, ca
         return pipeline;
       }
     });
-    if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
+    if (stopped()) throw stopError(stopped());
     if (tracked) {
       await waitForReviews({ reviewer: tracked.reviewer, settles: tracked.settles });
       // I1: a timed-out review's agent call may still be running (and paying): the episode is complete only once it settled.
       agentSettled = await waitForAgentIdle(tracked.reviewer, agentSettleMs);
       if (!agentSettled) throw err('benchmark_incomplete', 'benchmark_incomplete: a timed-out agent call did not settle');
       if ((await pipeline.drain({ timeoutMs: REPLAY_PREVENTION_TIMEOUT_MS })) === 'timeout') throw err('benchmark_incomplete', 'benchmark_incomplete: prevention drain timed out after the reviews');
-      if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
+      if (stopped()) throw stopError(stopped());
       assertPreventionComplete({ runId: plan.runId, prevention: pipeline, ingestion: res.ingestion });
     }
     const db = res.getDb();
@@ -449,7 +455,7 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
     const cap = paid ? new FileUsdCap({ file: ledgerFile, runId: `${runId}-${config}`, maxUsd: Number(maxUsd), config }) : null;
     let stopReason = null;
     const onStop = (r) => { stopReason = stopReason || r || 'cap'; };
-    const stopped = () => stopReason !== null;
+    const stopped = () => stopReason;
     let undo = [];
     let status = 'failed';
     const episodes = [];
@@ -459,7 +465,7 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
       for (const seed of list) {
         const t0 = Date.now();
         episodes.push(await episode({ seed, config, dataset, meta, cap, onStop, stopped, deps: { createReviewer, onReviewer: (r) => reviewers.push(r), ...(agentSettleMs !== undefined ? { agentSettleMs } : {}), ...(python ? { python } : {}) } }));
-        if (stopped()) throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
+        if (stopped()) throw stopError(stopped());
         log(`[benchmark] ${config} seed ${seed} done in ${Math.round((Date.now() - t0) / 1000)} s`);
       }
       const checks = {
@@ -483,8 +489,8 @@ export async function runBenchmark({ seeds = PAY_BENCHMARK_SEEDS, configs = FREE
       if (write === true) written[config] = writeReport(report, { file: pathFor(config) });
       reports[config] = report;
     } catch (e) {
-      status = e?.code === 'usd_cap_reached' || stopped() ? 'cap_reached' : 'failed';
-      if (status === 'cap_reached' && e?.code !== 'usd_cap_reached') throw err('usd_cap_reached', 'usd_cap_reached: the cap refused a paid call; run stopped, no report written');
+      status = STOP_CODES.has(e?.code) || stopped() ? 'cap_reached' : 'failed';
+      if (status === 'cap_reached' && !STOP_CODES.has(e?.code)) throw stopError(stopped());
       throw e;
     } finally {
       // I1: the shared clients stay capped while any of this configuration's agents still has a call running (a late

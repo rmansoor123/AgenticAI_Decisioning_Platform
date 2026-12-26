@@ -1,8 +1,11 @@
 // backend/services/trust-safety/media-forensics/document-reader.js
 /** Vision transcription of an ID document's MRZ and printed fields (quarantined-reader style:
  *  no tools, schema-constrained output, the image is data). The checksums are verified
- *  deterministically in mrz.js — the model only transcribes. */
+ *  deterministically in mrz.js — the model only transcribes.
+ *  It needs a model that sees pictures. No local one is installed, so there is no fallback: without an OpenAI key or credit, or with a
+ *  local SAFETY_JUDGE_MODEL, the MRZ check is `unavailable` with the reason `local_no_vision`. */
 import { LayerSkippedError, partitionFor } from '../../../agents/core/safety/constants.js';
+import { createSafetyLlm } from '../../../agents/core/safety/llm-clients.js';
 
 const MRZ_LENGTHS = 'MRZ lines with exact lengths, counting every "<" filler and no spaces: passports have 2 lines of exactly 44 characters; TD2 documents 2 lines of exactly 36 characters; ID cards 3 lines of exactly 30 characters.';
 const SCHEMA = {
@@ -38,6 +41,7 @@ export class DocumentReader {
 
   async read({ dataUrl }) {
     if (typeof dataUrl !== 'string' || !DATA_URL.test(dataUrl.slice(0, 40))) throw new DocumentReadError('malformed', 'dataUrl must be a jpeg/png/webp base64 data URL');
+    if (this.client.plan?.(this.model).local) throw new DocumentReadError('local_no_vision', 'no local model that sees pictures');   // before any budget
     const budget = partitionFor(this.budget, 'document');
     const limiter = partitionFor(this.rateLimiter, 'document');
     if (!(await budget.canSpend(this.estimateUsd))) throw new LayerSkippedError('document_reader', 'budget_exhausted');
@@ -71,4 +75,10 @@ export class DocumentReader {
       documentType: DOC_TYPES.has(out.documentType) ? out.documentType : null
     };
   }
+}
+
+/** The reader of the platform, or null when no model can be asked at all. */
+export function createDocumentReader({ env = process.env, makeOpenAI, budget, rateLimiter = null, costTracker }) {
+  const llm = createSafetyLlm({ env, timeout: 20000, maxRetries: 1, ...(makeOpenAI ? { makeOpenAI } : {}) });
+  return llm && new DocumentReader({ client: llm.client, model: llm.model, budget, rateLimiter, costTracker });
 }

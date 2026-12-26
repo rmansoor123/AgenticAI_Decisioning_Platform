@@ -4,6 +4,8 @@
  * Content is PII-redacted before storage.
  */
 import { randomBytes } from 'crypto';
+import { hasNoFinding } from '../../../agents/core/safety/verdict-facts.js';
+import { recheckMark } from './case-findings.js';
 import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 
 const CHECKPOINT_BY_KIND = {
@@ -43,9 +45,11 @@ export async function createSafetyReviewCase(getDb, { kind, verdict = null, sell
     riskScore,
     content: redactPII(String(content || '')).slice(0, 4000),
     reasoning: verdict?.triggeredPolicyId ? `Held for review by ${verdict.triggeredPolicyId}` : `Safety review (${kind})`,
+    ...(hasNoFinding(verdict) ? { noFinding: true } : {}),
     ...extra,
     createdAt: new Date().toISOString()
   };
   await getDb().insert('cases', 'case_id', caseData.caseId, caseData);
+  await recheckMark(getDb, caseData).catch(err => console.warn('[trust-safety] late finding not applied to a case:', err.message));
   return caseData;
 }
