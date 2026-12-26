@@ -1,0 +1,42 @@
+# Seller risk S3 — measured detection: who to look at first
+
+Status: stage S3 of the direction the user chose on 2026-12-25 ("keep building 1-4"; 2026-12-26 "keep building and complete all").
+
+## Why
+The honest decision (S1, S2) approves only what is confirmed. Without a provider that is nobody, so every seller waits for a person, in no order. The present score does not separate fraudsters from honest sellers (baseline: 7.1 % against 8.0 % approved). A reviewer needs to know whom to look at first, and why.
+
+## Goals
+1. A review priority for each assessed seller: `high`, `normal` or `low`, with the reasons in plain sentences.
+2. Points taken from measurements on simulated sellers, visible in one file, never from the language model.
+3. One honest measurement on sellers that nobody has looked at (seeds 5201-5206).
+
+## Non-goals
+No approval, rejection, block or status change (S4, the user's decision). No change of the present score, prompts or policies. No black-box model: with invented data it would learn the simulator. Nothing about real fraudsters is claimed.
+
+## Approaches
+- **A. A trained model over all fields.** Highest figure on paper, learns the word lists of the simulator, cannot be explained. Rejected.
+- **B. Additive points for each finding, estimated as rounded log-likelihood ratios (chosen).** Every point can be read, argued about and changed.
+- **C. Points set by hand.** Simple, but nobody knows whether they help. Used as the comparison.
+
+## Design
+**Findings** (`detection/findings.js`, pure): codes only, from the stored checks, links and duplicates: each contradicted check with its reason, each confirmed check, `linked_to_blocked`, `near_blocked`, strong links to several sellers, shared contact details, a crowd. Never a finding: country, nationality, kind of name, language, foreign document, what the seller claims, an unknown check. Unknown gives 0 points and is said: `basedOn` lists how many of the checks gave an answer.
+
+**Points** (`detection/points-v1.json`, frozen, with the hash of the code that made it): one whole number for each finding, 10 points = ten times as likely among fraudsters, smoothed, capped at 20. A contradiction never gives fewer than 0 and a confirmation never more than 0. Findings that say the same thing (duplicate e-mail and shared e-mail link) count once, the stronger one. A finding seen fewer than 20 times in development gets its hand-set value and is marked so.
+
+**Priority** (`detection/priority.js`, version `seller-priority-v1`): the sum and two limits, fixed on the development seeds: `high` holds at most 15 % of the honest sellers. With fewer than two answered checks and no link finding the priority is `normal` with the note `too_little_known`, never `low`.
+
+**Recorded** as `data.reviewPriority` with version, time, points for each finding and priority, beside the honest assessment and after links are known; again when either is renewed. Best effort, never waited for. Out of prompts, agent tools and whole-row answers like `honestAssessment`.
+
+**Measurement** (`evaluation/seller-risk/detection/`): simulator of S1 with links of S2, sellers in order of sign-up.
+- Development seeds 5401-5406, as often as needed. Held out: 5201-5206, once, by the controller, after code, points and limits are committed; the command refuses a second run and any change of the frozen files.
+- Two settings: no provider (today) and simulated provider. Comparison: present score, hand-set points, order of arrival.
+- **Targets, set now, for the setting with the simulated provider:** (1) reviewing the first quarter of the queue finds at least 60 % of the fraudsters (order of arrival: 25 %); (2) at most 15 % of honest sellers are `high`; (3) no country has a share of honest `high` more than 10 points above the average, where at least 40 honest sellers are there. For the setting without a provider the figures are reported without a target.
+- Intervals of 95 %, resampled by seed. Also by kind of fraud and of honest lookalike, and how many get `too_little_known`. A missed target is reported as missed.
+
+**Page:** the seller page shows the priority with its reasons; the list of sellers to review can be sorted by it.
+
+## Limits to state
+The points come from a simulator whose rates are assumptions; they show that the method works, not how well it finds real fraud. They have to be estimated again from decided real cases (S4).
+
+## Decisions that belong to the user
+Whether the priority orders the real review queue by itself, and anything that acts on it.
