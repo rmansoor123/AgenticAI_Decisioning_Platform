@@ -1,30 +1,18 @@
-// seller plan S2 Task 6: what the seller page gets about linked sellers. The assessments are made by the real assessLinks on a small store in
-// memory and stored as JSON; a row that somebody changed is told to be unreadable and never reads as "nothing found".
+// seller plan S2 Task 6: what the seller page gets about linked sellers. The assessments are made by the real assessLinks on the real
+// store over a small database, as JSON; a row that somebody changed is told to be unreadable and never reads as "nothing found".
 import { describe, it, expect, vi } from 'vitest';
-import { assessLinks, unanswered } from '../links/assess.js';
-import { fingerprintsOf } from '../links/fingerprint.js';
-import { linksOf } from '../links/rules.js';
-import { createMemoryStore } from '../../../evaluation/seller-risk/links/memory-store.js';
+import { unanswered } from '../links/assess.js';
 import { linkedSellersView } from '../linked-view.js';
+import { ACCOUNT, AT, largeGroup, linkWorld, MAIL, manyLinks, PHONE, TAX } from './helpers/link-world.js';
 
-const AT = '2026-12-25T12:00:00.000Z';
-const KEY = 'ab'.repeat(32);
 const base = { country: 'US', routingNumber: '021000021' };
-const ACCOUNT = '4837201955', TAX = '94-8372019', MAIL = 'ann@bluebird-toys.co.uk', PHONE = '+1 415 555 2671';
 const copy = (x) => JSON.parse(JSON.stringify(x));
 
-/** The stored assessment of the last seller. sellers: [id, details, blocked?][] */
-async function assessed(sellers, { change = (s) => s } = {}) {
-  const memory = createMemoryStore();
-  const data = sellers.map(([sellerId, more]) => ({ sellerId, ...base, ...more }));
-  for (const s of data) memory.save(s.sellerId, fingerprintsOf(s, { key: KEY }));
-  for (const [id, , blocked] of sellers) if (blocked) memory.block(id);
-  const seller = data.at(-1), id = seller.sellerId;
-  const around = memory.around(id);
-  // the stand-in holds simulated sellers
-  const store = change({ ownOf: async () => ({ own: around.own, different: {}, partial: false, missing: 0 }), countsOf: async () => ({ counts: around.counts, missing: 0 }), othersSharing: async () => ({ others: around.others, missing: 0 }), neighbours: memory.neighbours });
-  // set here: how many older sellers were never read is not known to this store
-  return copy({ ...await assessLinks({ sellerId: id, seller: { ...seller, simulated: true }, prints: fingerprintsOf(seller, { key: KEY }), at: AT, store, groupUntil: performance.now() + 1000 }), notCompared: 0, notComparedMore: false });
+/** The stored assessment of ME. sellers: [id, details, blocked?][] */
+async function assessed(sellers, options) {
+  const world = linkWorld({ simulated: true });
+  for (const [id, details, blocked] of sellers) { await world.add(id, details); if (blocked) world.block(id); }
+  return world.assess('ME', options);
 }
 /** The status now: { id: status | [status, blocked] }; who is not named is gone. */
 const reader = (now) => vi.fn(async (ids) => {
@@ -46,8 +34,8 @@ describe('linkedSellersView', () => {
     const v = await view({ ...stored, more: 'SECRET', links: stored.links.map(l => ({ ...l, email: 'SECRET' })) }, {}, ask);
     expect(ask.mock.calls).toEqual([[['OLD']]]);
     expect(v).toEqual({
-      state: 'linked_to_blocked', at: AT, simulated: true, live: true, now: null, offReason: null, because: [],
-      notCompared: { group: false, own: false, gone: 0, kinds: [], older: { count: 0, more: false } },
+      state: 'linked_to_blocked', comparable: true, at: AT, simulated: true, live: true, now: null, offReason: null, because: [], weaker: null,
+      notCompared: { group: false, own: false, gone: 0, kinds: [], unread: { count: 0, more: false } },
       count: 1, sellers: [{ sellerId: 'OLD', strength: 'strong', kinds: ['bankAccount', 'email'], reasons: ['joint_account_or_same_owner', 'family_accountant_or_agency'], current: true, blockedThen: true, status: 'BLOCKED', blocked: true, gone: false }],
       crowds: [], group: { count: 1, steps: 1, tooLarge: false, blockedCount: 1, more: false, blocked: [{ sellerId: 'OLD', step: 1, via: null, status: 'BLOCKED', blocked: true, blockedThen: true, gone: false }] },
     });
@@ -62,9 +50,29 @@ describe('linkedSellersView', () => {
     const v = await view(await assessed(sellers), { OLD: 'BLOCKED', MID: 'ACTIVE' });
     expect(v).toMatchObject({ state: 'near_blocked', because: [because], now: null });
   });
+  it('a weaker link says over which kinds', async () => {
+    expect(await view(await assessed([['OLD', { email: MAIL }, true], ['X', { phone: PHONE }], ['ME', { email: MAIL, phone: PHONE }]]), { OLD: 'BLOCKED', X: 'ACTIVE' })).toMatchObject({ because: ['possible'], weaker: { count: 1, kinds: ['email'] } });
+  });
+  it('a seller without any detail to compare', async () => {
+    const stored = await assessed([['A', { accountNumber: ACCOUNT }], ['ME', {}]]);
+    expect(stored).toMatchObject({ status: 'done', different: {} });
+    expect(await view(stored)).toMatchObject({ state: 'none', comparable: false, count: 0 });
+    expect(await view(await assessed([['ME', { accountNumber: ACCOUNT }]]))).toMatchObject({ comparable: true });
+  });
+  it('sellers that were never read are counted by the store', async () => {
+    const world = linkWorld();
+    await world.add('ME', { accountNumber: ACCOUNT }); world.unread('U1', { taxId: TAX }); world.unread('U2', { email: MAIL }); world.unread('NOTHING', {});
+    expect((await world.view(await world.assess())).notCompared.unread).toEqual({ count: 2, more: false });
+    for (let i = 0; i < 120; i++) world.unread(`V${i}`, { taxId: TAX });
+    expect((await world.view(await world.assess())).notCompared.unread).toEqual({ count: expect.any(Number), more: true });
+  });
+  it('the circle counts as not read whole whatever groupPartial says', async () => {
+    const stored = await assessed([['A', { accountNumber: ACCOUNT }], ['ME', { accountNumber: ACCOUNT }]]);
+    for (const over of [{ tooLarge: true }, { status: 'unavailable', members: [], memberCount: 0, steps: 0 }]) expect(await view({ ...stored, groupPartial: false, group: { ...stored.group, ...over } }, { A: 'ACTIVE' })).toMatchObject({ notCompared: { group: true } });
+  });
   it('nothing found', async () => {
     const v = await view(await assessed([['OTHER', { accountNumber: '5512340987' }, true], ['ME', { accountNumber: ACCOUNT }]]));
-    expect(v).toMatchObject({ state: 'none', live: true, now: null, count: 0, sellers: [], crowds: [], notCompared: { group: false, own: false, gone: 0, kinds: [], older: { count: 0, more: false } }, group: { count: 0, steps: 0, blockedCount: 0 } });
+    expect(v).toMatchObject({ state: 'none', live: true, now: null, count: 0, sellers: [], crowds: [], notCompared: { group: false, own: false, gone: 0, kinds: [], unread: { count: 0, more: false } }, group: { count: 0, steps: 0, blockedCount: 0 } });
   });
   it('what was not compared is told: the circle, own details, sellers that are gone, kinds', async () => {
     const stored = await assessed([['ME', { accountNumber: ACCOUNT }]]);
@@ -73,22 +81,22 @@ describe('linkedSellersView', () => {
     expect(await told({ missing: 3 })).toMatchObject({ gone: 3 });
     expect(await told({ unreadableKinds: ['bankAccount', 'phone'] })).toMatchObject({ kinds: ['bankAccount', 'phone'] });
     expect(await told({ unreadableKinds: null })).toMatchObject({ kinds: null });
-    expect(await told({ notCompared: 12 })).toMatchObject({ older: { count: 12, more: false } });
-    expect(await told({ notCompared: 7, notComparedMore: true })).toMatchObject({ older: { count: 7, more: true } });
-    expect(await told({ notCompared: true })).toMatchObject({ older: { count: null, more: true } });
-    expect(await told({ notCompared: 0, notComparedMore: null })).toMatchObject({ older: null });
+    expect(await told({ notCompared: 12 })).toMatchObject({ unread: { count: 12, more: false } });
+    expect(await told({ notCompared: 7, notComparedMore: true })).toMatchObject({ unread: { count: 7, more: true } });
+    expect(await told({ notCompared: 5, notComparedMore: undefined })).toMatchObject({ unread: null });
+    expect(await told({ notCompared: 0, notComparedMore: null })).toMatchObject({ unread: null });
   });
-  it('an assessment from before older sellers were counted: not known, never zero', async () => {
+  it('an assessment from before unread sellers were counted: not known, never zero', async () => {
     const { notCompared: _, notComparedMore: _more, ...before } = await assessed([['ME', { accountNumber: ACCOUNT }]]);
-    for (const stored of [before, { ...before, notCompared: null, notComparedMore: null }]) expect(await view(stored)).toMatchObject({ state: 'none', notCompared: { older: null } });
+    for (const stored of [before, { ...before, notCompared: null, notComparedMore: null }]) expect(await view(stored)).toMatchObject({ state: 'none', notCompared: { unread: null } });
   });
   it('own details read in part only: the links stay, the answer is not known', async () => {
-    const stored = await assessed([['A', { accountNumber: ACCOUNT }], ['ME', { accountNumber: ACCOUNT }]], { change: s => ({ ...s, ownOf: async () => ({ ...await s.ownOf(), partial: true }) }) });
+    const stored = await assessed([['A', { accountNumber: ACCOUNT }], ['ME', { accountNumber: ACCOUNT }]], { change: s => ({ ...s, ownOf: async (id) => ({ ...await s.ownOf(id), partial: true }) }) });
     expect(await view(stored, { A: 'ACTIVE' })).toMatchObject({ state: 'unavailable', count: 1, sellers: [{ sellerId: 'A' }], notCompared: { own: true } });
   });
   it('could not be read, or switched off: no numbers', async () => {
     const seller = { sellerId: 'ME', ...base };
-    const none = { count: null, sellers: [], crowds: [], group: null, live: true, notCompared: { group: true, own: false, gone: 0, kinds: ['bankAccount'], older: null } };   // a bank code without a number
+    const none = { count: null, sellers: [], crowds: [], group: null, live: true, notCompared: { group: true, own: false, gone: 0, kinds: ['bankAccount'], unread: null } };   // a bank code without a number
     expect(await view(copy(unanswered('unavailable', 'query_failed', { at: AT, seller })))).toMatchObject({ ...none, state: 'unavailable', offReason: null });
     expect(await view(copy(unanswered('off', 'hash_key_missing', { at: AT, seller })))).toMatchObject({ ...none, state: 'off', offReason: 'hash_key_missing' });
     expect(await view(copy(unanswered('off', 'new_code', { at: AT, seller })))).toMatchObject({ state: 'off', offReason: null });
@@ -135,25 +143,36 @@ describe('the status now', () => {
 });
 
 describe('long lists', () => {
-  // made by the real rules, because a value with more than ten holders is a crowd: sixty sellers with two at a time
-  async function many(n) {
-    const stored = await assessed([['ME', { accountNumber: ACCOUNT }]]);
-    const others = Array.from({ length: n }, (_, i) => ({ sellerId: `S${String(i).padStart(3, '0')}`, simulated: true, blocked: false, fingerprints: [{ kind: 'taxId', fingerprint: `v${i}` }] }));
-    const own = others.map(o => o.fingerprints[0]);
-    const { links } = linksOf({ sellerId: 'ME', simulated: true, own, others, counts: own.map(p => ({ ...p, count: 2, blocked: false })) });
-    const members = links.map(({ sellerId, kinds, reasons, current }) => ({ sellerId, step: 1, blocked: false, via: { sellerId: 'ME', kinds, reasons, current } }));
-    return copy({ ...stored, links: links.slice(0, 50), linkCount: n, group: { ...stored.group, members: members.slice(0, 50), memberCount: n, steps: 1 } });
-  }
+  const full = async (change = () => {}) => { const world = linkWorld(); await manyLinks(world); await change(world); return { world, stored: await world.assess() }; };
   it('twenty are listed with the true number; one query; who is blocked now comes first', async () => {
-    const stored = await many(63);
+    const { stored } = await full();
     const ask = reader({ ...Object.fromEntries(stored.links.map(l => [l.sellerId, 'ACTIVE'])), S045: 'BLOCKED' });
     const v = await view(stored, {}, ask);
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0][0]).toHaveLength(50);
-    expect(v.count).toBe(63);
+    expect(v).toMatchObject({ count: 63, now: 'linked_to_blocked' });
     expect(v.sellers).toHaveLength(20);
     expect(v.sellers.slice(0, 2).map(s => s.sellerId)).toEqual(['S045', 'S000']);
     expect(v.group).toMatchObject({ count: 63, more: true, blockedCount: 1 });
+  });
+  it('who is not stored was not asked about: the answer of today is not known, unless a listed one gives the strongest', async () => {
+    const none = await full();
+    expect(none.stored).toMatchObject({ linkCount: 63, blocked: null });
+    none.world.block('S060');
+    expect(await none.world.view(none.stored)).toMatchObject({ state: 'none', now: 'unknown' });
+    const { world, stored } = await full(w => w.block('S001'));
+    expect(await world.view(stored)).toMatchObject({ state: 'linked_to_blocked', now: null });
+    world.set('S001', { status: 'ACTIVE' });
+    expect(await world.view(stored)).toMatchObject({ state: 'linked_to_blocked', now: 'unknown' });
+  });
+  it('nor is it known when many share a detail and nobody asked about them again', async () => {
+    const world = linkWorld();
+    for (let i = 0; i < 11; i++) await world.add(`J${i}`, { taxId: TAX });
+    await world.add('A', { accountNumber: ACCOUNT }); world.block('A');
+    await world.add('ME', { taxId: TAX, accountNumber: ACCOUNT });
+    const stored = await world.assess();
+    world.set('A', { status: 'ACTIVE' });
+    expect(await world.view(stored)).toMatchObject({ state: 'linked_to_blocked', now: 'unknown' });
   });
   it('an id too long to show is left out, and its status still asked for', async () => {
     const long = 'x'.repeat(101);
@@ -167,8 +186,8 @@ describe('long lists', () => {
     expect(v.crowds).toEqual([{ kind: 'bankAccount', limit: 10, blocked: true }, { kind: 'address', limit: 5, blocked: false }]);
   });
   it('too large to judge', async () => {
-    const stored = await assessed([['ME', { accountNumber: ACCOUNT }]]);
-    expect(await view({ ...stored, groupPartial: true, group: { ...stored.group, tooLarge: true } })).toMatchObject({ group: { tooLarge: true }, notCompared: { group: true } });
+    const world = linkWorld(); await largeGroup(world);
+    expect(await world.view(await world.assess())).toMatchObject({ count: 27, group: { count: 27, steps: 1, tooLarge: true }, notCompared: { group: true } });
   });
 });
 
@@ -184,7 +203,7 @@ describe('a row that was changed', () => {
       { links: [link, link], linkCount: 2 }, { links: [{ ...link, strength: 'possible' }] },
       { crowds: [{ kind: 'taxId', count: 2, reason: null }], crowdCount: 1 }, { crowds: {}, crowdCount: 0 }, { crowdCount: 4 },
       { group: null }, { group: { ...stored.group, members: null } }, { group: { ...stored.group, memberCount: 0 } }, { group: { ...stored.group, members: [{ ...member, step: 9 }] } }, { group: { ...stored.group, members: [{ ...member, via: null }] } }, { group: { ...stored.group, nearestBlocked: 7 } }, { group: { ...stored.group, tooLarge: 'no' } },
-      { groupPartial: null }, { partial: null }, { missing: -1 }, { missing: null }, { notCompared: -1 }, { notCompared: 1.5 }, { notCompared: false }, { notCompared: 'many' }, { notComparedMore: 'yes' }, { unreadableKinds: 'taxId' },
+      { groupPartial: null }, { partial: null }, { missing: -1 }, { missing: null }, { notCompared: -1 }, { notCompared: 1.5 }, { notCompared: false }, { notCompared: true }, { different: null }, { different: [] }, { different: {} }, { different: { taxId: 0 } }, { notCompared: 'many' }, { notComparedMore: 'yes' }, { unreadableKinds: 'taxId' },
     ];
     for (const over of bad) {
       const changed = over !== null && typeof over === 'object' && !Array.isArray(over) && Object.keys(over).length > 0 ? { ...stored, ...over } : over;

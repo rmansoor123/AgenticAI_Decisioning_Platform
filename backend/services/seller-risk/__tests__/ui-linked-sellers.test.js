@@ -1,42 +1,54 @@
-// seller plan S2 Task 6: "Linked sellers" on the seller page: the words for each result, what may not be said, and when S1's list stays.
+// seller plan S2 Task 6: "Linked sellers" on the seller page: the words for each result, what may not be said, and when S1's list stays. The
+// answers come from the real store, assessment and view; where a test changes one, it changes the stored row and not the answer.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { mount, stubServer, stubStorage, words } from '../../../__tests__/helpers/mini-dom.js';
 import { KINDS } from '../links/kinds.js';
 import { HARMLESS_REASONS } from '../links/rules.js';
-import { describeDecision, honestDecision, honestDecisionV2, LINK_NOTES } from '../decision.js';
+import { describeDecision, honestDecision, honestDecisionV2, linkAnswerOf, LINK_NOTES } from '../decision.js';
 import { honestAssessmentView } from '../view.js';
+import { linkedSellersView } from '../linked-view.js';
+import { ACCOUNT, AT, largeGroup, linkWorld, MAIL, manyLinks, PHONE, TAX } from './helpers/link-world.js';
 import * as f from '../../../../src/components/seller-risk/linkedSellersFormat.js';
 
 const { MemoryRouter } = await import('react-router-dom');
 const { default: HonestAssessment } = await import('../../../../src/components/seller-risk/HonestAssessment.jsx');
 
-const AT = '2026-12-25T12:00:00.000Z';
-const WHOLE = { group: false, own: false, gone: 0, kinds: [], older: { count: 0, more: false } };
-const linked = (over = {}) => ({ state: 'none', at: AT, simulated: false, live: true, now: null, offReason: null, because: [], notCompared: WHOLE, count: 0, sellers: [], crowds: [], group: { count: 0, steps: 0, tooLarge: false, blockedCount: 0, more: false, blocked: [] }, ...over });
-const other = (over = {}) => ({ sellerId: 'SLR-2', strength: 'strong', kinds: ['bankAccount', 'email'], reasons: ['joint_account_or_same_owner', 'family_accountant_or_agency'], current: true, status: 'ACTIVE', blocked: false, blockedThen: false, gone: false, ...over });
-const BLOCKED = { status: 'BLOCKED', blocked: true, blockedThen: true };
-const inGroup = (over = {}) => ({ sellerId: 'SLR-2', step: 1, via: null, ...BLOCKED, gone: false, ...over });
 const CLAIMS = { kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true };
 const DUPLICATE = { status: 'done', count: 1, weakCount: 0, more: false, sellers: [{ sellerId: 'SLR-7', kinds: ['email'], weak: false }] };
-const honest = (links) => ({ status: 'ACTIVE', onboardingRiskAssessment: { decision: 'APPROVE', riskScore: 20, evaluatedAt: AT }, honestAssessment: { ...(links ? honestDecisionV2({ checks: [], isCompany: true, links }) : honestDecision({ checks: [], isCompany: true })), at: AT, claims: CLAIMS, checks: [], duplicates: DUPLICATE } });
-const READ = { groupPartial: false, notCompared: false, missing: false, at: AT };
-const v1 = honestAssessmentView(honest()), v2 = honestAssessmentView(honest({ blocked: 'none', ...READ }));
+/** What the route answers for a seller with this stored link assessment; rules: 1 for a row from before. */
+function dataOf(linkAssessment, linked, { rules = 2 } = {}) {
+  const made = rules === 1 ? honestDecision({ checks: [], isCompany: true }) : honestDecisionV2({ checks: [], isCompany: true, links: linkAnswerOf(linkAssessment) });
+  const seller = { status: 'ACTIVE', onboardingRiskAssessment: { decision: 'APPROVE', riskScore: 20, evaluatedAt: AT }, honestAssessment: { ...made, at: AT, claims: CLAIMS, checks: [], duplicates: DUPLICATE } };
+  return { ...honestAssessmentView(seller), ...(linked && { linked }) };
+}
 
-let page; let server;
-beforeEach(() => { stubStorage({}); vi.spyOn(console, 'error').mockImplementation(() => {}); });
+let page; let server; let world;
+beforeEach(() => { world = linkWorld(); stubStorage({}); vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(async () => { await page?.unmount(); page = null; server?.restore(); vi.restoreAllMocks(); });
 async function open(data) {
   await page?.unmount(); server?.restore();
   server = stubServer(() => data);
-  page = await mount(React.createElement(MemoryRouter, { initialEntries: ['/risk-profiles'] }, React.createElement(HonestAssessment, { sellerId: 'SLR-1' })));
+  page = await mount(React.createElement(MemoryRouter, { initialEntries: ['/risk-profiles'] }, React.createElement(HonestAssessment, { sellerId: 'ME' })));
   return page.text();
 }
-const show = (over) => open({ ...v2, linked: linked(over) });
-const heads = () => page.root.all(n => n.localName === 'h4').map(words);
+/** The page for a stored assessment, with the status that everybody has now. */
+const show = async (stored) => open(dataOf(stored, await world.view(stored)));
+/** The stored assessment of ME among these others: { id: details | [older details, details] }. */
+async function among(others, mine = { accountNumber: ACCOUNT }, { blocked = [] } = {}) {
+  for (const [id, details] of Object.entries(others)) await world.add(id, ...[details].flat());
+  await world.add('ME', ...[mine].flat());
+  blocked.forEach(id => world.block(id));
+  return world.assess();
+}
+const SAME = { accountNumber: ACCOUNT };
+const heads = (level = 'h4') => page.root.all(n => n.localName === level).map(words);
 const links = () => page.root.all(n => n.localName === 'a').map(a => [words(a), a.getAttribute('href')]);
 const item = (id) => page.root.all(n => n.localName === 'li').map(words).find(t => t.startsWith(id));
-const NO_ANSWER = { count: null, group: null, notCompared: { ...WHOLE, group: true, older: null } };
+const NOTHING = 'Nothing found: no other seller has enough details in common with this one.';
+const UNREADABLE = 'An assessment of links is stored for this seller, but it could not be read. That says nothing for or against the seller.';
+const failing = { change: s => ({ ...s, ownOf: async () => { throw new Error('down'); } }) };
+const inPart = { change: s => ({ ...s, ownOf: async (id) => ({ ...await s.ownOf(id), partial: true }) }) };
 
 describe('the words', () => {
   it('for every kind and every harmless reason of the rules', () => {
@@ -51,211 +63,246 @@ describe('the words', () => {
 });
 
 describe('one sentence for each result', () => {
-  const UNREADABLE = 'An assessment of links is stored for this seller, but it could not be read. That says nothing for or against the seller.';
+  const crowd = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`J${i}`, { taxId: TAX }]));
   it.each([
-    ['linked to a blocked seller', { state: 'linked_to_blocked', count: 1, sellers: [other(BLOCKED)] }, 'Linked to a blocked seller: they have a bank account, tax id, ID document or register number in common.'],
-    ['e-mail and phone', { state: 'near_blocked', because: ['contact'] }, 'Noted only: a blocked seller has the same e-mail address and phone number, as families, accountants and agencies often do.'],
-    ['a weaker link', { state: 'near_blocked', because: ['possible'] }, 'Noted only: a blocked seller has a few weaker details in common with this one.'],
-    ['two steps', { state: 'near_blocked', because: ['two_steps'] }, 'Noted only: a seller linked with this one is in turn linked with a blocked seller.'],
-    ['a crowd', { state: 'near_blocked', because: ['crowd'] }, 'Noted only: a detail that many sellers share is also used by a blocked seller.'],
-    ['a note without a known reason', { state: 'near_blocked', because: ['new_code'] }, 'Noted only: a blocked seller is somewhere near this one.'],
-    ['nothing found', {}, 'Nothing found: no other seller has enough details in common with this one.'],
-    ['others, none blocked', { count: 1, sellers: [other()] }, 'No link to a blocked seller was found.'],
-    ['could not be read', { state: 'unavailable', ...NO_ANSWER }, 'Whether other sellers are linked with this one could not be read. That does not mean that there are none.'],
-    ['switched off', { state: 'off', offReason: 'hash_key_missing', ...NO_ANSWER }, 'The comparison with other sellers is switched off: no key for it is set up. That does not mean that there are none.'],
-    ['a key that is no use', { state: 'off', offReason: 'hash_key_invalid', ...NO_ANSWER }, 'The comparison with other sellers is switched off: the key for it cannot be used. That does not mean that there are none.'],
-    ['unreadable', { state: 'unreadable' }, UNREADABLE],
-    ['a state from later', { state: 'new_code' }, UNREADABLE],
-  ])('%s', async (_name, over, sentence) => {
-    const t = await show(over);
+    ['linked to a blocked seller', { OLD: SAME }, SAME, ['OLD'], 'Linked to a blocked seller: they have a bank account, tax id, ID document or register number in common.'],
+    ['e-mail and phone', { OLD: { email: MAIL, phone: PHONE } }, { email: MAIL, phone: PHONE }, ['OLD'], 'Noted only: a blocked seller has the same e-mail address and phone number, as families, accountants and agencies often do.'],
+    ['one weaker link', { OLD: { email: MAIL } }, { email: MAIL }, ['OLD'], 'Noted only: a blocked seller has the same e-mail address, which alone is a weaker link.'],
+    ['several weaker links', { OLD: { email: MAIL }, OLD2: { phone: PHONE } }, { email: MAIL, phone: PHONE }, ['OLD', 'OLD2'], 'Noted only: 2 blocked sellers have weaker links with this one, over e-mail address and phone number.'],
+    ['two steps', { OLD: { taxId: TAX }, MID: { taxId: TAX, ...SAME } }, SAME, ['OLD'], 'Noted only: a seller linked with this one is in turn linked with a blocked seller.'],
+    ['a crowd', crowd, { taxId: TAX }, ['J3'], 'Noted only: a detail that many sellers share is also used by a blocked seller.'],
+    ['nothing found', { A: { taxId: TAX } }, SAME, [], NOTHING],
+    ['others, none blocked', { A: SAME }, SAME, [], 'No link to a blocked seller was found.'],
+    ['nothing to compare', { A: SAME }, {}, [], 'Nothing to compare: this seller has stated no detail that can be compared.'],
+  ])('%s', async (_name, others, mine, blocked, sentence) => {
+    const t = await show(await among(others, mine, { blocked }));
     expect(heads()).toContain('Linked sellers');
-    expect(t).toContain(sentence);
-    expect(t).toContain(f.LINK_IS_NO_PROOF);
-    expect(t).not.toMatch(/new.code|_/);
+    expect(t).toContain(sentence); expect(t).toContain(f.LINK_IS_NO_PROOF);
+    if (sentence !== NOTHING) expect(t).not.toContain('Nothing found');
   });
   it('several reasons in one sentence', async () => {
-    expect(await show({ state: 'near_blocked', because: ['contact', 'crowd'] })).toContain('Noted only: a blocked seller has the same e-mail address and phone number, as families, accountants and agencies often do; a detail that many sellers share is also used by a blocked seller.');
+    expect(await show(await among({ ...crowd, OLD: { email: MAIL } }, { taxId: TAX, email: MAIL }, { blocked: ['J3', 'OLD'] }))).toContain('Noted only: a blocked seller has the same e-mail address, which alone is a weaker link; a detail that many sellers share is also used by a blocked seller.');
   });
-  it('an answer without its parts does not break the page', async () => {
-    for (const odd of [{ state: 'unreadable' }, 'text', {}]) expect(await open({ ...v2, linked: odd })).toContain(UNREADABLE);
+  it('could not be read, and switched off; the missing parts are not named as well', async () => {
+    await among({ A: SAME });
+    const off = await world.assess('ME', { key: null });
+    for (const [stored, sentence] of [
+      [await world.assess('ME', failing), 'Whether other sellers are linked with this one could not be read. That does not mean that there are none.'],
+      [off, 'The comparison with other sellers is switched off: no key for it is set up. That does not mean that there are none.'],
+      [{ ...off, reason: 'hash_key_invalid' }, 'The comparison with other sellers is switched off: the key for it cannot be used. That does not mean that there are none.'],
+    ]) {
+      const t = await show(stored);
+      expect(t).toContain(sentence); expect(t).toContain('Assessed 2026-12-25 12:00:00 UTC; the result holds for that moment.');
+      expect(t).not.toMatch(/wider circle could not be read|sellers? ha\w+ (still|not been compared)|_/);
+    }
   });
-  it('the moment it holds for, whenever one is known', async () => {
-    for (const over of [{}, { state: 'off', ...NO_ANSWER }, { state: 'unavailable', ...NO_ANSWER }]) expect(await show(over)).toContain('Assessed 2026-12-25 12:00:00 UTC; the result holds for that moment.');
-    expect(await open({ ...v2, linked: { state: 'unreadable' } })).not.toContain('Assessed');
+  it('a row, or an answer, that cannot be read', async () => {
+    const stored = await among({ A: SAME });
+    expect(await show({ ...stored, linkCount: 9 })).toContain(UNREADABLE); expect(page.text()).not.toContain('Assessed 2026');
+    for (const odd of ['text', {}, { state: 'new_code' }]) { expect(await open(dataOf(stored, odd))).toContain(UNREADABLE); expect(page.text()).not.toContain('new_code'); }
   });
+  it('the moment it holds for', async () => { expect(await show(await among({}))).toContain('Assessed 2026-12-25 12:00:00 UTC; the result holds for that moment.'); });
 });
 
 describe('"nothing found" only when everything was read', () => {
   it.each([
-    ['the circle', { group: true }, 'The wider circle could not be read completely.'],
-    ['own details', { own: true }, 'This seller has more details than were read.'],
-    ['one that is gone', { gone: 1 }, '1 seller with the same details is no longer stored, so nothing can be said about that one.'],
-    ['some that are gone', { gone: 3 }, '3 sellers with the same details are no longer stored, so nothing can be said about them.'],
-    ['kinds', { kinds: ['bankAccount', 'other', 'phone'] }, 'Stated by this seller but not compared, because it cannot be read: bank account, phone number and another detail.'],
-    ['kinds not known', { kinds: null }, 'Which details of this seller could not be compared is not known.'],
-    ['older sellers not known', { older: null }, 'Whether older sellers have still to be compared is not known.'],
+    ['the circle', { groupPartial: true }, 'The wider circle could not be read completely.'],
+    ['one that is gone', { missing: 1 }, '1 seller with the same details is no longer stored, so nothing can be said about that one.'],
+    ['some that are gone', { missing: 3 }, '3 sellers with the same details are no longer stored, so nothing can be said about them.'],
+    ['kinds', { unreadableKinds: ['phone', 'faceprint', 'taxId'] }, 'Stated by this seller but not compared, because it cannot be read: tax id, phone number and another detail.'],
+    ['kinds not known', { unreadableKinds: null }, 'Which details of this seller could not be compared is not known.'],
+    ['unread sellers not known', { notCompared: null, notComparedMore: null }, 'Whether other sellers have still to be compared is not known.'],
+    ['unread sellers perhaps more', { notComparedMore: undefined }, 'Whether other sellers have still to be compared is not known.'],
   ])('%s', async (_name, over, sentence) => {
-    const t = await show({ notCompared: { ...WHOLE, ...over } });
+    const t = await show({ ...await among({}), ...over });
     expect(t).not.toContain('Nothing found');
-    expect(t).toContain('No link was found in what could be compared.');
-    expect(t).toContain(sentence);
+    expect(t).toContain('No link was found in what could be compared.'); expect(t).toContain(sentence);
+    const some = await show({ ...await among({ A: SAME }), ...over });
+    expect(some).toContain('No link to a blocked seller was found in what could be compared.');
   });
-  it.each([[{ count: 12, more: false }, '12 older sellers have not been compared yet.'], [{ count: 1, more: false }, '1 older seller has not been compared yet.'], [{ count: 7, more: true }, 'At least 7 older sellers have not been compared yet.'],
-    [{ count: 1, more: true }, 'At least 1 older seller has not been compared yet.'], [{ count: 0, more: true }, 'Some older sellers may not have been compared yet.'], [{ count: null, more: true }, 'Many older sellers have not been compared yet.']])('older sellers: %o', async (older, sentence) => {
-    const notCompared = { ...WHOLE, older };
-    expect(await show({ notCompared })).toContain(`No link found so far. ${sentence}`);
-    expect(page.text()).not.toContain('Nothing found');
-    expect(await show({ notCompared, count: 1, sellers: [other()] })).toContain(`No link to a blocked seller found so far. ${sentence}`);
-    expect(await show({ notCompared: { ...notCompared, group: true } })).toMatch(/No link found so far\. .*The wider circle could not be read completely\./);
-    const t = await show({ notCompared, state: 'linked_to_blocked', count: 1, sellers: [other(BLOCKED)] });
+  it.each([[{ notCompared: 12 }, '12 sellers have not been compared yet.'], [{ notCompared: 1 }, '1 seller has not been compared yet.'], [{ notCompared: 100, notComparedMore: true }, 'At least 100 sellers have not been compared yet.'],
+    [{ notCompared: 1, notComparedMore: true }, 'At least 1 seller has not been compared yet.'], [{ notComparedMore: true }, 'Some sellers may not have been compared yet.']])('sellers never read: %o', async (over, sentence) => {
+    const alone = await among({});
+    expect(await show({ ...alone, ...over })).toContain(`No link found so far. ${sentence}`);
+    expect(page.text()).not.toMatch(/Nothing found|older/);
+    expect(await show({ ...alone, ...over, groupPartial: true })).toMatch(/No link found so far\. .*The wider circle could not be read completely\./);
+    expect(await show({ ...await among({ A: SAME }), ...over })).toContain(`No link to a blocked seller found so far. ${sentence}`);
+    world.block('A');
+    const t = await show({ ...await world.assess(), ...over });
     expect(t.split(sentence)).toHaveLength(2); expect(t).not.toContain('so far');
   });
-  it('with others found, none blocked', async () => {
-    expect(await show({ count: 1, sellers: [other()], notCompared: { ...WHOLE, group: true } })).toContain('No link to a blocked seller was found in what could be compared.');
+  it('as the store counts them', async () => {
+    world.unread('U1', { taxId: TAX });
+    expect(await show(await among({}))).toContain('No link found so far. 1 seller has not been compared yet.');
   });
-  it('when the search failed or is off, the missing parts are not named as well', async () => {
-    expect(await show({ state: 'off', ...NO_ANSWER })).not.toMatch(/wider circle|older sellers/);
-  });
-  it('own details read in part: what was found is shown, the answer is not known', async () => {
-    const t = await show({ state: 'unavailable', count: 1, sellers: [other()], notCompared: { ...WHOLE, own: true } });
-    expect(t).toContain('could not be read'); expect(t).toContain('more details than were read'); expect(item('SLR-2')).toBeDefined();
+  it('without any detail: what was stated but cannot be read is told, the rest does not matter', async () => {
+    const t = await show({ ...await among({}, {}), unreadableKinds: ['taxId'], notCompared: 5, groupPartial: true });
+    expect(t).toContain('Nothing to compare: this seller has stated no detail that can be compared.'); expect(t).toContain('because it cannot be read: tax id.');
+    expect(t).not.toMatch(/5 sellers|wider circle could/);
   });
   it('a crowd is something found', async () => {
-    const t = await show({ crowds: [{ kind: 'taxId', limit: 10, blocked: false }] });
+    const t = await show(await among(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`J${i}`, SAME]))));
     expect(t).not.toContain('Nothing found'); expect(t).toContain('No link to a blocked seller was found.');
+    expect(item('Bank account')).toBe('Bank account shared by more than 10 sellers. So many prove no link.');
   });
 });
 
 describe('each linked seller', () => {
+  const linkedTo = async (change) => { const stored = await among({ A: SAME }); change?.(); return show(stored); };
   it('link, strength, shared kinds, harmless reasons, status and whether it is still so', async () => {
-    await show({ count: 2, sellers: [other(), other({ sellerId: 'S&3', strength: 'possible', kinds: ['address', 'ip'], reasons: ['shared_building', 'shared_provider_or_place'], current: false, status: 'UNDER_REVIEW' })] });
-    expect(links()).toEqual([['SLR-2', '/risk-profiles?seller=SLR-2'], ['S&3', '/risk-profiles?seller=S%263']]);
-    expect(item('SLR-2')).toBe('SLR-2 Strong link Same bank account and e-mail address. Can be harmless: a joint account or one owner with two shops; a family, or the same accountant or agency. Status now: Active. Both sellers still stated these details at the assessment.');
-    expect(item('S&3')).toBe('S&3 Possible link Same address and internet connection. Can be harmless: a shared building; the same provider or a shared place. Status now: Under review. At least one of the two had changed some of these details before the assessment.');
+    const both = { ...SAME, email: MAIL };
+    const stored = await among({ A: both, 'S&3': [{ phone: PHONE }, {}] }, { ...both, phone: PHONE });
+    world.set('S&3', { status: 'UNDER_REVIEW' });
+    await show(stored);
+    expect(links()).toEqual([['A', '/risk-profiles?seller=A'], ['S&3', '/risk-profiles?seller=S%263']]);
+    expect(item('A ')).toBe('A Strong link Same bank account and e-mail address. Can be harmless: a joint account or one owner with two shops; a family, or the same accountant or agency. Status now: Active. Both sellers still stated these details at the assessment.');
+    expect(item('S&3')).toBe('S&3 Possible link Same phone number. Can be harmless: a family, or the same accountant or agency. Status now: Under review. At least one of the two had changed some of these details before the assessment.');
   });
   it.each([
-    ['blocked', BLOCKED, 'Status now: Blocked.'],
-    ['blocked since', { ...BLOCKED, blockedThen: false }, 'Status now: Blocked. This has changed since the assessment.'],
-    ['lifted', { status: 'ACTIVE', blocked: false, blockedThen: true }, 'Status now: Active. This has changed since the assessment, when the seller counted as blocked.'],
-    ['blocked before', { status: 'ACTIVE', blocked: true, blockedThen: true }, 'Status now: Active, was blocked before.'],
-    ['blocked in between', { status: 'ACTIVE', blocked: true, blockedThen: false }, 'Status now: Active, was blocked before. This has changed since the assessment.'],
-    ['gone', { status: null, blocked: true, blockedThen: true, gone: true }, 'No longer stored. At the assessment the seller counted as blocked.'],
-    ['gone, not blocked', { status: null, gone: true }, 'No longer stored. At the assessment the seller was not blocked.'],
+    ['blocked since', { status: 'BLOCKED' }, 'Status now: Blocked. This has changed since the assessment.'],
+    ['blocked in between', { status: 'ACTIVE', blockedBefore: true }, 'Status now: Active, was blocked before. This has changed since the assessment.'],
     ['a status from later', { status: 'NEW_CODE' }, 'Status now: Unknown.'],
-  ])('status: %s', async (_name, over, sentence) => {
-    await show({ count: 1, sellers: [other(over)] });
-    expect(item('SLR-2')).toContain(sentence);
+  ])('status: %s', async (_name, status, sentence) => { await linkedTo(() => world.set('A', status)); expect(item('A ')).toContain(sentence); });
+  it.each([
+    ['blocked', { status: 'BLOCKED' }, 'Status now: Blocked.', 'A Strong link Blocked Same'],
+    ['blocked before', { status: 'ACTIVE', blockedBefore: true }, 'Status now: Active, was blocked before.', 'A Strong link Blocked before Same'],
+    ['lifted', { status: 'ACTIVE' }, 'Status now: Active. This has changed since the assessment, when the seller was blocked or had been blocked before.', 'A Strong link Same'],
+  ])('blocked at the assessment, now: %s', async (_name, status, sentence, start) => {
+    const stored = await among({ A: SAME }, SAME, { blocked: ['A'] });
+    world.set('A', status); await show(stored);
+    expect(item('A ')).toContain(sentence); expect(item('A ').startsWith(start)).toBe(true);
   });
-  it('blocked is said in a word beside the id, not only by colour', async () => {
-    await show({ state: 'linked_to_blocked', count: 2, sellers: [other(BLOCKED), other({ sellerId: 'SLR-3' })] });
-    expect(item('SLR-2')).toMatch(/^SLR-2 Strong link Blocked /); expect(item('SLR-3')).not.toMatch(/Blocked/);
-  });
-  it('when the status could not be read: the stored one with its date', async () => {
-    const t = await show({ state: 'linked_to_blocked', live: false, count: 1, sellers: [other({ ...BLOCKED, status: null })] });
-    expect(t).toContain('The status now could not be read. Shown is what was stored on 2026-12-25 12:00:00 UTC.');
-    expect(item('SLR-2')).toContain('Status on 2026-12-25 12:00:00 UTC: blocked.');
-    expect(item('SLR-2')).not.toContain('Status now');
+  it('without a status of today, "blocked before" is told as possible: gone, or not readable', async () => {
+    await among({ A: SAME, B: SAME }); world.set('A', { status: 'ACTIVE', blockedBefore: true });
+    const stored = await world.assess();
+    const down = await linkedSellersView({ linkAssessment: stored }, { blockStatusOf: async () => { throw new Error('down'); } });
+    expect(await open(dataOf(stored, down))).toContain('The status now could not be read. Shown is what was stored on 2026-12-25 12:00:00 UTC.');
+    expect(item('A ')).toMatch(/^A Strong link Blocked or blocked before Same .*Status on 2026-12-25 12:00:00 UTC: blocked or blocked before\./);
+    expect(item('B ')).toContain('Status on 2026-12-25 12:00:00 UTC: not blocked.'); expect(page.text()).not.toContain('Status now:');
+    world.remove('A'); world.remove('B'); await show(stored);
+    expect(item('A ')).toMatch(/^A Strong link Blocked or blocked before Same .*No longer stored\. At the assessment the seller was blocked or had been blocked before\./);
+    expect(item('B ')).toContain('No longer stored. At the assessment the seller was not blocked.');
   });
   it('unknown codes are never shown raw', async () => {
-    const t = await show({ count: 1, sellers: [other({ kinds: ['taxId', 'faceprint', 'constructor'], reasons: ['new_reason', 'toString'], strength: 'sure_thing' })], crowds: [{ kind: 'faceprint', limit: 10, blocked: false }] });
-    expect(item('SLR-2')).toMatch(/^SLR-2 Link Same tax id and another detail\. Status now/);
-    expect(t).not.toMatch(/faceprint|constructor|new.reason|toString|sure/);
+    const stored = await among({ A: SAME });
+    const t = await show({ ...stored, links: [{ ...stored.links[0], kinds: ['taxId', 'faceprint', 'constructor'], reasons: ['new_reason', 'toString'] }], crowds: [{ kind: 'faceprint', count: 40, reason: null }], crowdCount: 1 });
+    expect(item('A ')).toMatch(/^A Strong link Same tax id and another detail\. Status now/);
+    expect(item('Another detail')).toBeDefined(); expect(t).not.toMatch(/faceprint|constructor|new.reason|toString/);
   });
   it('an id too long to show', async () => {
-    await show({ count: 1, sellers: [other({ sellerId: null })] });
+    await show(await among({ ['x'.repeat(101)]: SAME }));
     expect(links()).toEqual([]); expect(item('A seller whose id is too long to show')).toBeDefined();
   });
-  it('a shortened list has the true number', async () => {
-    expect(await show({ count: 63, sellers: [other(), other({ sellerId: 'SLR-3' })] })).toContain('63 other sellers are linked with this one. The first 2 are listed, blocked ones first.');
-    expect(await show({ count: 1, sellers: [other()] })).toContain('1 other seller is linked with this one.');
-    expect(page.text()).not.toContain('are listed');
-  });
+  it('one alone: no word about a shortened list', async () => { expect(await linkedTo()).toContain('1 other seller is linked with this one.'); expect(page.text()).not.toContain('are listed'); });
 });
 
 describe('changed since the assessment', () => {
-  it.each([
-    ['none', 'linked_to_blocked', 'With the status that the sellers have now, this seller would be linked to a blocked seller.'],
-    ['none', 'near_blocked', 'With the status that the sellers have now, a blocked seller would be noted near this one.'],
-    ['linked_to_blocked', 'none', 'With the status that the sellers have now, no link to a blocked seller would be found.'],
-  ])('%s -> %s', async (state, now, sentence) => { expect(await show({ state, now })).toContain(sentence); });
-  it('"nothing found" is not left alone beside a seller blocked since', async () => {
-    const t = await show({ now: 'linked_to_blocked', count: 1, sellers: [other({ ...BLOCKED, blockedThen: false })] });
-    expect(t).toContain('No link to a blocked seller was found at the time.');
+  it('now linked to a blocked seller; "nothing found" is not left alone beside it', async () => {
+    const stored = await among({ A: SAME }); world.block('A');
+    const t = await show(stored);
+    expect(t).toContain('With the status that the sellers have now, this seller would be linked to a blocked seller.'); expect(t).toContain('No link to a blocked seller was found at the time.');
+  });
+  it('now near one', async () => {
+    const stored = await among({ A: { email: MAIL } }, { email: MAIL }); world.block('A');
+    expect(await show(stored)).toContain('With the status that the sellers have now, a blocked seller would be noted near this one.');
+  });
+  it('now none', async () => {
+    const stored = await among({ A: SAME }, SAME, { blocked: ['A'] }); world.set('A', { status: 'ACTIVE' });
+    expect(await show(stored)).toContain('With the status that the sellers have now, no link to a blocked seller would be found.');
+  });
+  it('a list that was cut: the true number, and that the result of today is not known', async () => {
+    await manyLinks(world); world.block('S001');
+    const stored = await world.assess(); world.set('S001', { status: 'ACTIVE' });
+    const t = await show(stored);
+    expect(t).toContain('63 other sellers are linked with this one. The first 20 are listed, blocked ones first.');
+    expect(t).toContain('What the result would be with the status that the sellers have now is not known, because not all of them were asked about.');
+    expect(t).not.toContain('With the status that the sellers have now');
   });
 });
 
 describe('details that many share, and the group', () => {
+  const GROUP = 'Group over strong links';
   it('crowds by kind', async () => {
-    await show({ crowds: [{ kind: 'taxId', limit: 10, blocked: true }, { kind: 'address', limit: 5, blocked: false }] });
+    const stored = await among({}, SAME);
+    await show({ ...stored, blocked: 'near_blocked', crowds: [{ kind: 'taxId', count: 40, reason: 'crowd_with_blocked' }, { kind: 'address', count: 7, reason: null }], crowdCount: 2 });
     expect(item('Tax id')).toBe('Tax id shared by more than 10 sellers, a blocked one among them. So many prove no link.');
     expect(item('Address')).toBe('Address shared by more than 5 sellers. So many prove no link.');
   });
-  it('the number of sellers, the steps and who is blocked', async () => {
-    const t = await show({ state: 'linked_to_blocked', count: 1, sellers: [other(BLOCKED)], group: { count: 4, steps: 2, tooLarge: false, blockedCount: 2, more: false, blocked: [inGroup(), inGroup({ sellerId: 'SLR-9', step: 2, via: 'SLR-3' })] } });
-    expect(heads()).toContain('Group over strong links');
-    expect(t).toContain('4 other sellers, up to 2 steps away. 2 of them are blocked or were blocked before:');
-    expect(links().map(([id]) => id)).toEqual(['SLR-2', 'SLR-2', 'SLR-9', 'SLR-3']);
-    expect(item('SLR-9')).toBe('SLR-9: 2 steps away, over SLR-3');
+  it('the number of sellers, the steps and who is blocked, under a heading of its own level', async () => {
+    const t = await show(await among({ A: SAME, MID: { ...SAME, taxId: TAX }, FAR: { taxId: TAX } }, SAME, { blocked: ['A', 'FAR'] }));
+    expect(heads('h5')).toEqual([GROUP]); expect(heads()).not.toContain(GROUP);
+    expect(t).toContain('3 other sellers, up to 2 steps away. 2 of them are blocked or were blocked before:');
+    expect(item('FAR')).toBe('FAR: 2 steps away, over MID');
   });
-  it('one seller, none blocked, or a list that was cut', async () => {
-    const group = (over) => ({ group: { count: 1, steps: 1, tooLarge: false, blockedCount: 0, more: false, blocked: [], ...over } });
-    expect(await show(group({}))).toContain('1 other seller, 1 step away. Not blocked.');
-    expect(await show(group({ count: 3 }))).toContain('3 other sellers, 1 step away. None of them is blocked.');
-    expect(await show(group({ count: 80, steps: 3, more: true }))).toContain('80 other sellers, up to 3 steps away. None of those that were looked at is blocked.');
-    expect(await show(group({ count: 80, steps: 3, more: true, blockedCount: 30, blocked: [inGroup()] }))).toContain('At least 30 of them are blocked or were blocked before; the first 1 is listed:');
-    expect(await show({ ...group({ count: 3 }), live: false })).toContain('None of them was blocked at the assessment.');
+  it('none blocked', async () => {
+    expect(await show(await among({ A: SAME }))).toContain('1 other seller, 1 step away. Not blocked.');
+    expect(await show(await among({ B: SAME }))).toContain('2 other sellers, 1 step away. None of them is blocked.');
+  });
+  it('a group that was cut', async () => {
+    await manyLinks(world); expect(await show(await world.assess())).toContain('63 other sellers, 1 step away. None of those that were looked at is blocked.');
+    for (let i = 0; i < 30; i++) world.block(`S${String(i).padStart(3, '0')}`);
+    expect(await show(await world.assess())).toContain('At least 30 of them are blocked or were blocked before; the first 20 are listed:');
   });
   it('too large to judge', async () => {
-    const t = await show({ group: { count: 120, steps: 2, tooLarge: true, blockedCount: 0, more: true, blocked: [] }, notCompared: { ...WHOLE, group: true } });
-    expect(t).toContain('The group is too large to judge: more than 200 sellers are connected.');
-    expect(t).toContain(f.CIRCLE_PARTIAL); expect(t).not.toMatch(/None of/);
+    await largeGroup(world);
+    const stored = await world.assess();
+    for (const s of [stored, { ...stored, groupPartial: false }]) {
+      const t = await show(s);
+      expect(t).toContain('The group is too large to judge: more than 200 sellers are connected.');
+      expect(t).toContain(f.CIRCLE_PARTIAL); expect(t).not.toMatch(/None of|Not blocked/);
+    }
   });
-  it('without a group no heading for one', async () => {
-    await show(); expect(heads()).not.toContain('Group over strong links');
-    await show({ group: null, notCompared: { ...WHOLE, group: true } }); expect(heads()).not.toContain('Group over strong links');
-  });
+  it('without a group no heading for one', async () => { await show(await among({})); expect(heads('h5')).toEqual([]); });
 });
 
 describe('beside the section of S1', () => {
   const S1 = 'Other sellers with the same details';
-  it('takes its place when links were assessed', async () => {
-    await show({ count: 1, sellers: [other()] });
-    expect(heads()).toContain('Linked sellers'); expect(heads()).not.toContain(S1);
-    expect(page.text()).not.toContain('SLR-7');
+  it('takes its place when there is an answer about links', async () => {
+    await show(await among({ A: SAME }));
+    expect(heads()).toContain('Linked sellers'); expect(heads()).not.toContain(S1); expect(page.text()).not.toContain('SLR-7');
   });
-  it('without an answer about links, what S1 found stays as well', async () => {
-    for (const over of [{ state: 'off', ...NO_ANSWER }, { state: 'unavailable', ...NO_ANSWER }, { state: 'unreadable' }]) {
-      expect(await show(over)).toContain('SLR-7');
-      expect(heads()).toEqual(expect.arrayContaining(['Linked sellers', S1]));
+  it('without an answer what S1 found stays, also when some links were found before it broke off', async () => {
+    const whole = await among({ A: SAME });
+    const part = await world.assess('ME', inPart);
+    expect(part).toMatchObject({ status: 'unavailable', linkCount: 1 });
+    for (const stored of [await world.assess('ME', { key: null }), await world.assess('ME', failing), { ...whole, linkCount: 9 }, part]) {
+      expect(await show(stored)).toContain('SLR-7'); expect(heads()).toEqual(expect.arrayContaining(['Linked sellers', S1]));
     }
+    expect(page.text()).toContain('This seller has more details than were read.'); expect(item('A ')).toBeDefined();
   });
   it('a row from before keeps the section of S1 unchanged', async () => {
-    const t = await open(v1);
+    const t = await open(dataOf(null, null, { rules: 1 }));
     expect(heads()).toContain(S1); expect(heads()).not.toContain('Linked sellers');
     expect(t).toMatch(/1 other seller with the same .* SLR-7: same e-mail address This is no proof that the sellers belong together/);
   });
   it('not yet assessed: decided with links, but none are stored; or a seller without any assessment', async () => {
-    expect(await open(v2)).toContain(f.NOT_ASSESSED); expect(heads()).toContain(S1);
-    expect(await open({ ...v1, honest: null })).toContain(f.NOT_ASSESSED);
+    expect(await open(dataOf(null, null))).toContain(f.NOT_ASSESSED); expect(heads()).toContain(S1);
+    expect(await open(honestAssessmentView({ status: 'ACTIVE' }))).toContain(f.NOT_ASSESSED);
   });
   it('links are shown although the honest assessment is missing', async () => {
-    expect(await open({ ...v1, honest: null, linked: linked({ count: 1, sellers: [other()] }) })).toContain('SLR-2');
+    const linked = await world.view(await among({ A: SAME }));
+    await open({ ...honestAssessmentView({ status: 'ACTIVE' }), linked }); expect(item('A ')).toBeDefined();
   });
   it('simulated sellers are named so', async () => {
-    expect(await show({ simulated: true })).toContain('These are simulated sellers. That says nothing about real ones.');
+    world = linkWorld({ simulated: true });
+    expect(await show(await among({ A: SAME }))).toContain('These are simulated sellers. That says nothing about real ones.');
   });
 });
 
 describe('the honest decision v2 in words', () => {
-  const said = (answer) => open(honestAssessmentView(honest(answer)));
   it('its reason', async () => {
-    const t = await said({ ...READ, blocked: 'linked_to_blocked' });
-    expect(t).toContain('Would go to a person');
+    const t = await show(await among({ A: SAME }, SAME, { blocked: ['A'] }));
     const [sentence] = describeDecision({ reasons: ['linked_to_blocked'], missing: [], contradicted: [], notes: [] });
-    expect(sentence).toMatch(/blocked.*not proof/); expect(t).toContain(sentence);
+    expect(sentence).toMatch(/blocked.*not proof/); expect(t).toContain(sentence); expect(t).toContain('Would go to a person');
   });
-  it('its notes', async () => {
-    for (const blocked of ['near_blocked', 'unavailable', 'off']) expect(await said({ ...READ, blocked })).toContain(`Noted, not decisive: ${LINK_NOTES[blocked]}.`);
-    expect(await said({ ...READ, blocked: 'none', groupPartial: true })).toContain(`Noted, not decisive: ${LINK_NOTES.group_partial}.`);
+  it('every note that it can have', async () => {
+    const none = await among({});
+    const rows = {
+      near_blocked: { ...none, blocked: 'near_blocked', crowds: [{ kind: 'taxId', count: 40, reason: 'crowd_with_blocked' }], crowdCount: 1 },
+      unavailable: await world.assess('ME', failing), off: await world.assess('ME', { key: null }),
+      group_partial: { ...none, groupPartial: true }, not_all_compared: { ...none, notCompared: 2 }, sellers_missing: { ...none, missing: 1 },
+    };
+    expect(Object.keys(rows).sort()).toEqual(Object.keys(LINK_NOTES).sort());
+    for (const [note, stored] of Object.entries(rows)) expect(await show(stored)).toContain(`Noted, not decisive: ${LINK_NOTES[note]}.`);
   });
 });

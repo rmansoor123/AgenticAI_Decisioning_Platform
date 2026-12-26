@@ -7,7 +7,7 @@ import { withLimit } from './assess.js';
 import { MAX_LISTED, VERSION } from './links/assess.js';
 import { MAX_SELLERS, MAX_STEPS } from './links/groups.js';
 import { KINDS } from './links/kinds.js';
-import { blockedLinkOf, CROWD_LIMIT, CROWD_WITH_BLOCKED, HARMLESS_REASONS, isCrowd, isKind, isText, orderedKinds, strengthOf, WEAK_CROWD_LIMIT } from './links/rules.js';
+import { blockedLinkOf, CROWD_LIMIT, CROWD_WITH_BLOCKED, HARMLESS_REASONS, isCrowd, isKind, isStrongKind, isText, orderedKinds, strengthOf, WEAK_CROWD_LIMIT } from './links/rules.js';
 import { SELLER_STATUSES } from './view.js';
 
 /** On the page; the numbers beside the lists are the true ones. */
@@ -27,12 +27,16 @@ function listOf(list, count, read) {
 const areCodes = (list) => Array.isArray(list) && list.every(isText);
 const kindsView = (kinds) => [...orderedKinds(kinds), ...(kinds.every(isKind) ? [] : ['other'])];
 
-/** Older sellers whose details were never read: { count, more }, more: there may be others; null when that is not known. */
-function readOlder({ notCompared, notComparedMore }) {
-  must([undefined, null, true].includes(notCompared) || isCount(notCompared));
+/** Sellers whose details were never read: { count, more }, more: there may be others; null when one of the two is not known. */
+function readUnread({ notCompared, notComparedMore }) {
+  must([undefined, null].includes(notCompared) || isCount(notCompared));
   must([undefined, null, true, false].includes(notComparedMore));
-  if (notCompared === true) return { count: null, more: true };
-  return isCount(notCompared) && notComparedMore !== null ? { count: notCompared, more: notComparedMore === true } : null;
+  return isCount(notCompared) && typeof notComparedMore === 'boolean' ? { count: notCompared, more: notComparedMore } : null;
+}
+/** Whether the seller ever stated a detail that can be compared. */
+function readComparable({ different }) {
+  must(different !== null && typeof different === 'object' && !Array.isArray(different) && Object.values(different).every(n => isCount(n) && n > 0));
+  return Object.keys(different).length > 0;
 }
 
 function readLink(l) {
@@ -61,7 +65,7 @@ const areDifferent = (list) => new Set(list.map(e => e.sellerId)).size === list.
 function read(a) {
   must(a !== null && typeof a === 'object' && a.version === VERSION && isIsoTs(a.at) && ['done', 'unavailable', 'off'].includes(a.status));
   must(typeof a.groupPartial === 'boolean' && [null, true, false].includes(a.simulated) && (a.unreadableKinds === null || areCodes(a.unreadableKinds)));
-  const shared = { status: a.status, at: a.at, simulated: a.simulated === true, reason: a.reason, unreadableKinds: a.unreadableKinds, groupPartial: a.groupPartial, older: readOlder(a) };
+  const shared = { status: a.status, at: a.at, simulated: a.simulated === true, reason: a.reason, unreadableKinds: a.unreadableKinds, groupPartial: a.groupPartial, unread: readUnread(a) };
   if (a.linkCount === null) {
     must(a.status !== 'done' && a.blocked === null && a.group === null && Array.isArray(a.links) && a.links.length === 0);
     return { ...shared, links: null };
@@ -69,6 +73,8 @@ function read(a) {
   must(a.status !== 'off' && isCount(a.missing) && a.partial === (a.status === 'unavailable'));
   const links = listOf(a.links, a.linkCount, readLink), crowds = listOf(a.crowds, a.crowdCount, readCrowd), group = readGroup(a.group);
   must(areDifferent(links) && areDifferent(group.members));
+  const comparable = readComparable(a);
+  must(comparable || (links.length === 0 && crowds.length === 0 && group.members.length === 0));
   must([null, 'near_blocked', 'linked_to_blocked'].includes(a.blocked) && (a.status === 'done' || a.blocked === null));
   if (a.status === 'done') {
     const made = blockedLinkOf({ links, crowds, group, partial: false });
@@ -76,7 +82,8 @@ function read(a) {
     const isCut = a.linkCount > links.length || group.memberCount > group.members.length;
     must(isCut ? (made === null) === (a.blocked === null) : made === a.blocked);
   }
-  return { ...shared, links, linkCount: a.linkCount, crowds, group, blocked: a.blocked, missing: a.missing, partial: a.partial };
+  const groupPartial = a.groupPartial || group.tooLarge || group.status !== 'done';
+  return { ...shared, groupPartial, comparable, links, linkCount: a.linkCount, crowds, group, blocked: a.blocked, missing: a.missing, partial: a.partial };
 }
 
 /** Why only a note: 'contact' (e-mail and phone), 'possible' (a weaker link), 'two_steps', 'crowd'. */
@@ -91,15 +98,25 @@ function becauseOf({ blocked, links, crowds, group }) {
   ];
 }
 
-/** The answer with the status that everybody has now; null when it is the same as then. */
-function answerNow({ links, crowds, group, blocked }, isBlocked) {
+/** The blocked sellers with a weaker link: how many, and over which kinds. */
+function weakerOf({ blocked, links }) {
+  const near = blocked === 'near_blocked' ? links.filter(l => l.blocked && l.strength === 'possible') : [];
+  return near.length > 0 ? { count: near.length, kinds: kindsView(near.flatMap(l => l.kinds)) } : null;
+}
+
+/** The answer with the status that everybody has now; null when it is the same as then, 'unknown' when not everybody was asked about. */
+function answerNow({ links, linkCount, crowds, group, blocked }, isBlocked) {
   const members = group.members.map(m => ({ ...m, blocked: isBlocked(m) }));
   const steps = members.filter(m => m.blocked).map(m => m.step);
   // a blocked seller that is not listed (a step that was too large, a list that was cut) counts as before
   const isListed = group.members.some(m => m.blocked && m.step === group.nearestBlocked);
   if (group.nearestBlocked !== null && !isListed) steps.push(group.nearestBlocked);
   const now = blockedLinkOf({ links: links.map(l => ({ ...l, blocked: isBlocked(l) })), crowds, group: { ...group, members, nearestBlocked: steps.length > 0 ? Math.min(...steps) : null }, partial: false });
-  return now === blocked ? null : now ?? 'none';
+  // only the strongest answer cannot be changed by a seller who is not listed; the sellers of a crowd are never listed
+  const isCut = linkCount > links.length || (now === null && group.memberCount > group.members.length);
+  if (now !== 'linked_to_blocked' && isCut) return 'unknown';
+  if (now === blocked) return null;
+  return now ?? (crowds.some(c => isStrongKind(c.kind)) ? 'unknown' : 'none');
 }
 
 /** Map id -> { status, blocked } in one question; null when that failed. Who is not in it is gone. */
@@ -125,7 +142,7 @@ async function viewOf(a, blockStatusOf) {
   const head = { state, at: a.at, simulated: a.simulated };
   const offReason = a.status === 'off' && OFF_REASONS.includes(a.reason) ? a.reason : null;
   const kinds = a.unreadableKinds && kindsView(a.unreadableKinds);
-  if (a.links === null) return { ...head, live: true, now: null, offReason, because: [], notCompared: { group: a.groupPartial, own: false, gone: 0, kinds, older: a.older }, count: null, sellers: [], crowds: [], group: null };
+  if (a.links === null) return { ...head, live: true, comparable: null, now: null, offReason, because: [], weaker: null, notCompared: { group: a.groupPartial, own: false, gone: 0, kinds, unread: a.unread }, count: null, sellers: [], crowds: [], group: null };
 
   const ids = [...new Set([...a.links, ...a.group.members].map(e => e.sellerId))];
   const now = await statusNow(ids, blockStatusOf);
@@ -136,8 +153,8 @@ async function viewOf(a, blockStatusOf) {
   const members = a.group.members.map(m => ({ sellerId: idView(m.sellerId), step: m.step, via: m.step === 1 ? null : idView(m.via.sellerId), ...today(m) }));
   const blockedMembers = members.filter(m => m.blocked).sort((x, y) => x.step - y.step);
   return {
-    ...head, live: now !== null, now: a.status === 'done' && now !== null ? answerNow(a, e => today(e).blocked) : null, offReason, because: becauseOf(a),
-    notCompared: { group: a.groupPartial, own: a.partial, gone: a.missing, kinds, older: a.older },
+    ...head, comparable: a.comparable, live: now !== null, now: a.status === 'done' && now !== null ? answerNow(a, e => today(e).blocked) : null, offReason, because: becauseOf(a), weaker: weakerOf(a),
+    notCompared: { group: a.groupPartial, own: a.partial, gone: a.missing, kinds, unread: a.unread },
     count: a.linkCount,
     sellers: shown(a.links.map(l => ({ sellerId: idView(l.sellerId), strength: l.strength, kinds: kindsView(l.kinds), reasons: l.reasons.filter(r => REASONS.includes(r)), current: l.current, ...today(l) }))),
     crowds: crowdsView(a.crowds),
@@ -149,9 +166,10 @@ async function viewOf(a, blockStatusOf) {
  * @param {object} seller the stored data of one seller
  * @param {{ blockStatusOf: (ids: string[]) => Promise<{ sellers: object[] }> }} options of links/store.js; asked at most once
  * @returns {Promise<object|null>} never rejects. null: not assessed; { state: 'unreadable' }; else state 'linked_to_blocked', 'near_blocked', 'none',
- *   'unavailable' or 'off' as it was at `at`, and `now`, the answer with the status of today when it is another one. live: false when the
+ *   'unavailable' or 'off' as it was at `at`, and `now`, the answer with the status of today when it is another one or 'unknown'. live: false when the
  *   status now could not be read; then status is null and blocked the stored one. group.blockedCount counts the listed members (`more`: not all).
- *   notCompared.older: { count, more } as readOlder gives it, or null.
+ *   notCompared.unread: { count, more } as readUnread gives it, or null. comparable: false for a seller without any detail to compare.
+ *   A stored `blocked` also means "blocked before".
  */
 export async function linkedSellersView(seller, { blockStatusOf }) {
   const stored = seller?.linkAssessment ?? null;

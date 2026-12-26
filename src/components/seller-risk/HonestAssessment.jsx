@@ -9,7 +9,7 @@ import { useKyaLoad } from '../kya/useKyaLoad'
 import { fmtTime } from '../ato/atoFormat'
 import Block from './Block'
 import LinkedSellers from './LinkedSellers'
-import { hasSellers } from './linkedSellersFormat'
+import { hasAnswer } from './linkedSellersFormat'
 import {
   ALL_CONFIRMED, CLAIMS_NOTE, EFFECT_NOTE, NOT_STORED, NO_ASSESSMENT, NO_DECISION, NO_PROOF, OUTCOMES_NOTE, OUTCOME_CLASS, OUTCOME_TEXT, SIMULATED_NOTE, UNREADABLE,
   basisText, checkText, claimLines, companyText, duplicatesText, honestText, presentText, sellerHref, sharedText, statusText, whyText
@@ -79,7 +79,7 @@ function Details({ honest, linked }) {
         <p>{companyText(honest.claims)}</p>
       </Block>
       {/* without an answer about links, what the older search found is still worth showing */}
-      {!hasSellers(linked) && <Duplicates d={honest.duplicates} />}
+      {!hasAnswer(linked) && <Duplicates d={honest.duplicates} />}
     </>
   )
 }

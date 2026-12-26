@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import Block from './Block'
 import { sellerHref } from './honestAssessmentFormat'
 import {
-  LINK_IS_NO_PROOF, NOT_ASSESSED, SIMULATED_LINKS, changeText, countText, crowdText, currentText, groupText, harmlessText, hasSellers, momentText, notComparedLines,
+  LINK_IS_NO_PROOF, NOT_ASSESSED, SIMULATED_LINKS, badgeText, changeText, countText, crowdText, currentText, groupText, harmlessText, hasSellers, momentText, notComparedLines,
   resultText, sellerStatusText, sharedText, stepText, storedStatusText, strengthText
 } from './linkedSellersFormat'
 
@@ -23,7 +23,7 @@ function LinkedSeller({ seller, linked }) {
       <div className="flex flex-wrap items-center gap-2">
         <SellerLink id={seller.sellerId} />{' '}
         <span className={`${BADGE} bg-gray-700/60 text-gray-300`}>{strengthText(seller)}</span>{' '}
-        {seller.blocked && <span className={`${BADGE} bg-amber-500/15 text-amber-300`}>{seller.status === 'BLOCKED' || seller.status === null ? 'Blocked' : 'Blocked before'}</span>}
+        {seller.blocked && <span className={`${BADGE} bg-amber-500/15 text-amber-300`}>{badgeText(seller)}</span>}
       </div>
       <p>{sharedText(seller)}</p>
       {harmless && <p className="text-gray-400">{harmless}</p>}
@@ -36,14 +36,15 @@ function LinkedSeller({ seller, linked }) {
 function Group({ linked }) {
   const { group } = linked
   return (
-    <Block title="Group over strong links">
+    <div className="space-y-1">
+      <h5 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Group over strong links</h5>
       <p className={group.tooLarge ? 'text-amber-300' : ''}>{groupText(linked)}</p>
       {group.blocked.length > 0 && (
         <ul className="list-disc space-y-1 pl-5">
           {group.blocked.map((m, i) => <li key={i}><SellerLink id={m.sellerId} />: {stepText(m)}{m.via && <>, over <SellerLink id={m.via} /></>}</li>)}
         </ul>
       )}
-    </Block>
+    </div>
   )
 }
 
