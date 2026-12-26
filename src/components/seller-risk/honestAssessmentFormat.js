@@ -37,6 +37,9 @@ export const OUTCOME_CLASS = Object.freeze({ confirmed: 'bg-emerald-500/15 text-
 export const BASIS_TEXT = Object.freeze({
   provider: 'an outside provider', public_list: 'a public list', format: 'how the details are written', platform_record: "the platform's own records", claim: 'only what the seller stated', none: 'nothing'
 })
+/** The outside services by name; every other source is a tool of the platform and shown as it calls itself. */
+const SOURCE_TEXT = { 'stripe-identity': 'Stripe', plaid: 'Plaid' }
+export const sourceText = (source) => SOURCE_TEXT[source] ?? source
 export const basisText = ({ basis }) => BASIS_TEXT[basis] ?? plain(basis)
 
 /** Mirrors REASON_TEXTS of backend/services/seller-risk/decision.js (pinned equal by ui-honest-format.test.js). */

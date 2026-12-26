@@ -1,4 +1,4 @@
-// db_ops on an in-memory SQLite that answers as Postgres does, for the tests of plan S2 Task 4. The few words that SQLite does not know
+// db_ops on an in-memory SQLite that answers as Postgres does, for the tests of plan S2 Task 4 and plan S3 Task 3. The few words that SQLite does not know
 // are put into its own; the real statements run on Postgres in the controller's script.
 import Database from 'better-sqlite3';
 import migration from '../../../../../shared/common/migrations/034-seller-fingerprints.js';
@@ -13,10 +13,11 @@ export function sqliteDb({ migrated = true } = {}) {
   sqlite.function('least', (a, b) => (a < b ? a : b));
   const log = [];
   const known = (sql) => sql.replace("jsonb_set(data, '{linkAssessment}', ?::jsonb, true)", "json_set(data, '$.linkAssessment', json(?))")
+    .replace("jsonb_set(data, '{reviewPriority}', ?::jsonb, true)", "json_set(data, '$.reviewPriority', json(?))").replaceAll("'null'::jsonb", "'null'").replaceAll('= ?::jsonb', '= json(?)')
     .replaceAll(' COLLATE "C"', '').replaceAll(/CAST\((s\.data->'linkAssessment'->>'at') AS TIMESTAMPTZ\)/g, '$1').replace('OFFSET 0', 'LIMIT -1 OFFSET 0')
-    .replaceAll('jsonb_typeof(', 'json_type(').replaceAll(/jsonb_array_elements\((CASE [^\n]*? END)\) l\(e\)/g, '(SELECT value AS e FROM json_each($1)) l');
+    .replaceAll('jsonb_build_object(', 'json_object(').replaceAll('jsonb_typeof(', 'json_type(').replaceAll(/jsonb_array_elements\((CASE [^\n]*? END)\) l\(e\)/g, '(SELECT value AS e FROM json_each($1)) l');
   const bind = (params) => params.map(p => (typeof p === 'boolean' ? Number(p) : p));
-  const FLAGS = ['simulated', 'is_current'], JSONS = ['data', 'blocked_before'];
+  const FLAGS = ['simulated', 'is_current'], JSONS = ['data', 'blocked_before', 'honest', 'links', 'priority', 'simulated_mark', 'stated'];
   const back = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, FLAGS.includes(k) ? v === 1 : JSONS.includes(k) && v !== null ? JSON.parse(v) : v]));
   const asPostgres = (work) => {
     try { return work(); } catch (error) {
