@@ -2,7 +2,7 @@
  * 037 — buyer risk B2: indexes for the reads by key of services/buyer-risk/facts (sources.js names one for each query). No table and no
  * row changes. Without it the facts are right but slow, and a source that takes too long is "unavailable". Idempotent. The Postgres twin
  * is 037-buyer-facts-indexes.pg.sql. To take it back: down() here; on Postgres drop the indexes by name.
- * [name, table, key, newest first]: the lists of a buyer are read from the newest, so the limit also limits what is read.
+ * [name, table, key, newest first]: the lists of a buyer are wanted from the newest on; Postgres sorts when it asks for several spellings of the id.
  */
 export const INDEXES = [
   ['idx_transactions_buyer', 'transactions', 'buyerId', true],

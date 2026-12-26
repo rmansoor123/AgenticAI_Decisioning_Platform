@@ -74,6 +74,10 @@ describe('buyerFacts: orders', () => {
     tx({ type: 'CHARGEBACK' });
     expect((await facts()).orders_contested).toMatchObject({ answer: 'unknown', reason: 'contested_order_unknown', value: { withoutKnownOrder: 1 } });
   });
+  it('a chargeback under the number of a refused attempt is not hidden', async () => {
+    tx(); tx({ decision: 'BLOCKED', orderId: 'O1' }); tx({ type: 'CHARGEBACK', orderId: 'O1' });
+    expect((await facts()).orders_contested).toMatchObject({ answer: 'unknown', reason: 'contested_order_unknown', value: { withoutKnownOrder: 1 } });
+  });
   it('refused purchases only: no order; undecided ones: unknown', async () => {
     tx({ decision: 'BLOCKED' });
     expect((await facts()).orders.answer).toBe('no');
@@ -82,11 +86,19 @@ describe('buyerFacts: orders', () => {
   });
   it('a cut-off list without an approved purchase: unknown because of the cut', async () => {
     for (let i = 0; i < 501; i++) tx({ decision: 'REVIEW' });
-    expect((await facts()).orders).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
+    expect((await facts()).orders).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
+  });
+  it('a cut-off list with a chargeback of no known order: unavailable, because the order may be in the rest', async () => {
+    for (let i = 0; i < 501; i++) tx({ type: 'CHARGEBACK' });
+    expect((await facts()).orders_contested).toMatchObject({ answer: 'unavailable', reason: 'cut_off' });
+  });
+  it('a list that was read to its end has no remark about more rows', async () => {
+    tx();
+    for (const f of Object.values(await facts())) expect(f.text).not.toMatch(/Only the newest/);
   });
   it('a cut-off list without any purchase', async () => {
     for (let i = 0; i < 501; i++) tx({ type: 'PAYOUT' });
-    expect((await facts()).orders).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
+    expect((await facts()).orders).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
   });
   it('orders with this seller', async () => {
     tx(); tx({ sellerId: 'S2' });
@@ -100,9 +112,9 @@ describe('buyerFacts: orders', () => {
     const f = await facts();
     expect(f.orders).toMatchObject({ answer: 'yes', cutOff: true, rows: 500, value: { orders: 500 } });
     expect(f.orders.text).toMatch(/newest/);
-    expect(f.orders_contested).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
-    expect(f.orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
-    expect(f.return_rate).toMatchObject({ answer: 'unknown', reason: 'cut_off' });
+    expect(f.orders_contested).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
+    expect(f.orders_with_seller).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
+    expect(f.return_rate).toMatchObject({ answer: 'unavailable', reason: 'cut_off' });
   });
 });
 
@@ -136,6 +148,45 @@ describe('buyerFacts: returns and refunds', () => {
     expect(f).toMatchObject({ answer: 'yes', value: { returnedOrders: 1, rate: 0.5, returnsWithoutKnownOrder: 2 } });
     expect(f.text).toMatch(/not checked/);
   });
+  it('"no" speaks only of transactions that name this buyer, and says what was not searched', async () => {
+    tx();
+    const f = await facts();
+    expect(f.orders_contested.text).toMatch(/^No transaction that names this buyer shows/);
+    for (const code of ['orders_contested', 'returns', 'refunds']) { expect(f[code].answer).toBe('no'); expect(f[code].text).toMatch(/were not searched/); }
+  });
+  it('the buyer id with an outer space is the same buyer', async () => {
+    tx({ decision: 'BLOCKED' }); tx({ buyerId: 'B1 ' }); ret({ buyerId: ' B1', status: 'REFUNDED' });
+    const f = await facts();
+    expect(f.orders).toMatchObject({ answer: 'yes', value: { orders: 1, refused: 1 } });
+    expect(f.refunds.answer).toBe('yes');
+  });
+  it('rows under the id in small letters: every "no" is unknown, a "yes" says so', async () => {
+    tx(); const c = checkout();
+    const codes = ['orders_contested', 'orders_with_seller', 'returns', 'refunds', 'disputes', 'losses'];
+    for (const code of codes) expect((await facts({ sellerId: 'S9' }))[code].answer, code).toBe('no');
+    tx({ buyerId: 'b1', disputed: true }); ret({ buyerId: 'b1' }); checkout({ buyerId: 'b1' });
+    const f = await facts({ sellerId: 'S9' });
+    for (const code of codes) expect(f[code], code).toMatchObject({ answer: 'unknown', reason: 'differs_in_case' });
+    expect(f.orders).toMatchObject({ answer: 'yes', value: { orders: 1 } });
+    expect(f.orders.text).toMatch(/other capital letters/);
+    dispute(c); ret({ status: 'REFUNDED' });
+    for (const code of ['disputes', 'returns', 'refunds', 'return_rate']) { const x = (await facts())[code]; expect(x.answer).toBe('yes'); expect(x.text, code).toMatch(/other capital letters/); }
+  });
+  it('no returns, and the orders cannot be read', async () => {
+    db.broken.set('transactions', 'fail');
+    expect((await facts()).returns).toMatchObject({ answer: 'unavailable', source: 'transactions' });
+  });
+  it('the texts on disputes say that the buyer may simply be right', async () => {
+    tx({ disputed: true }); dispute(checkout());
+    const f = await facts();
+    for (const code of ['orders_contested', 'disputes']) expect(f[code].text).toMatch(/buyer may simply be right/);
+  });
+  it('more disputes and losses than are read: no "no"', async () => {
+    const c = checkout();
+    for (let i = 0; i < 1001; i++) { dispute(c, { refused: 'late' }); loss(c, { posting: { status: 'draft' } }); }
+    const f = await facts();
+    for (const code of ['disputes', 'losses']) expect(f[code]).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
+  });
   it('a return that names the order number of a transaction', async () => {
     tx({ orderId: 'O1' }); tx({ orderId: 'O2' }); tx({ orderId: 'O2' }); ret({ orderId: 'O1' }); ret({ orderId: 'O2' });
     expect((await facts()).return_rate.value).toMatchObject({ orders: 3, returnedOrders: 1, returnsWithoutKnownOrder: 1 });
@@ -153,8 +204,8 @@ describe('buyerFacts: returns and refunds', () => {
     tx(); for (let i = 0; i < 501; i++) ret();
     const f = await facts();
     expect(f.returns).toMatchObject({ answer: 'yes', cutOff: true, value: { returns: 500 } });
-    expect(f.refunds).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
-    expect(f.return_rate).toMatchObject({ answer: 'unknown', reason: 'cut_off', source: 'returns', cutOff: true });
+    expect(f.refunds).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
+    expect(f.return_rate).toMatchObject({ answer: 'unavailable', reason: 'cut_off', source: 'returns', cutOff: true });
     ret({ status: 'REFUNDED' });
     expect((await facts()).refunds).toMatchObject({ answer: 'yes', cutOff: true });
   });
@@ -256,7 +307,7 @@ describe('buyerFacts: payments (simulated)', () => {
   });
   it('more checkouts than are read: said, and never "no"', async () => {
     for (let i = 0; i < 205; i++) checkout();
-    expect((await facts()).disputes).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
+    expect((await facts()).disputes).toMatchObject({ answer: 'unavailable', reason: 'cut_off', cutOff: true });
   });
   it('labels are never read', async () => {
     tx(); dispute(checkout());

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
 import Database from 'better-sqlite3';
 import migration, { INDEXES } from '../../../../shared/common/migrations/037-buyer-facts-indexes.js';
-import { QUERIES, MAX_OPEN, TIMEOUT_MS, createSources, openReads } from '../sources.js';
+import { QUERIES, MAX_OPEN, TIMEOUT_MS, TOTAL_MS, createSources, openReads } from '../sources.js';
 import { buyerFacts, returnFacts } from '../index.js';
 import { fakeDb, deps } from './helpers/fake-db.js';
 
@@ -26,7 +26,7 @@ describe('queries of the facts', () => {
     });
   });
   it('without a word about the database nothing is asked unless it is Postgres', async () => {
-    const answer = await createSources({ db: { query: async () => [] }, now: Date.now }).read('returnsOfBuyer', 'B');   // the tests run on SQLite
+    const answer = await createSources({ db: { query: async () => [] }, now: Date.now }).read('returnsOfBuyer', ['B']);   // the tests run on SQLite
     expect(answer).toMatchObject({ ok: false, reason: 'not_postgres' });
   });
   it('a row without readable fields is a failure', async () => {
@@ -37,13 +37,13 @@ describe('queries of the facts', () => {
     const seen = [];
     const evil = "x' OR '1'='1";
     const sources = createSources({ db: { query: async (...a) => { seen.push(a); return []; } }, now: Date.now, isPostgres: () => true });
-    for (const [name, q] of Object.entries(QUERIES)) await sources.read(name, q.many ? [evil, 'y'] : evil);
+    for (const name of Object.keys(QUERIES)) await sources.read(name, [evil, 'y']);
     expect(seen).toHaveLength(Object.keys(QUERIES).length);
     for (const [, where, params, limit] of seen) {
       expect(where).not.toContain('OR');
       expect(limit).toBeGreaterThan(1);
       expect(params).toContain(evil);
-      expect(where).toMatch(/^(data->>'\w+'|transaction_id) (= \?|IN \(\?, \?\))$/);
+      expect(where).toMatch(/^(data->>'\w+'|transaction_id) IN \(\?(, \?)+\)$/);
     }
   });
   it('the module writes nothing and names no table of labels', () => {
@@ -62,7 +62,7 @@ describe('time limit and connections', () => {
     expect(TIMEOUT_MS).toBe(2000);
     const db = hanging();
     let answer = null;
-    const asked = createSources({ db, now: Date.now, isPostgres: () => true }).read('returnsOfBuyer', 'B').then((a) => { answer = a; });
+    const asked = createSources({ db, now: Date.now, isPostgres: () => true }).read('returnsOfBuyer', ['B']).then((a) => { answer = a; });
     await vi.advanceTimersByTimeAsync(TIMEOUT_MS - 1);
     expect(answer).toBe(null);
     await vi.advanceTimersByTimeAsync(1);
@@ -73,10 +73,39 @@ describe('time limit and connections', () => {
     expect(openReads()).toBe(0);
   });
 
+  it('one call has six seconds in all; what is not read by then is unavailable', async () => {
+    vi.useFakeTimers();
+    expect(TOTAL_MS).toBe(6000);
+    let asked = 0;
+    // every answer comes just in time and names one more record
+    const db = { query: async (table, where) => { const n = ++asked; await new Promise(r => { setTimeout(r, 1900); }); if (n === 1) return [{ transaction_id: 'T', data: { transactionId: 'T', type: 'SALE', decision: 'APPROVED', amount: 5, currency: 'USD' } }]; return table === 'transactions' && where.startsWith('data') && where.includes('original') ? [{ transaction_id: `T${n}`, data: { transactionId: `T${n}`, type: 'ADJUSTMENT', originalTransactionId: lastAsked.at(-1) } }] : []; } };
+    const lastAsked = [];
+    const spy = { query: (table, where, params, limit) => { if (where.startsWith('data') && where.includes('original')) lastAsked.push(params[0]); return db.query(table, where, params, limit); } };
+    let answer = null;
+    const call = returnFacts({ returnId: 'R1', transactionId: 'T' }, { db: spy, now: () => Date.parse('2026-12-26T12:00:00Z'), isPostgres: () => true }).then((a) => { answer = a; });
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(answer).toBe(null);
+    await vi.advanceTimersByTimeAsync(1);
+    await call;
+    const f = Object.fromEntries(answer.facts.map(x => [x.code, x]));
+    expect(f.other_refund_on_order).toMatchObject({ answer: 'unavailable', reason: 'source_timeout' });
+    expect(f.approved_amount).toMatchObject({ answer: 'yes', unread: 'transactions' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(openReads()).toBe(0);
+  });
+  it('after the time is over nothing more is asked', async () => {
+    let asked = 0;
+    const sources = createSources({ db: { query: async () => { asked++; await new Promise(r => { setTimeout(r, 40); }); return []; } }, now: Date.now, isPostgres: () => true, totalMs: 20 });
+    expect(await sources.read('returnsOfOrder', ['A'])).toMatchObject({ answer: 'unavailable', reason: 'source_timeout' });
+    expect(await sources.read('returnsOfOrder', ['A'])).toMatchObject({ answer: 'unavailable', reason: 'out_of_time' });
+    expect(asked).toBe(1);
+    await new Promise(r => { setTimeout(r, 40); });
+  });
+
   it('a query that was given up counts until it ends; beyond the limit nothing is asked', async () => {
     const db = hanging();
-    const read = () => createSources({ db, now: Date.now, isPostgres: () => true, timeoutMs: 5 }).read('returnsOfBuyer', 'B');
-    expect(MAX_OPEN).toBeLessThanOrEqual(10);   // the pool has 20 for the whole platform
+    const read = () => createSources({ db, now: Date.now, isPostgres: () => true, timeoutMs: 5 }).read('returnsOfBuyer', ['B']);
+    expect(MAX_OPEN).toBe(10);   // the pool has 20 for the whole platform
     const first = await Promise.all(Array.from({ length: MAX_OPEN }, read));
     expect(first.every(r => r.reason === 'source_timeout')).toBe(true);
     expect(openReads()).toBe(MAX_OPEN);

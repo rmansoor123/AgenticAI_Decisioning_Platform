@@ -1,9 +1,9 @@
 // backend/services/buyer-risk/facts/return-facts.js — what the records say about one return. No decision and no score. What the buyer or
 // the caller states is listed under `stated` and answers nothing; `riskFlags` of seeded rows are random and are not even listed.
-import { fact, unanswered } from './fact.js';
+import { fact, gapIn, unanswered } from './fact.js';
 import { findOrder } from './order.js';
-import { amountOf, currencyOf, daysBetween, decisionOf, differsInCase, idOf, isChargeback, isDisputed, isoOf, isRefunded, isRefundRow, pastTimeOf, reasonOf, refundOf, sumMoney, timeOf, wordOf } from './read.js';
-import { createSources, missing } from './sources.js';
+import { amountOf, currencyOf, daysBetween, decisionOf, differsInCase, idOf, isChargeback, isDisputed, isoOf, isRefundRow, pastTimeOf, reasonOf, refundOf, stateOf, sumMoney, timeOf, wordOf } from './read.js';
+import { createSources, cutShort, missing } from './sources.js';
 
 export const RETURN_FACT_CODES = Object.freeze([
   'order_known', 'order_of_buyer', 'order_of_seller', 'approved_amount', 'order_contested', 'shipped', 'delivered', 'weight_as_declared', 'returned_after_delivery', 'claim_agrees_with_record',
@@ -32,7 +32,7 @@ function deliveryOf({ data, at: created }, now) {
 /** Of the whole order -> { ok: true, delivered, value, firstAt, lastAt } or missing(...) with the value so far. */
 function deliveryOfOrder(shipments, now) {
   if (!shipments.ok) return shipments;
-  if (shipments.cutOff) return { ...unknown('cut_off', 'shipments'), cutOff: true };
+  if (shipments.cutOff) return cutShort('shipments');
   const all = shipments.rows.map(s => deliveryOf(s, now));
   const delivered = all.filter(d => d.state === 'delivered');
   const value = { shipments: all.length, delivered: delivered.length };
@@ -51,7 +51,7 @@ function partyFact(code, { stated, field, notGiven, order }) {
   if (record.ok === false) return unanswered(code, record);
   if (!stated) return unanswered(code, unknown(notGiven, 'returns'));
   const onRecord = idOf(record.data[field]);
-  const say = (answer, reason = null) => fact(code, { answer, reason, source: record.table, rows: [record], unread: order.unread?.source });
+  const say = (answer, reason = null) => fact(code, { answer, reason, source: record.table, rows: [record], reads: order.gaps });
   if (!onRecord) return say('unknown', 'not_on_record');
   if (differsInCase(onRecord, stated)) return say('unknown', 'differs_in_case');
   return say(onRecord === stated ? 'yes' : 'no');
@@ -66,22 +66,19 @@ function contestOf({ payments }) {
 
 function contestedFact(order) {
   const code = 'order_contested';
-  const { known, tx, unread, cutOff, shipments } = order;
+  const { known, tx, gaps, shipments } = order;
   if (known !== true) return unanswered(code, known);
   const { rows, value } = contestOf(order);
-  if (rows.length) return fact(code, { answer: 'yes', source: 'transactions', rows, value, cutOff, unread: unread?.source, alsoOn: tx.ok === false ? shipments.rows : [tx] });
-  // a "no" needs all numbers of the order and all rows under them
-  if (unread) return unanswered(code, unread);
+  if (rows.length) return fact(code, { answer: 'yes', source: 'transactions', rows, value, reads: gaps, alsoOn: tx.ok === false ? shipments.rows : [tx] });
   if (tx.ok === false) return unanswered(code, tx);
-  if (cutOff || shipments.cutOff) return unanswered(code, { ...unknown('cut_off', cutOff ? 'transactions' : 'shipments'), cutOff: true });
-  return fact(code, { answer: 'no', source: 'transactions', rows: [tx] });
+  return fact(code, { answer: 'no', source: 'transactions', rows: [tx], reads: gaps });
 }
 
 function amountFact(order) {
-  const { tx, unread, cutOff } = order;
+  const { tx, gaps } = order;
   const code = 'approved_amount';
   if (tx.ok === false) return unanswered(code, tx);
-  const base = { source: 'transactions', rows: [tx], cutOff, unread: unread?.source };
+  const base = { source: 'transactions', rows: [tx], reads: gaps };
   const decision = decisionOf(tx.data);
   if (decision === 'refused') return fact(code, { ...base, answer: 'no' });
   const amount = amountOf(tx.data.amount);
@@ -92,29 +89,30 @@ function amountFact(order) {
   return fact(code, { ...base, answer: 'yes', value: { amount, currency: currencyOf(tx.data.currency) } });
 }
 
-function shippedFact({ shipments, unread }) {
+function shippedFact({ shipments, gaps }) {
   const code = 'shipped';
   if (!shipments.ok) return unanswered(code, shipments);
-  const { rows, cutOff, matchedBy } = shipments;
+  const { rows, matchedBy } = shipments;
   const sent = rows.filter(s => SENT.has(wordOf(s.data.status))).length;
-  const base = { source: 'shipments', rows, cutOff, value: { shipments: rows.length, shipped: sent, matchedBy }, unread: unread?.source };
+  const base = { source: 'shipments', rows, value: { shipments: rows.length, shipped: sent, matchedBy }, reads: gaps };
   if (sent) return fact(code, { ...base, answer: 'yes' });
-  if (cutOff) return fact(code, { ...base, answer: 'unknown', reason: 'cut_off' });
   return rows.every(s => WAITING.has(wordOf(s.data.status))) ? fact(code, { ...base, answer: 'no' }) : fact(code, { ...base, answer: 'unknown', reason: 'status_unclear' });
 }
 
-function deliveredFact({ shipments, unread }, delivery) {
+function deliveredFact({ shipments, gaps }, delivery) {
   const code = 'delivered';
   if (!shipments.ok) return unanswered(code, shipments);
-  const base = { source: 'shipments', rows: shipments.rows, cutOff: shipments.cutOff, value: delivery.value ?? null, unread: unread?.source };
-  if (!delivery.ok) return fact(code, { ...base, answer: 'unknown', reason: delivery.reason });
+  const base = { source: 'shipments', rows: shipments.rows, value: delivery.value ?? null, reads: gaps };
+  if (!delivery.ok) return fact(code, { ...base, answer: delivery.answer, reason: delivery.reason });
   return fact(code, delivery.delivered ? { ...base, answer: 'yes', value: { ...delivery.value, lastAt: isoOf(delivery.lastAt) } } : { ...base, answer: 'no' });
 }
 
 /** Whether return and delivery may be compared: only if the records themselves say that it is one order of this buyer. */
 function comparable({ order, ofBuyer, ofSeller, delivery }) {
   if (order.known !== true) return order.known;
-  if (order.tx.ok === false && order.tx.answer === 'unavailable') return order.tx;
+  // a contradiction between return and record weighs on a person, so it needs every read, and so does the agreement
+  const gap = gapIn(order.gaps);
+  if (gap) return gap;
   if (!order.shipments.ok) return order.shipments;
   if (ofBuyer.answer === 'no') return unknown('order_of_another_buyer', 'transactions');
   if (ofSeller.answer === 'no') return unknown('order_of_another_seller', 'transactions');
@@ -162,35 +160,37 @@ function claimFact(ret, order, compared, now) {
 /** Returns are found under every number of the order, because one may name the order and another its transaction. */
 async function otherRefundFact(ret, order, { read }) {
   const code = 'other_refund_on_order';
-  if (['order_not_stated', 'several_orders', 'numbers_do_not_match', 'not_a_purchase', 'too_many_records'].includes(order.known.reason)) return unanswered(code, order.known);
-  const { transactionId, numbers, unread } = order;
+  if (['order_not_stated', 'several_orders', 'numbers_do_not_match', 'not_a_purchase', 'too_many_records', 'several_buyers', 'differs_in_case'].includes(order.known.reason)) return unanswered(code, order.known);
+  const { transactionId, numbers } = order;
   const lists = await Promise.all([read('returnsOfOrder', numbers), read('returnsOfTransaction', numbers)]);
-  const cutOff = lists.some(l => l.cutOff);
-  const failed = unread ?? lists.find(l => !l.ok);
+  const isOwn = (r) => ret.ids.has(r.id);
+  const reads = [...order.gaps, ...lists.map(l => ({ ...l, otherSpelling: l.otherSpelling?.filter(r => !isOwn(r)) }))];
   const seller = (order.tx.ok === false ? null : idOf(order.tx.data.sellerId)) ?? ret.sellerId;
-  const refunded = [...new Map(lists.flatMap(l => l.rows).map(r => [r.id, r])).values()].filter(r => isRefunded(r.data));
-  const same = refunded.filter(({ data }) => {
+  const all = [...new Map(lists.flatMap(l => l.rows).map(r => [r.id, r])).values()];
+  const inState = (rows, ...states) => rows.filter(r => states.includes(stateOf(r.data)));
+  const ofOrder = all.filter(({ data }) => {
     const [named, number] = [idOf(data.transactionId), idOf(data.orderId)];
     if (named && named === transactionId) return true;
     if (named && !numbers.includes(named)) return false;
     return number === transactionId || (seller !== null && idOf(data.sellerId) === seller);
   });
   // only the key of the table tells which row is this return; an id in the text of a row is somebody's statement
-  const others = same.filter(r => !ret.ids.has(r.id));
-  const own = same.filter(r => ret.ids.has(r.id));
-  const base = { source: 'returns', cutOff, unread: failed?.source, alsoOn: order.tx.ok === false ? order.shipments.rows : [order.tx] };
-  if (others.length && ret.ids.size) {
+  const others = ofOrder.filter(r => !isOwn(r));
+  const [refunded, granted, open] = ['refunded', 'granted', 'open'].map(state => inState(others, state));
+  const own = inState(ofOrder.filter(isOwn), 'refunded', 'granted');
+  const unclear = inState(all.filter(r => !ofOrder.includes(r)), 'refunded', 'granted');
+  const count = { refunds: refunded.length, approvedOrReceived: granted.length, open: open.length };
+  const base = { source: 'returns', reads, alsoOn: order.tx.ok === false ? order.shipments.rows : [order.tx] };
+  if (refunded.length && ret.ids.size) {
     const orderCurrency = order.tx.ok === false ? null : order.tx.data.currency;
-    const { amounts, withoutAmount } = sumMoney(others.map(({ data }) => ({ amount: refundOf(data), currency: data.currency ?? orderCurrency })));
-    return fact(code, { ...base, answer: 'yes', rows: others, value: { refunds: others.length, requested: amounts, withoutAmount } });
+    const { amounts, withoutAmount } = sumMoney(refunded.map(({ data }) => ({ amount: refundOf(data), currency: data.currency ?? orderCurrency })));
+    return fact(code, { ...base, answer: 'yes', rows: refunded, value: { ...count, requested: amounts, withoutAmount } });
   }
-  if (others.length) return fact(code, { ...base, answer: 'unknown', reason: 'return_id_missing', rows: others });
+  if (!ret.ids.size && (refunded.length || granted.length)) return fact(code, { ...base, answer: 'unknown', reason: 'return_id_missing', rows: [...refunded, ...granted] });
   if (own.length && (ret.ids.size > 1 || own.some(r => r.data.createdAt !== ret.createdAt))) return fact(code, { ...base, answer: 'unknown', reason: 'return_ids_differ', rows: own });
-  if (failed) return unanswered(code, failed);
-  if (refunded.length > same.length) return fact(code, { ...base, answer: 'unknown', reason: 'refund_of_unclear_order', rows: refunded.filter(r => !same.includes(r)) });
-  // more records than were read may carry more numbers of the order
-  if (cutOff || order.shipments.cutOff || order.cutOff) return unanswered(code, { ...unknown('cut_off', cutOff ? 'returns' : order.cutOff ? 'transactions' : 'shipments'), cutOff: true });
-  return order.known === true ? fact(code, { ...base, answer: 'no' }) : unanswered(code, order.known);
+  if (granted.length) return fact(code, { ...base, answer: 'unknown', reason: 'granted_not_refunded', rows: granted, value: count });
+  if (unclear.length) return fact(code, { ...base, answer: 'unknown', reason: 'refund_of_unclear_order', rows: unclear });
+  return order.known === true ? fact(code, { ...base, answer: 'no', value: count }) : unanswered(code, gapIn(reads) ?? order.known);
 }
 
 function statedOf(row, reason) {
@@ -221,7 +221,7 @@ export async function returnFacts(returnRow, { now = Date.now, ...deps }) {
   return {
     readAt: isoOf(at),
     facts: [
-      order.known === true ? fact('order_known', { answer: 'yes', source: record[0].table, rows: record, cutOff: order.cutOff, unread: order.unread?.source }) : unanswered('order_known', order.known),
+      order.known === true ? fact('order_known', { answer: 'yes', source: record[0].table, rows: record, reads: order.gaps }) : unanswered('order_known', order.known),
       ofBuyer, ofSeller, amountFact(order), contestedFact(order), shippedFact(order), deliveredFact(order, delivery), unanswered('weight_as_declared', unknown('no_real_source', 'shipments')),
       afterDeliveryFact(ret, order, compared), claimFact(ret, order, compared, at), await otherRefundFact(ret, order, sources),
       ...['return_parcel_weight', 'return_inspected', 'return_photos'].map(code => unanswered(code, unknown('not_recorded', 'returns'))),

@@ -14,8 +14,11 @@ export function idOf(value) {
   const id = typeof value === 'string' || Number.isFinite(value) ? String(value).trim() : '';
   return !id || id.length > ID_MAX || NO_ID.has(id.toLowerCase()) || [...id].some(c => c < ' ') ? null : id;
 }
+const sameButCase = (a, b) => a.toLowerCase() === b.toLowerCase();
 /** Two ids that differ only in case: a slip of the pen as well as two people. */
-export const differsInCase = (a, b) => a !== b && a.toLowerCase() === b.toLowerCase();
+export const differsInCase = (a, b) => a !== b && sameButCase(a, b);
+/** What an index can find of the spellings of an id: small and capital letters, and one outer space. A mixture stays unseen. */
+export const spellingsOf = (id) => [...new Set([id, id.toLowerCase(), id.toUpperCase(), ` ${id}`, `${id} `])];
 
 /** Milliseconds of a full date with time and zone; null for anything else, days that do not exist and empty dates included. */
 export function timeOf(v) {
@@ -73,8 +76,10 @@ const REFUSED = new Set(['BLOCK', 'BLOCKED']);
 const NOT_AN_ORDER = new Set(['REFUND', 'PAYOUT', 'ADJUSTMENT', 'CHARGEBACK']);
 /** `status` is what a person can change later, so it stands before `decision`, which can be an object with the word in `action`. */
 const statusOf = (tx) => { const v = tx.status ?? tx.decision; return wordOf(v !== null && typeof v === 'object' ? v.action : v); };
-export const isDisputed = (tx) => statusOf(tx) === 'DISPUTED' || Boolean(tx.disputed);
-export const isChargeback = (tx) => statusOf(tx) === 'CHARGEBACK' || wordOf(tx.type) === 'CHARGEBACK' || Boolean(tx.chargedBack);
+/** A mark can be stored as text: 'false' is none. */
+const isMarked = (v) => (typeof v === 'string' ? !['', 'FALSE', 'NO', '0', 'NULL', 'UNDEFINED'].includes(wordOf(v)) : Boolean(v));
+export const isDisputed = (tx) => statusOf(tx) === 'DISPUTED' || isMarked(tx.disputed);
+export const isChargeback = (tx) => statusOf(tx) === 'CHARGEBACK' || wordOf(tx.type) === 'CHARGEBACK' || isMarked(tx.chargedBack);
 /** A row of its own about money that went back. */
 export const isRefundRow = (tx) => wordOf(tx.type) === 'REFUND';
 /** A purchase; refunds, payouts, adjustments and chargebacks are rows about one. */
@@ -86,6 +91,15 @@ export function decisionOf(tx) {
   if (APPROVED.has(word)) return 'approved';
   return REFUSED.has(word) ? 'refused' : 'undecided';
 }
-export const isRefunded = (ret) => wordOf(ret.status) === 'REFUNDED';
+const GRANTED = new Set(['APPROVED', 'RECEIVED']);
+const TURNED_DOWN = new Set(['REJECTED', 'DENIED']);
+/** Of a return: refunded, granted (approved or received), turned_down, or open for every other word. */
+export function stateOf(ret) {
+  const word = wordOf(ret.status);
+  if (word === 'REFUNDED') return 'refunded';
+  if (GRANTED.has(word)) return 'granted';
+  return TURNED_DOWN.has(word) ? 'turned_down' : 'open';
+}
+export const isRefunded = (ret) => stateOf(ret) === 'refunded';
 /** What was asked for: no row says what was paid back. `amount` in rows without refundAmount is the same (returns-abuse-agent.js). */
 export const refundOf = (ret) => ret.refundAmount ?? ret.amount;
