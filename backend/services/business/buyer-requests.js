@@ -7,12 +7,13 @@ import { idOf, isObject, readRows, rowData, threeWay, wordOf } from '../../agent
 export { readRows, rowData };
 
 export class RequestError extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
+  /** codes: for the pages, which must tell apart refusals that have the same status. */
+  constructor(message, status = 400, codes = undefined) { super(message); this.status = status; this.codes = codes; }
 }
 /** Answers a RequestError with its status, everything else with 500. */
 export const handle = (fn) => async (req, res) => {
   try { await fn(req, res); } catch (error) {
-    if (!res.headersSent) res.status(error instanceof RequestError ? error.status : 500).json({ success: false, error: error.message });
+    if (!res.headersSent) res.status(error instanceof RequestError ? error.status : 500).json({ success: false, error: error.message, codes: error.codes });
     else console.error('[BuyerRequests] After the answer:', error.message);
   }
 };
@@ -123,9 +124,9 @@ const limitOf = (name, usual, most) => { const ms = Number(process.env[name]); r
 /** How long a run may take: BUYER_RUN_TIMEOUT_MS, 10 minutes, because a local model needs up to 2 minutes for one answer. */
 export const runLimit = () => limitOf('BUYER_RUN_TIMEOUT_MS', 600000, 3600000);
 /** How long the database may take for one change: BUYER_DB_TIMEOUT_MS, 10 seconds. */
-const dbLimit = () => limitOf('BUYER_DB_TIMEOUT_MS', 10000, 60000);
+export const dbLimit = () => limitOf('BUYER_DB_TIMEOUT_MS', 10000, 60000);
 /** Ends the waiting, not the work: `late.expired` tells the work that nobody waits any more, so it must write nothing. */
-async function within(ms, message, work) {
+export async function within(ms, message, work) {
   const late = { expired: false };
   let timer;
   const limit = new Promise((_, reject) => { timer = setTimeout(() => { late.expired = true; reject(new RequestError(message(), 503)); }, ms); });
@@ -145,9 +146,9 @@ export function onceAtATime(key, work) {
   return within(dbLimit(), message, late => oneAtATime(key, () => { started = true; return work(late); }));
 }
 
-/** The stored fields as they are shown: without the device, which needs a login, and with `stuck` when a run did not end, as after a restart. */
+/** The stored fields as everybody may read them: without the device and without the decisions (names and reasons), and with `stuck` when a run did not end, as after a restart. */
 export function shown(row) {
-  const { deviceFingerprint: _device, stated, ...rest } = row;
+  const { deviceFingerprint: _device, decisions: _decisions, stated, ...rest } = row;
   const { deviceFingerprint: _stated, ...others } = stated ?? {};
   return { ...rest, ...(stated && { stated: others }), ...(isStuck(row) && { stuck: true }) };
 }
@@ -157,7 +158,7 @@ export const isStuck = (row) => row.status === 'EVALUATING' && !(Date.now() - Da
  * Reads a row and writes `change(row)`, in one statement that does nothing when status or updatedAt are no longer those that were read. So a
  * write that arrives after the time limit overwrites nobody, also not from another gateway. Works on Postgres and SQLite.
  */
-const changeIfSame = (db, { table, idField, id, notFound = `${id} is no longer stored` }, change) => oneAtATime(`${table}:${id}`, () =>
+export const changeIfSame = (db, { table, idField, id, notFound = `${id} is no longer stored` }, change) => oneAtATime(`${table}:${id}`, () =>
   within(dbLimit(), () => 'The database did not answer in time; the change may still arrive', async (late) => {
     for (let i = 0; i < 3; i++) {
       const stored = await db.getById(table, idField, id);
@@ -165,14 +166,14 @@ const changeIfSame = (db, { table, idField, id, notFound = `${id} is no longer s
       if (!stored) throw new RequestError(notFound, 404);
       const row = rowData(stored);
       const now = new Date().toISOString();
-      const data = { ...change(row), updatedAt: now };
+      const data = { ...change(row, now), updatedAt: now };
       const answer = await db.run(`UPDATE ${table} SET data = ?, updated_at = ? WHERE ${idField} = ? AND COALESCE(data->>'status', '') = ? AND COALESCE(data->>'updatedAt', '') = ?`,
         [JSON.stringify(data), now, id, String(row.status ?? ''), String(row.updatedAt ?? '')]);
       if (answer?.changes > 0) return data;
     }
     throw new RequestError(`${id} could not be changed, or somebody else changed it at the same time. Read it again`, 409);
   }));
-const withoutMark = ({ caseMissing: _mark, ...row }) => row;
+export const withoutMark = ({ caseMissing: _mark, ...row }) => row;
 
 const TRIES = 3;
 /** Each try has an id of its own: a late one can give a second case, but it never overwrites a case that a person already works on. */
@@ -212,7 +213,7 @@ export async function settle(db, { table, idField, id, outcome, status, review, 
   }
   await changeIfSame(db, where, withoutMark).catch(error => console.error(`[BuyerRequests] ${id} has a case, but is still marked as without one:`, error.message));
 }
-/** A person sets the status. */
+/** Sets the status alone, without a name or a reason; what a person decides on a page goes through buyer-decisions.js. */
 export const setStatus = async (db, { status, ...where }) => shown(await changeIfSame(db, where, row => ({ ...withoutMark(row), status })));
 export async function changeRow(db, table, idField, id, data) {
   const answer = await db.update(table, idField, id, data);

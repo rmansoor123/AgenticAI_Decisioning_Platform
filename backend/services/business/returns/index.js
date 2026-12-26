@@ -1,8 +1,10 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
 import { getReturnsAbuseAgent } from '../../../agents/specialized/returns-abuse-agent.js';
-import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
-import { amountOf, announce, bodyOf, flagOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, setStatus, settle, shown, textOf } from '../buyer-requests.js';
+import { requireSafetyAdmin, requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
+import { amountOf, announce, bodyOf, flagOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, settle, shown, textOf } from '../buyer-requests.js';
+import { answerPatch, RETURN_KIND } from '../buyer-decisions.js';
+import { reviewOf } from '../../buyer-risk/review/index.js';
 
 const router = express.Router();
 const TABLE = 'returns';
@@ -38,6 +40,11 @@ router.get('/:id', handle(async (req, res) => {
   const record = await db_ops.getById(TABLE, ID_FIELD, req.params.id);
   if (!record) throw new RequestError('Record not found', 404);
   res.json({ success: true, data: shown(rowData(record)) });
+}));
+
+// GET /:id/review — What a person needs to decide: the row, the facts, the proposal of the agent, the decisions so far
+router.get('/:id/review', requireSafetyAdminRead(), handle(async (req, res) => {
+  res.json({ success: true, data: await reviewOf(db_ops, RETURN_KIND, req.params.id) });
 }));
 
 /** Runs the agent and stores its proposal. The claims are not given to it, so they count neither for nor against the buyer. */
@@ -94,11 +101,9 @@ router.post('/', limitPerAddress(), handle(async (req, res) => {
   void evaluate({ record, correlationId });
 }));
 
-// PATCH /:id/status — A person decides
+// PATCH /:id/status — A person decides: { status, reason, reviewer, seen }, or as before the status alone
 router.patch('/:id/status', requireSafetyAdmin(), handle(async (req, res) => {
-  const { status } = bodyOf(req);
-  if (!STATUSES.includes(status)) throw new RequestError(`Invalid status. Must be one of: ${STATUSES.join(', ')}`);
-  res.json({ success: true, data: await setStatus(db_ops, { table: TABLE, idField: ID_FIELD, id: req.params.id, status, notFound: 'Record not found' }) });
+  res.json({ success: true, data: await answerPatch(db_ops, RETURN_KIND, req.params.id, bodyOf(req), STATUSES) });
 }));
 
 export default router;
