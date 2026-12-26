@@ -12,14 +12,17 @@ const fault = (code) => Object.assign(new Error(code), { code });
 const whole = (text, code) => { if (!/^\d{1,4}$/.test(text)) throw fault(code); return Number(text); };
 
 const percent = (r) => (r.rate === null ? '-' : `${(r.rate * 100).toFixed(1)}% (${r.count}/${r.of})`);
-/** First the approvals, both statements side by side; then what they rest on; then one line per setting. */
+const HEADINGS = { nothing: 'nothing', kycVerified: 'kycVerified', bankVerified: 'bankVerified', both: 'both', bothAndIdScan: 'both, ID scan' };
+const GROUPS = { all: 'all', us: 'US', other: 'other' };
+/** First the approvals by what the seller states, side by side; then what they rest on; then one line per setting. */
 export function summary({ about, approvals, kind, seeds, present, honest, network }) {
-  const cell = (r) => percent(r).padEnd(20);
+  const row = (label, cells) => `${label.padEnd(32)}${cells.map(c => c.padEnd(18)).join('')}`.trimEnd();
   const line = (name, t) => `${name.padEnd(36)} ${['fraud', 'honest'].map(c => `${c}: approved ${percent(t.byClass[c].approved)}, to a person ${percent(t.byClass[c].toPerson)}, rejected ${percent(t.byClass[c].rejected)}`).join(' | ')}`;
   return [
-    `Approved by the present decision (${kind}, seeds ${seeds.join(', ')})`,
-    `${''.padEnd(24)}${'states nothing'.padEnd(20)}states verified`,
-    ...Object.entries(approvals).flatMap(([setting, by]) => Object.entries(by).map(([c, r]) => `${`${setting}, ${c}`.padEnd(24)}${cell(r.statesNothing)}${percent(r.statesVerified)}`)),
+    `Approved by the present decision, by what the seller states (${kind}, seeds ${seeds.join(', ')})`,
+    row('', Object.values(HEADINGS)),
+    ...Object.entries(approvals).flatMap(([setting, groups]) => Object.entries(groups).flatMap(([group, by]) =>
+      Object.entries(by).map(([c, r]) => row(`${setting}, ${GROUPS[group]}, ${c}`, Object.keys(HEADINGS).map(states => percent(r[states])))))),
     '', ...about, '',
     ...Object.entries(present).flatMap(([plan, by]) => Object.entries(by).map(([states, t]) => line(`present, ${plan}, ${states}`, t))),
     ...Object.entries(honest).map(([setting, t]) => line(`honest, ${setting}`, t)),

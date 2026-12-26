@@ -15,6 +15,7 @@ export async function honestWithoutProvider(plan, present, screenPerson) {
   for (const [i, { sellerData }] of plan.sellers.entries()) {
     const earlier = plan.sellers.slice(0, i).map(s => rowOf(s.sellerData));
     const found = await assessSeller({ sellerData, evidence: present[i].evidence, screenPerson, findDuplicates: async () => earlier, now: Date.now });
+    if (found.duplicates.status !== 'done') throw Object.assign(new Error('duplicate_lookup_failed'), { code: 'duplicate_lookup_failed' });
     results.push({ ...kept(found), duplicateFound: found.duplicates.count > found.duplicates.weakCount });
   }
   return results;

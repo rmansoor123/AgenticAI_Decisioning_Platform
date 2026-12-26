@@ -9,6 +9,15 @@ import { fileURLToPath } from 'url';
 /** The plans, by the intensity that makes the agent's rule plan choose them. `chosen` leaves the intensity to the agent's own rules,
  *  seller by seller: the plan a seller would really get without a language model. The two others are the bounds. */
 export const PLANS = Object.freeze({ chosen: null, full: 'COMPREHENSIVE', basic: 'BASIC' });
+/** What a caller of POST /sellers can state about itself; the form sends the first. Nobody checks any of it. */
+export const STATEMENTS = Object.freeze({
+  nothing: { kycVerified: false, bankVerified: false },
+  kycVerified: { kycVerified: true, bankVerified: false },
+  bankVerified: { kycVerified: false, bankVerified: true },
+  both: { kycVerified: true, bankVerified: true },
+  bothAndIdScan: { kycVerified: true, bankVerified: true,
+    idVerification: { isValid: true, confidence: 0.97, faceMatch: { matchResult: { isMatch: true } }, validation: { isExpired: false, validationScore: 95, issues: [] } } },
+});
 /** Planned, but not run: they need a service or another agent, and `analyzeOnboardingEvidence` does not read them. */
 export const NOT_RUN = Object.freeze(['ingest_to_data_pipeline', 'search_knowledge_base', 'retrieve_memory', 'query_risk_profile', 'request_fraud_investigation']);
 /** What the service stores for a decision. */
@@ -93,10 +102,10 @@ export async function openPresentPath({ machine, sanctionedNames }) {
     const withoutSelf = await decide(evidence.map(e => (e.source === 'check_duplicates' ? alone : e)), sellerData);
 
     const uses = evidence.map(e => ({ rests: RESTS_ON[e.data?.source] ?? 'looked_up', points: agent.analyzeOnboardingEvidence([e]).map(f => f.score) })).filter(u => u.points.length > 0);
-    const modelPoints = agent.analyzeOnboardingEvidence(evidence.filter(e => e.source === 'run_ml_inference')).reduce((sum, f) => sum + f.score, 0);
+    const pointsOf = (tool) => agent.analyzeOnboardingEvidence(evidence.filter(e => e.source === tool)).reduce((sum, f) => sum + f.score, 0);
     const withoutDoubtful = await decide(evidence.filter(e => !DOUBTFUL.includes(RESTS_ON[e.data?.source])), sellerData);
     return {
-      ...decision, evidence, intensity: analysis.strategy.intensity, modelPoints, withoutSelf: withoutSelf.action, withoutDoubtful: withoutDoubtful.action,
+      ...decision, evidence, intensity: analysis.strategy.intensity, modelPoints: pointsOf('run_ml_inference'), bankPoints: pointsOf('verify_bank_account'), withoutSelf: withoutSelf.action, withoutDoubtful: withoutDoubtful.action,
       restsOn: [...new Set(uses.map(u => u.rests))].sort(), loweredBy: [...new Set(uses.filter(u => u.points.some(p => p < 0)).map(u => u.rests))].sort(),
     };
   }
@@ -105,13 +114,13 @@ export async function openPresentPath({ machine, sanctionedNames }) {
    * All sellers of one plan of the simulator, in order.
    * @returns {Promise<object[]>} one entry per seller, in the same order
    */
-  async function run(sellers, { plan, statesVerified, randomSeed, details = false }) {
+  async function run(sellers, { plan, states, randomSeed, details = false }) {
     const earlier = [];
     const results = [];
     machine.startRun(randomSeed);
     try {
       for (const { sellerData: form, truth } of sellers) {
-        const sellerData = { ...form, kycVerified: statesVerified, bankVerified: statesVerified, status: 'EVALUATING' };
+        const sellerData = { ...form, ...STATEMENTS[states], status: 'EVALUATING' };
         const result = await evaluate(sellerData, { plan, earlier, details });
         results.push(result);
         // the earlier seller of a pair is banned before the other one applies

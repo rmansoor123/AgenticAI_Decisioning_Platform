@@ -10,6 +10,9 @@ const groupBy = (list, key) => { const m = new Map(); for (const x of list) m.se
 export const kindOf = (truth) => (truth.kind !== 'returning_banned' ? truth.kind : truth.attributes.bannedBefore ? 'returning_banned_later' : 'returning_banned_earlier');
 export const KINDS = Object.freeze([...FRAUD_KINDS.flatMap(k => (k === 'returning_banned' ? ['returning_banned_earlier', 'returning_banned_later'] : [k])), ...LOOKALIKE_KINDS, 'ordinary']);
 
+/** The bank code rule of the present path fits US codes only, so these two groups are treated differently. */
+const isUs = (truth) => truth.country === 'US';
+
 function sharesOf(rows) {
   const share = (action) => rated(count(rows, r => r.result.action === action), rows.length);
   return { sellers: rows.length, approved: share('APPROVE'), toPerson: share('REVIEW'), rejected: share('REJECT') };
@@ -20,23 +23,28 @@ export function decisionTable(truths, results) {
   const rows = truths.map((truth, i) => ({ truth, result: results[i] }));
   const kinds = groupBy(rows, r => kindOf(r.truth));
   const countries = groupBy(rows.filter(r => r.truth.class === 'honest'), r => r.truth.country);
+  const byClass = (some) => Object.fromEntries(['fraud', 'honest'].map(c => [c, sharesOf(some.filter(r => r.truth.class === c))]));
   return {
-    byClass: Object.fromEntries(['fraud', 'honest'].map(c => [c, sharesOf(rows.filter(r => r.truth.class === c))])),
+    byClass: byClass(rows),
+    usAndOther: { us: byClass(rows.filter(r => isUs(r.truth))), other: byClass(rows.filter(r => !isUs(r.truth))) },
     byKind: Object.fromEntries(KINDS.filter(k => kinds.has(k)).map(k => [k, sharesOf(kinds.get(k))])),
     honestNotApprovedByCountry: Object.fromEntries([...countries].sort(([a], [b]) => (a < b ? -1 : 1)).map(([c, list]) => [c, rated(count(list, r => r.result.action !== 'APPROVE'), list.length)])),
   };
 }
 
 /** What the present approvals rest on, and what the seller's match with itself did. */
-export function presentDetails(results) {
+export function presentDetails(truths, results) {
   const approved = results.filter(r => r.action === 'APPROVE');
   const doubtful = (list) => list.some(x => ['invented', 'format_only'].includes(x));
   const of = (test) => rated(count(approved, test), approved.length);
   const changes = groupBy(results.filter(r => r.withoutSelf !== r.action), r => `${r.withoutSelf} -> ${r.action}`);
-  const points = results.map(r => r.modelPoints);
+  const range = (field) => ({ lowest: Math.min(...results.map(r => r[field])), highest: Math.max(...results.map(r => r[field])) });
+  const bankLowers = (inGroup) => rated(count(results, (r, i) => inGroup(truths[i]) && r.bankPoints < 0), count(truths, inGroup));
   return {
     plansChosen: Object.fromEntries([...groupBy(results, r => r.intensity)].map(([k, list]) => [k, list.length])),
-    riskModelPoints: { lowest: Math.min(...points), highest: Math.max(...points) },
+    riskModelPoints: range('modelPoints'),
+    bankPoints: range('bankPoints'),
+    bankLowersRisk: { us: bankLowers(isUs), other: bankLowers(t => !isUs(t)) },
     approvals: {
       restOnInventedOrFormatOnly: of(r => doubtful(r.restsOn)),
       riskLoweredByInventedOrFormatOnly: of(r => doubtful(r.loweredBy)),
@@ -63,9 +71,11 @@ export function spreadOf(truths, runs) {
   };
 }
 
-/** Approvals by what the seller states, side by side: { present_<plan>: { fraud|honest: { statesNothing, statesVerified } } }. */
-export const approvalsSideBySide = (present) => Object.fromEntries(Object.entries(present).map(([plan, by]) => [`present_${plan}`,
-  Object.fromEntries(['fraud', 'honest'].map(c => [c, Object.fromEntries(Object.entries(by).map(([states, t]) => [states, t.byClass[c].approved]))]))]));
+/** Approvals by what the seller states, side by side: { present_<plan>: { all|us|other: { fraud|honest: { <statement>: share } } } }. */
+export function approvalsSideBySide(present) {
+  const beside = (by, groupOf) => Object.fromEntries(['fraud', 'honest'].map(c => [c, Object.fromEntries(Object.entries(by).map(([states, t]) => [states, groupOf(t)[c].approved]))]));
+  return Object.fromEntries(Object.entries(present).map(([plan, by]) => [`present_${plan}`, { all: beside(by, t => t.byClass), us: beside(by, t => t.usAndOther.us), other: beside(by, t => t.usAndOther.other) }]));
+}
 
 /** Which checks were missing or contradicted, for an honest decision. */
 export function honestDetails(results) {

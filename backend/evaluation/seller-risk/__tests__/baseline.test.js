@@ -8,6 +8,13 @@ import path from 'path';
 import { DEVELOPMENT_SEEDS, REPORT_FILE, assertSeeds, runBaseline, runBoth, runTrial } from '../baseline.js';
 import { main } from '../cli.js';
 import { sealMachine } from '../sealed.js';
+import { openPresentPath } from '../present.js';
+import { honestWithProvider, honestWithoutProvider } from '../honest.js';
+import { planSellers } from '../../../services/seller-risk/simulator/plan.js';
+import { createSimulatedProvider } from '../../../services/seller-risk/simulator/provider.js';
+import { SANCTIONED_NAMES } from '../../../services/seller-risk/simulator/catalog.js';
+import { honestDecision } from '../../../services/seller-risk/decision.js';
+import { CHECKS } from '../../../services/seller-risk/checks/result.js';
 import { rated } from '../../kya/verification-eval.js';
 
 const DATA = path.resolve('backend/data');
@@ -28,9 +35,11 @@ describe('one small run', () => {
   it('gives every seller exactly one decision in each setting', () => {
     expect(Object.keys(results.present)).toEqual(['chosen', 'full', 'basic']);
     expect(Object.keys(results.honest)).toEqual(['noProvider', 'simulatedProvider_present', 'simulatedProvider_optimistic']);
-    expect(settings()).toHaveLength(9);
+    expect(settings()).toHaveLength(18);
+    for (const by of Object.values(results.present)) expect(Object.keys(by)).toEqual(['nothing', 'kycVerified', 'bankVerified', 'both', 'bothAndIdScan']);
     for (const t of settings()) {
-      const groups = [...Object.values(t.byClass), ...Object.values(t.byKind)];
+      for (const c of ['fraud', 'honest']) expect(t.usAndOther.us[c].sellers + t.usAndOther.other[c].sellers).toBe(t.byClass[c].sellers);
+      const groups = [...Object.values(t.byClass), ...Object.values(t.usAndOther).flatMap(Object.values), ...Object.values(t.byKind)];
       for (const g of groups) expect(g.approved.count + g.toPerson.count + g.rejected.count).toBe(g.sellers);
       expect(t.byClass.fraud.sellers + t.byClass.honest.sellers).toBe(100);
       expect(Object.values(t.honestNotApprovedByCountry).reduce((n, c) => n + c.of, 0)).toBe(t.byClass.honest.sellers);
@@ -39,22 +48,45 @@ describe('one small run', () => {
 
   it('tried to ask the outside services, and none was reached', () => {
     expect(Object.keys(results.network.byHost).sort()).toEqual(['api.stopforumspam.org', 'ip-api.com', 'nominatim.openstreetmap.org']);
-    // questions per seller and repetition: three in the full plan, two in the standard plan (no internet address), none in the basic one
-    expect(results.network.requests).toBe(100 * 2 * (3 + 3 + 3 + 2));
+    // questions per seller and repetition: three with all checks, two with the standard ones (no internet address), none with the basic
+    const perPlan = { COMPREHENSIVE: 3, STANDARD: 2, BASIC: 0 };
+    const asked = Object.values(results.present).flatMap(Object.values).flatMap(t => Object.entries(t.plansChosen)).reduce((n, [plan, sellers]) => n + perPlan[plan] * sellers, 0);
+    expect(results.network.requests).toBe(2 * asked);
     expect(results.network.sockets).toBe(0);
   });
 
   it('the chosen plan is the one the rules pick: all checks without a statement, the standard ones for "verified"', () => {
     const { chosen, full } = results.present;
-    expect(chosen.statesNothing.plansChosen).toEqual({ COMPREHENSIVE: 100 });
-    expect(chosen.statesVerified.plansChosen).toEqual({ STANDARD: 100 });
-    expect(chosen.statesNothing.byKind).toEqual(full.statesNothing.byKind);
+    expect(chosen.nothing.plansChosen).toEqual({ COMPREHENSIVE: 100 });
+    expect(chosen.both.plansChosen).toEqual({ STANDARD: 100 });
+    for (const one of ['kycVerified', 'bankVerified']) expect(chosen[one].plansChosen.STANDARD).toBeGreaterThan(80);
+    // nothing is open any more, except for sellers from a country on the agent's list
+    expect(chosen.bothAndIdScan.plansChosen.BASIC).toBeGreaterThan(80);
+    expect(chosen.nothing.byKind).toEqual(full.nothing.byKind);
   });
 
   it('counts the points that the risk model adds', () => {
-    const { statesNothing, statesVerified } = results.present.chosen;
-    expect(statesNothing.riskModelPoints.lowest).toBeGreaterThanOrEqual(10);
-    expect(statesVerified.riskModelPoints.lowest).toBeGreaterThan(statesNothing.riskModelPoints.lowest);
+    const { nothing, both } = results.present.chosen;
+    expect(nothing.riskModelPoints.lowest).toBeGreaterThanOrEqual(10);
+    expect(both.riskModelPoints.lowest).toBeGreaterThan(nothing.riskModelPoints.lowest);
+  });
+
+  it('shows the bank code rule: it fits US codes only, and a statement replaces it', () => {
+    const { nothing, kycVerified, bankVerified } = results.present.chosen;
+    for (const t of [nothing, kycVerified]) {
+      expect(t.bankLowersRisk.us.rate).toBeGreaterThan(0.8);
+      expect(t.bankLowersRisk.other.rate).toBeLessThan(0.1);
+    }
+    expect([bankVerified.bankLowersRisk.us.rate, bankVerified.bankLowersRisk.other.rate]).toEqual([1, 1]);
+    expect(nothing.bankPoints).toEqual({ lowest: -10, highest: 15 });
+  });
+
+  it('asks the rules again without the made-up results', () => {
+    const { nothing, both } = results.present.chosen;
+    expect(nothing.approvals.notApprovedWithoutThem.of).toBeGreaterThan(0);
+    expect(nothing.approvals.notApprovedWithoutThem.count).toBe(nothing.approvals.notApprovedWithoutThem.of);
+    expect(both.approvals.notApprovedWithoutThem.of).toBeGreaterThan(0);
+    expect(both.approvals.notApprovedWithoutThem.count).toBe(0);
   });
 
   it('the present path used its real tools: made-up results, and every seller finds itself', () => {
@@ -62,9 +94,9 @@ describe('one small run', () => {
       expect(t.approvals.restOnInventedOrFormatOnly.count).toBe(t.approvals.byBasis.invented.count);
       expect(t.selfMatch.changed.of).toBe(100);
     }
-    expect(results.present.full.statesNothing.selfMatch.changed.count).toBeGreaterThan(0);
-    expect(results.present.full.statesNothing.approvals.byBasis.claim.count).toBe(0);
-    const stated = results.present.full.statesVerified.approvals;
+    expect(results.present.full.nothing.selfMatch.changed.count).toBeGreaterThan(0);
+    expect(results.present.full.nothing.approvals.byBasis.claim.count).toBe(0);
+    const stated = results.present.full.both.approvals;
     expect(stated.byBasis.claim.count).toBe(stated.byBasis.claim.of);
   });
 
@@ -101,12 +133,66 @@ it('sealMachine refuses requests and sockets, counts them, and keeps nothing tha
   expect(machine.tried).toEqual({ requests: 1, byHost: { 'example.com': 1 }, sockets: 1 });
 });
 
+it('every repetition of every setting and seed has its own random numbers', async () => {
+  const seeds = [];
+  const seal = () => { const m = sealMachine(); const start = m.startRun; m.startRun = (s) => { seeds.push(s); start(s); }; return m; };
+  await runBoth({ seeds: [1, 2], count: 100, repetitions: 3, seal });
+  // 5 statements: 3 repetitions of the chosen plan, 2 of each bound
+  expect(seeds).toHaveLength(2 * 5 * (3 + 2 + 2));
+  expect(new Set(seeds).size).toBe(seeds.length);
+});
+
+describe('the path itself', () => {
+  const withPath = async (work) => {
+    const machine = sealMachine();
+    try { return await work(await openPresentPath({ machine, sanctionedNames: SANCTIONED_NAMES }), machine); } finally { machine.restore(); }
+  };
+  const sellers = planSellers({ seed: 1, count: 100 }).sellers;
+
+  it('bans the earlier seller of a pair before the next one applies', async () => {
+    const [ordinary, next] = sellers.filter(s => s.truth.kind === 'ordinary' && s.sellerData.country === 'US');
+    const like = { ...next, sellerData: { ...next.sellerData, businessCategory: ordinary.sellerData.businessCategory } };
+    const asPair = (bannedBefore) => ({ ...ordinary, truth: { ...ordinary.truth, kind: 'returning_banned', attributes: { ...ordinary.truth.attributes, bannedBefore } } });
+    // share of blocked sellers among those like the second one, which finds itself too
+    const blockedBefore = (first) => withPath(async (p) => {
+      const [, second] = await p.run([first, like], { plan: 'full', states: 'nothing', randomSeed: 1, details: true });
+      return second.evidence.find(e => e.source === 'analyze_historical_patterns').data.fraudRate;
+    });
+    expect([await blockedBefore(ordinary), await blockedBefore(asPair(true)), await blockedBefore(asPair(false))]).toEqual([0, 0, 0.5]);
+  });
+
+  it('refuses to run with a language model', async () => {
+    const { getLLMClient } = await import('../../../agents/core/llm-client.js');
+    const client = getLLMClient('SELLER_ONBOARDING');
+    client.enabled = true;
+    try { await expect(withPath(async () => 'ran')).rejects.toThrow('language_model_enabled'); } finally { client.enabled = false; }
+  });
+
+  it('a failed look for duplicates is an error, not "no duplicates"', async () => {
+    const [first, second] = sellers;
+    const broken = { ...first, sellerData: { ...first.sellerData, sellerId: null } };
+    await expect(honestWithoutProvider({ sellers: [broken, second] }, [{ evidence: [] }, { evidence: [] }], async () => null)).rejects.toThrow('duplicate_lookup_failed');
+  });
+
+  it('with the simulated provider, uses its answers for that seed and variant, and the truth about companies', () => {
+    const plan = planSellers({ seed: 3, count: 200 });
+    for (const [seed, variant] of [[3, 'present'], [3, 'optimistic'], [4, 'present']]) {
+      const provider = createSimulatedProvider({ plan, seed, variant });
+      const expected = plan.sellers.map(({ sellerData, truth }) => honestDecision({ checks: CHECKS.map(c => provider.check(c, sellerData.sellerId, plan.runId)), isCompany: truth.isCompany }));
+      expect(honestWithProvider(plan, seed, variant)).toEqual(expected.map(d => ({ action: d.action, missing: d.missing.map(m => m.check), contradicted: d.contradicted.map(c => c.check) })));
+    }
+    expect(honestWithProvider(plan, 3, 'present').filter((r, i) => !plan.sellers[i].truth.isCompany && r.missing.includes('business'))).toEqual([]);
+  });
+});
+
 describe('what may run, and what is written', () => {
   const clean = { state: () => ({ commit: 'a'.repeat(40), changed: [] }) };
   const shares = (approved, of) => ({ approved: rated(approved, of), toPerson: rated(of - approved, of), rejected: rated(0, of) });
-  const table = (approved, changes = 0) => ({ byClass: { fraud: shares(approved, 10), honest: shares(approved + 1, 20) }, spread: { decisionChanges: rated(changes, 30) }, riskModelPoints: { lowest: 10, highest: 16 } });
+  const table = (approved, changes = 0) => ({ byClass: { fraud: shares(approved, 10), honest: shares(approved + 1, 20) },
+    usAndOther: { us: { fraud: shares(1, 2), honest: shares(1, 4) }, other: { fraud: shares(approved - 1, 8), honest: shares(approved, 16) } }, bankLowersRisk: { us: rated(5, 6), other: rated(1, 24) }, bankPoints: { lowest: -10, highest: 15 }, spread: { decisionChanges: rated(changes, 30) }, riskModelPoints: { lowest: 10, highest: 16 } });
+  const STATED = { nothing: table(1), kycVerified: table(2), bankVerified: table(7), both: table(8), bothAndIdScan: table(9) };
   const run = async () => ({
-    present: { chosen: { statesNothing: table(1), statesVerified: table(8) } }, honest: {}, network: { requests: 0, sockets: 0 }, riskModel: { trained: false, distinctScores: 2, lowest: 0.5153, highest: 0.5154 },
+    present: { chosen: STATED }, honest: {}, network: { requests: 0, sockets: 0 }, riskModel: { trained: false, distinctScores: 2, lowest: 0.5153, highest: 0.5154 },
   });
 
   it('trials take seeds under 100 only; the baseline exactly its six', () => {
@@ -128,7 +214,10 @@ describe('what may run, and what is written', () => {
     expect(report.about[0]).toContain('NOT the whole live behaviour');
     expect(report).toMatchObject({ kind: 'development', commit: 'a'.repeat(40), assumptions: { rates: { outage: expect.any(Number) } } });
     expect(Object.keys(report)[2]).toBe('approvals');
-    expect(report.approvals.present_chosen).toMatchObject({ fraud: { statesNothing: { count: 1, of: 10 }, statesVerified: { count: 8, of: 10 } }, honest: { statesNothing: { count: 2 }, statesVerified: { count: 9 } } });
+    expect(report.approvals.present_chosen).toMatchObject({
+      all: { fraud: { nothing: { count: 1, of: 10 }, kycVerified: { count: 2 }, bankVerified: { count: 7 }, both: { count: 8, of: 10 }, bothAndIdScan: { count: 9 } }, honest: { nothing: { count: 2 }, both: { count: 9 } } },
+      us: { fraud: { nothing: { count: 1, of: 2 } } }, other: { honest: { both: { count: 8, of: 16 } } },
+    });
     for (const h of Object.values(report.hashes)) expect(h).toMatch(/^[0-9a-f]{64}$/);
     await expect(runBaseline({ reportFile, git: clean, run: asked })).rejects.toThrow('baseline_report_exists');
     expect(asked).toHaveBeenCalledTimes(1);
@@ -141,11 +230,13 @@ describe('what may run, and what is written', () => {
     expect(text).toContain('no trained weights');
     expect(text).toContain('about 0.515');
     expect(text).toContain('10 to 16 points of risk for a seller who states nothing');
-    expect(text).toContain('No decision changed in 2 repetitions');
+    expect(text).toContain('5 of 6 sellers from the US and 1 of 24 from other countries');
+    expect(text).toContain('25 points');
+    expect(text).toContain('No decision changed in the repetitions');
     expect(text).toContain('API_MODE=simulation');
     expect(text).toContain('no fresh result');
-    const other = await runTrial({ seeds: [1], run: async () => ({ ...await run(), present: { chosen: { statesNothing: table(1, 3), statesVerified: table(8) } }, riskModel: { trained: true, lowest: 0.1, highest: 0.9 } }) });
-    expect(other.about.join('\n')).toContain('3 decisions changed in 2 repetitions');
+    const other = await runTrial({ seeds: [1], run: async () => ({ ...await run(), present: { chosen: { ...STATED, nothing: table(1, 3) } }, riskModel: { trained: true, lowest: 0.1, highest: 0.9 } }) });
+    expect(other.about.join('\n')).toContain('3 decisions changed in the repetitions');
     expect(other.about.join('\n')).not.toContain('no trained weights');
   });
 
@@ -154,8 +245,9 @@ describe('what may run, and what is written', () => {
     expect(await main(['--seeds', '1'], { out, err: vi.fn(), trial: (o) => runTrial({ ...o, run }) })).toBe(0);
     const [title, head, fraud] = out.mock.calls[0][0].split('\n');
     expect(title).toContain('Approved');
-    expect(head).toMatch(/states nothing.*states verified/);
-    expect(fraud).toMatch(/chosen.*fraud.*10\.0%.*80\.0%/);
+    expect(head).toMatch(/nothing.*kycVerified.*bankVerified.*both.*ID scan/);
+    expect(fraud).toMatch(/chosen.*fraud.*10\.0%.*20\.0%.*70\.0%.*80\.0%.*90\.0%/);
+    expect(out.mock.calls[0][0]).toMatch(/chosen, US, honest.*\n.*chosen, other, fraud/);
   });
 
   it('needs a clean commit before and after', async () => {
@@ -166,7 +258,19 @@ describe('what may run, and what is written', () => {
     let calls = 0;
     const moving = { state: () => ({ commit: 'a'.repeat(40), changed: calls++ ? ['x'] : [] }) };
     await expect(runBaseline({ reportFile, git: moving, run: asked })).rejects.toThrow('tree_changed_during_run');
+    let asks = 0;
+    const newCommit = { state: () => ({ commit: (asks++ ? 'b' : 'a').repeat(40), changed: [] }) };
+    await expect(runBaseline({ reportFile, git: newCommit, run: asked })).rejects.toThrow('tree_changed_during_run');
     expect(existsSync(reportFile)).toBe(false);
+  });
+
+  it('a trial needs at least one repetition', async () => {
+    const asked = vi.fn(run);
+    for (const repetitions of [0, -1, 1.5, '2', 101]) await expect(runTrial({ seeds: [1], repetitions, run: asked })).rejects.toThrow('repetitions_invalid');
+    expect(asked).not.toHaveBeenCalled();
+    const err = vi.fn();
+    expect(await main(['--seeds', '1', '--repetitions', '0'], { out: vi.fn(), err })).toBe(1);
+    expect(err).toHaveBeenCalledWith('failed: repetitions_invalid');
   });
 
   it('a trial writes nothing', async () => {

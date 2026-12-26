@@ -17,6 +17,9 @@ describe('decisionTable', () => {
     expect(low).toBeGreaterThan(0.2);
     expect(high).toBeLessThan(0.95);
   });
+  it('shows US and other countries apart, for both classes', () => {
+    expect(t.usAndOther).toMatchObject({ us: { fraud: { sellers: 2, approved: { count: 1 } }, honest: { sellers: 1, approved: { count: 1 } } }, other: { fraud: { sellers: 1, rejected: { count: 1 } }, honest: { sellers: 2, approved: { count: 1 } } } });
+  });
   it('keeps the two sellers of a returning pair apart', () => {
     expect(t.byKind.returning_banned_earlier).toMatchObject({ sellers: 1, approved: { count: 1 } });
     expect(t.byKind.returning_banned_later).toMatchObject({ sellers: 1, toPerson: { count: 1 } });
@@ -32,15 +35,18 @@ describe('decisionTable', () => {
 });
 
 it('presentDetails: what approvals rest on, and what the match with itself changed', () => {
-  const d = presentDetails([
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['format_only', 'looked_up'], loweredBy: ['format_only'] },
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['invented'], loweredBy: [] },
-    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'STANDARD', modelPoints: 16, restsOn: ['claim', 'untrained_model'], loweredBy: ['claim'] },
-    { action: 'REVIEW', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, restsOn: ['invented'], loweredBy: ['invented'] },
+  const truths = ['US', 'DE', 'DE', 'US'].map(country => seller('honest', 'ordinary', country));
+  const d = presentDetails(truths, [
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, bankPoints: -10, restsOn: ['format_only', 'looked_up'], loweredBy: ['format_only'] },
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'COMPREHENSIVE', modelPoints: 10, bankPoints: 15, restsOn: ['invented'], loweredBy: [] },
+    { action: 'APPROVE', withoutSelf: 'APPROVE', withoutDoubtful: 'APPROVE', intensity: 'STANDARD', modelPoints: 16, bankPoints: -10, restsOn: ['claim', 'untrained_model'], loweredBy: ['claim'] },
+    { action: 'REVIEW', withoutSelf: 'APPROVE', withoutDoubtful: 'REVIEW', intensity: 'COMPREHENSIVE', modelPoints: 10, bankPoints: 15, restsOn: ['invented'], loweredBy: ['invented'] },
   ]);
   expect(d.approvals).toMatchObject({ restOnInventedOrFormatOnly: { count: 2, of: 3 }, riskLoweredByInventedOrFormatOnly: { count: 1, of: 3 }, notApprovedWithoutThem: { count: 1, of: 3 }, byBasis: { claim: { count: 1 }, untrained_model: { count: 1 } } });
   expect(d.plansChosen).toEqual({ COMPREHENSIVE: 3, STANDARD: 1 });
   expect(d.riskModelPoints).toEqual({ lowest: 10, highest: 16 });
+  expect(d.bankPoints).toEqual({ lowest: -10, highest: 15 });
+  expect(d.bankLowersRisk).toMatchObject({ us: { count: 1, of: 2 }, other: { count: 1, of: 2 } });
   expect(d.selfMatch).toMatchObject({ changed: { count: 1, of: 4 }, withoutItToWithIt: { 'APPROVE -> REVIEW': 1 }, approvedWithoutIt: { count: 4, of: 4 } });
 });
 
