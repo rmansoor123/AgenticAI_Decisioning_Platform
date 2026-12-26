@@ -27,8 +27,10 @@
  * Phase c2a: native mode is reported at boot (`native` on the runtime); `SAFETY_LLAMA_GUARD_KEEP_ALIVE` <= 0 logs a warning.
  * The native config is parsed once, by llm-client.js getNativeConfig() (which also logs invalid entries, once); the
  * per-agent native clients and this report read that one parse (F11).
+ * Local models: judge, grounding, entropy and trajectory judge get their client from llm-clients.js. In the running platform (the
+ * gateway called enableLocalFallback) a local model takes over when OpenAI has no credit or there is no key; `reason` in the layer
+ * status is then read live and says `local model, not calibrated`. Scripts get what is configured, and no change of the model.
  */
-import OpenAI from 'openai';
 import { createSafetyBudget } from './budget.js';
 import { createEvalServiceVectorClient } from './layers/vector-client.js';
 import { SimilarityLayer } from './layers/similarity-layer.js';
@@ -46,12 +48,15 @@ import { LabelStore } from './label-store.js';
 import { getCostTracker } from '../cost-tracker.js';
 import { PolicyRegistry, createDbPolicyStore } from './policy-registry.js';
 import { SafetyControls, createDbControlsStore } from './controls.js';
-import { SafetyCascade } from './safety-cascade.js';
 import { VerdictCache } from './verdict-cache.js';
 import { VerdictStore } from './verdict-store.js';
 import { SafetyEngine } from './safety-engine.js';
 import { RulesLayer, DETECTORS } from './layers/rules-layer.js';
 import { createModerationLayer } from './layers/moderation-layer.js';
+import { createOpenAI, createSafetyLlm } from './llm-clients.js';
+import { ModelAwareCascade } from './model-aware-cascade.js';
+import { localFallback } from '../llm-fallback.js';
+import { isLocalAddress } from '../local-model-client.js';
 import { AGENT_SAFETY_POLICIES } from './policies/agent-safety-pack.js';
 import { ManifestRegistry, createDbManifestStore } from './containment/capability-manifest.js';
 import { ContainmentEventStore } from './containment/containment-event-store.js';
@@ -82,12 +87,17 @@ async function verifyTables(getDb) {
   }
 }
 
-export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = (opts) => new OpenAI(opts), probeOllama = probeOllamaModel, makeOllamaChat = createOllamaChatClient, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient, entropyFactory = createSemanticEntropyEstimator }) {
+export async function buildLayers({ env = process.env, vectorClient, budget, costTracker, makeOpenAI = createOpenAI, probeOllama = probeOllamaModel, makeOllamaChat = createOllamaChatClient, moderationFactory = createModerationLayer, extraDetectors = {}, rateLimiter = null, safetyLabClient = null, nliFactory = createNliClient, entropyFactory = createSemanticEntropyEstimator }) {
   const layers = [new RulesLayer({ extraDetectors })];
   const layerStatus = [{ name: 'rules', installed: true, reason: null }];
   const note = (name, installed, reason = null) => {
     layerStatus.push({ name, installed, reason });
     if (!installed || reason) console.warn(`[safety] ${name} layer ${installed ? 'installed with warning' : 'NOT installed'}: ${reason}`);
+  };
+  /** A layer whose model can change: the reason is read when the status is read. */
+  const noteLive = (name, live) => {
+    layerStatus.push({ name, installed: true, get reason() { return live(); } });
+    if (live()) console.warn(`[safety] ${name} layer installed with warning: ${live()}`);
   };
 
   let labHealth = null;      // one /health call at boot serves the classifier and the whitebox layer
@@ -120,8 +130,17 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     note('classifier', false, 'no safety-lab client configured');
   }
 
-  const moderation = moderationFactory();
-  if (moderation) { layers.push(moderation); note('moderation', true); }
+  const lgModel = env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b';
+  const ollamaBase = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
+  let keepAlive = DEFAULT_LLAMA_GUARD_KEEP_ALIVE;
+  try { keepAlive = parseKeepAlive(env.SAFETY_LLAMA_GUARD_KEEP_ALIVE); } catch {
+    console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE is not a duration (e.g. 5m) or a number of seconds; using ${DEFAULT_LLAMA_GUARD_KEEP_ALIVE}`);
+  }
+  const hasLlamaGuard = await probeOllama({ baseUrl: ollamaBase, model: lgModel });
+  // Own client: the stand-in may load the model first, which takes longer than the 5 s of the Llama Guard layer.
+  const standIn = hasLlamaGuard && localFallback() && isLocalAddress(ollamaBase) ? { client: makeOllamaChat({ baseUrl: ollamaBase, timeoutMs: 20000 }), model: lgModel, keepAlive } : null;
+  const moderation = moderationFactory({ env, standIn });
+  if (moderation) { layers.push(moderation); noteLive('moderation', () => moderation.note?.() ?? null); }
   else note('moderation', false, 'OPENAI_API_KEY missing');
 
   let vectorReason = null;
@@ -147,17 +166,8 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     note('whitebox', false, 'no safety-lab client configured');
   }
 
-  const lgModel = env.SAFETY_LLAMA_GUARD_MODEL || 'llama-guard3:8b';
-  const ollamaBase = env.OLLAMA_BASE_URL || 'http://localhost:11434/v1';
-  if (await probeOllama({ baseUrl: ollamaBase, model: lgModel })) {
+  if (hasLlamaGuard) {
     // Native /api/chat (not the OpenAI-compatible /v1, which ignores keep_alive): FI1 c1.
-    let keepAlive;
-    try {
-      keepAlive = parseKeepAlive(env.SAFETY_LLAMA_GUARD_KEEP_ALIVE);
-    } catch {
-      console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE is not a duration (e.g. 5m) or a number of seconds; using ${DEFAULT_LLAMA_GUARD_KEEP_ALIVE}`);
-      keepAlive = DEFAULT_LLAMA_GUARD_KEEP_ALIVE;
-    }
     const keepAliveRisk = keepAliveWarning(keepAlive);
     if (keepAliveRisk) console.warn(`[safety] SAFETY_LLAMA_GUARD_KEEP_ALIVE=${keepAlive}: ${keepAliveRisk}`);
     layers.push(new LlamaGuardLayer({ client: makeOllamaChat({ baseUrl: ollamaBase, timeoutMs: 5000 }), model: lgModel, keepAlive }));
@@ -166,18 +176,17 @@ export async function buildLayers({ env = process.env, vectorClient, budget, cos
     note('llama_guard', false, `model ${lgModel} not available at ${ollamaBase} — run: ollama pull ${lgModel}`);
   }
 
-  const key = env.OPENAI_API_KEY;
+  const llm = createSafetyLlm({ env, makeOpenAI, timeout: 10000, maxRetries: 1 });
   let entropy = null;
-  if (key && key !== 'your_openai_key') {
-    const model = env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini';
-    const openai = makeOpenAI({ apiKey: key, timeout: 10000, maxRetries: 1 });
-    layers.push(new LlmJudgeLayer({ client: openai, budget, costTracker, model, rateLimiter }));
-    note('llm_judge', true);
+  if (llm) {
+    const { client, model } = llm;
+    layers.push(new LlmJudgeLayer({ client, budget, costTracker, model, rateLimiter }));
+    noteLive('llm_judge', llm.note);
     const nli = safetyLabClient ? nliFactory({ labClient: safetyLabClient }) : null;
-    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client: openai, budget, costTracker, model, rateLimiter, nli }) }));
-    note('grounding', true);
+    layers.push(new GroundingLayer({ verifier: new ClaimVerifier({ client, budget, costTracker, model, rateLimiter, nli }) }));
+    noteLive('grounding', llm.note);
     // Not a cascade layer: the agent hooks call it for tier-3 decisions (off unless SAFETY_SEMANTIC_ENTROPY_SAMPLES >= 2).
-    entropy = entropyFactory({ env, client: openai, nli, budget, costTracker, rateLimiter, model });
+    entropy = entropyFactory({ env, client, nli, budget, costTracker, rateLimiter, model });
     if (entropy) console.log(`[safety] semantic entropy on for tier-3 decisions: ${entropy.samples} samples, threshold ${entropy.threshold}, NLI ${nli ? 'on' : 'off (action-only clusters)'}`);
   } else {
     note('llm_judge', false, 'OPENAI_API_KEY missing');
@@ -281,8 +290,9 @@ export async function initSafety({ getDb, packs = [] }) {
   const { layers, layerStatus, entropy } = await buildLayers({ vectorClient, budget, costTracker: getCostTracker(), extraDetectors, rateLimiter, safetyLabClient });
   void warmLlamaGuard({ layers });   // not awaited: boot never waits on Ollama
 
-  const cascade = new SafetyCascade({
+  const cascade = new ModelAwareCascade({
     layers,
+    answersLocally: () => layers.some(l => l.name === 'llm_judge' && l.client.plan?.(l.model).local),
     cache: new VerdictCache({
       redisProvider,
       ttlSeconds: Number(process.env.SAFETY_CACHE_TTL_SECONDS || 86400)

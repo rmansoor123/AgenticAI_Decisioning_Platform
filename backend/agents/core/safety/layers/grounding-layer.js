@@ -18,6 +18,9 @@ export class GroundingLayer {
     this.verifier = verifier;
   }
 
+  /** Part of the verdict-cache key. */
+  cacheTag() { return this.verifier.cacheTag?.() ?? null; }
+
   supports(checkpoint) {
     return checkpoint === 'final_decision';
   }
@@ -45,6 +48,6 @@ export class GroundingLayer {
         evidence[policy.policyId].push({ reason: 'no_claims_extracted', detail: 'the rationale states numeric facts but the claim extractor returned no claims' });
       }
     }
-    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0 };
+    return { scores, certain, evidence, latencyMs: performance.now() - started, costUsd: result.costUsd || 0, ...(result.model ? { model: result.model } : {}) };
   }
 }

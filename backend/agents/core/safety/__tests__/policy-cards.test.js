@@ -29,7 +29,7 @@ describe('policy cards (plan e ruling 21)', () => {
     expect(policyLimitations(POLICY)).toEqual([
       'Shadow mode: verdicts are recorded, never enforced.',
       'Fewer than 20 labelled production positives (4): production precision is not established.',
-      'Uses the gpt-4o-mini judge in the uncertainty band (cost; non-deterministic).',
+      'Uses the LLM judge in the uncertainty band (cost; non-deterministic; calibrated with gpt-4o-mini, not with a local model).',
       'Fails open: when a required layer is degraded the policy does not escalate.'
     ]);
     const bare = buildPolicyCard({ policyId: 'P', name: 'P', version: 1, mode: 'draft', layers: ['rules'], scope: { checkpoints: ['message'] } }, {});

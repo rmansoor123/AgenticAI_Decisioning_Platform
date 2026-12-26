@@ -12,13 +12,15 @@
  * evaluateDecisionGrounding). Budget-checked on its own partition (SAFETY_SEMANTIC_ENTROPY_DAILY_BUDGET_USD, default
  * $0.5/day, so it cannot consume the judge/grounding budget), rate-limited and cost-tracked under
  * SAFETY_SEMANTIC_ENTROPY. majorityAction is the most frequent sampled action (review M2); the timeout bounds the budget
- * check and the limiter too (review M4). Never throws: failures return { status: 'skipped'|'error', abstain: false }.
+ * check and the limiter too (review M4); when the local model answers (one call per sample), localTimeoutMs counts. Never throws: failures return { status: 'skipped'|'error', abstain: false }.
  */
 import { randomBytes } from 'crypto';
 import { partitionFor } from '../constants.js';
 import { SEMANTIC_ENTROPY_PARTITION } from '../budget.js';
 import { ACTION_TIERS } from '../containment/action-tiers.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
+import { admitCall, answeredBy, isOutOfCredit } from '../../llm-fallback.js';
+import { modelField } from '../llm-clients.js';
 
 export const MAX_SAMPLES = 5;
 export const COST_AGENT_ID = 'SAFETY_SEMANTIC_ENTROPY';
@@ -59,7 +61,7 @@ export function clusterSamples(samples, entails) {
 
 export class SemanticEntropyEstimator {
   constructor({ client, nli = null, budget, costTracker, rateLimiter = null, model = process.env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini',
-    samples = MAX_SAMPLES, threshold = 0.5, temperature = 1.0, estimateUsdPerSample = 0.0004, timeoutMs = 8000,
+    samples = MAX_SAMPLES, threshold = 0.5, temperature = 1.0, estimateUsdPerSample = 0.0004, timeoutMs = 8000, localTimeoutMs = 180000,
     boundaryFn = () => randomBytes(6).toString('hex') }) {
     this.client = client;
     this.nli = nli;
@@ -72,6 +74,7 @@ export class SemanticEntropyEstimator {
     this.temperature = temperature;
     this.estimateUsdPerSample = estimateUsdPerSample;
     this.timeoutMs = timeoutMs;
+    this.localTimeoutMs = localTimeoutMs;
     this.boundaryFn = boundaryFn;
   }
 
@@ -81,43 +84,53 @@ export class SemanticEntropyEstimator {
     const base = { abstain: false, samples: 0, clusters: [], entropy: null, normalizedEntropy: null, majorityAction: null, agreesWithDecision: null, method: null, costUsd: 0 };
     let timer;
     // review M4: the timer starts before the budget check and the limiter, so the whole estimate is bounded by timeoutMs
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('semantic entropy timed out')), this.timeoutMs); });
-    timer.unref?.();   // review M3: never keep a short-lived process alive for up to timeoutMs
+    let arm;
+    const timeout = new Promise((_, reject) => {
+      arm = (ms) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => reject(new Error('semantic entropy timed out')), ms);
+        timer.unref?.();   // review M3: never keep a short-lived process alive for up to timeoutMs
+      };
+    });
+    arm(this.timeoutMs);
     try {
-      return await Promise.race([this._admitted({ agentId, action, evidence, base }), timeout]);
+      return await Promise.race([this._admitted({ agentId, action, evidence, base, onLocal: () => arm(this.localTimeoutMs) }), timeout]);
     } catch (err) {
-      return { ...base, status: 'error', reason: String(err?.message || err).slice(0, 200) };
+      return { ...base, status: 'error', reason: isOutOfCredit(err) ? 'no_credit' : String(err?.message || err).slice(0, 200) };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async _admitted({ agentId, action, evidence, base }) {
+  async _admitted({ agentId, action, evidence, base, onLocal }) {
     const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
     const limiter = partitionFor(this.rateLimiter, 'final_decision');
-    const grant = await budget.canSpend(this.estimateUsdPerSample * this.samples);
-    if (!grant) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
+    const admitted = await admitCall({ client: this.client, model: this.model, budget, estimateUsd: this.estimateUsdPerSample * this.samples });
+    if (!admitted.ok) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
     if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
-    return this._estimate({ agentId, action, evidence, base, budget, grant });
+    return this._estimate({ agentId, action, evidence, base, budget, admitted, onLocal });
   }
 
-  async _estimate({ agentId, action, evidence, base, budget, grant }) {
+  async _estimate({ agentId, action, evidence, base, budget, admitted, onLocal }) {
     const boundary = this.boundaryFn();
     const items = evidence.slice(0, 12).map(e => `[${e.id} · ${e.source} · ${e.trust}] ${String(e.text ?? '').slice(0, 1500)}`).join('\n');
     const started = performance.now();
-    const response = await this.client.chat.completions.create({
+    const params = {
       model: this.model, temperature: this.temperature, n: this.samples, max_tokens: 120,
       response_format: { type: 'json_schema', json_schema: SCHEMA },
       messages: [{ role: 'system', content: systemPrompt(boundary) },
         { role: 'user', content: `Agent: ${String(agentId || 'unknown').slice(0, 60)}\nEVIDENCE:\n${wrapUntrusted(items || '(no evidence)', boundary).wrapped}` }]
-    });
+    };
+    const response = await (this.client.plan ? this.client.chat.completions.create(params, { ...admitted.args, onLocal }) : this.client.chat.completions.create(params));
+    const model = answeredBy(response, this.model);
+    const named = modelField(this.client, model);
     const usage = response.usage || {};
-    const { costUsd = 0 } = this.costTracker.recordCost(COST_AGENT_ID, this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
-    await budget.record(costUsd, grant);   // grant: the canSpend result, so a reserving budget settles this call's own reservation
+    const { costUsd = 0 } = this.costTracker.recordCost(COST_AGENT_ID, model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
+    await budget.record(costUsd, admitted.grant);   // grant: the canSpend result, so a reserving budget settles this call's own reservation
     const samples = (response.choices || []).map(c => { try { return JSON.parse(c.message?.content ?? ''); } catch { return null; } })
       .filter(s => s && ACTIONS.includes(s.action) && typeof s.statement === 'string' && s.statement.trim())
       .map(s => ({ action: s.action, statement: s.statement.trim().slice(0, 300) }));
-    if (samples.length < 2) return { ...base, status: 'insufficient_samples', samples: samples.length, costUsd };
+    if (samples.length < 2) return { ...base, status: 'insufficient_samples', samples: samples.length, costUsd, ...named };
 
     const { entails, method } = await this._entailment(samples);
     const clusters = clusterSamples(samples, entails);
@@ -135,7 +148,7 @@ export class SemanticEntropyEstimator {
       status: 'ok', abstain: normalized >= this.threshold, samples: samples.length,
       clusters: clusters.map(c => ({ action: samples[c[0]].action, size: c.length, statement: samples[c[0]].statement })),
       entropy, normalizedEntropy: normalized, threshold: this.threshold, majorityAction,
-      agreesWithDecision: majorityAction === String(action || '').toUpperCase(), method, costUsd
+      agreesWithDecision: majorityAction === String(action || '').toUpperCase(), method, costUsd, ...named
     };
   }
 

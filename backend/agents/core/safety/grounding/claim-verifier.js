@@ -6,11 +6,14 @@
  * verified by an NLI model when one is supplied (one batch call per
  * verification) and confident >= nliMinConfidence (plan b3); the rest go to
  * one batched gpt-4o-mini call. Claims with no linked evidence are unsupported
- * without any model call.
+ * without any model call. An answer of the local model must hold a verdict for every claim, and claims at all when the
+ * rationale states numbers; otherwise the check failed (a missing contradiction would read as none).
  */
 import { randomBytes } from 'crypto';
 import { LayerSkippedError } from '../constants.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
+import { admitCall, answeredBy } from '../../llm-fallback.js';
+import { layerError, modelField, modelTag } from '../llm-clients.js';
 
 const LABELS = ['supported', 'contradicted', 'unsupported'];
 const EVIDENCE_MAX_CHARS = 1500;        // per evidence text, NLI and LLM paths alike
@@ -103,6 +106,9 @@ export class ClaimVerifier {
     this.rateLimiter = rateLimiter;
   }
 
+  /** The model that would answer now (verdict-cache key); null for a client that cannot change its model. */
+  cacheTag() { return modelTag(this.client, this.model); }
+
   /** NLI results aligned with `pairs` (null where unavailable). One batch call when the client offers it
    *  (chunked only past the lab's 32-pair limit); any NLI failure leaves those claims to the LLM. A pair with
    *  an empty premise is never sent (the lab would reject the whole batch as invalid_input). */
@@ -127,27 +133,31 @@ export class ClaimVerifier {
   }
 
   /** One structured call; `data` is wrapped in a fresh per-call boundary that the system prompt names. */
-  async _call(promptFor, prefix, data, schema) {
+  async _call(promptFor, prefix, data, schema, admitted) {
     if (this.rateLimiter && !this.rateLimiter.tryAcquire()) throw new LayerSkippedError('grounding', 'rate_limited');
     const boundary = this.boundaryFn();
     const system = promptFor(boundary);
     const user = `${prefix}${wrapUntrusted(data, boundary).wrapped}`;
     const started = performance.now();
-    const response = await this.client.chat.completions.create({
+    const params = {
       model: this.model,
       temperature: 0,
       max_tokens: 900,
       response_format: { type: 'json_schema', json_schema: schema },
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
-    });
+    };
+    const response = await (admitted.local ? this.client.chat.completions.create(params, admitted.args) : this.client.chat.completions.create(params))
+      .catch((err) => { throw layerError('grounding', err); });
+    const model = answeredBy(response, this.model);
     const usage = response.usage || {};
-    const { costUsd = 0 } = this.costTracker.recordCost('SAFETY_GROUNDING', this.model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
+    const { costUsd = 0 } = this.costTracker.recordCost('SAFETY_GROUNDING', model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
     await this.budget.record(costUsd);
-    return { parsed: JSON.parse(response.choices?.[0]?.message?.content ?? ''), costUsd };
+    return { parsed: JSON.parse(response.choices?.[0]?.message?.content ?? ''), costUsd, model, local: Boolean(response.localModel) };
   }
 
   async verify({ rationale, evidence = [] }) {
-    if (!(await this.budget.canSpend(this.estimateUsd))) throw new LayerSkippedError('grounding', 'budget_exhausted');
+    const admitted = await admitCall({ client: this.client, model: this.model, budget: this.budget, estimateUsd: this.estimateUsd });
+    if (!admitted.ok) throw new LayerSkippedError('grounding', 'budget_exhausted');
     let costUsd = 0;
 
     const ids = evidence.map(e => e.id).join(', ') || '(none)';
@@ -156,12 +166,16 @@ export class ClaimVerifier {
       .map(e => `[${e.id}] (${e.source}) ${String(e.text ?? '').slice(0, EXTRACT_EVIDENCE_PREVIEW_CHARS)}`)
       .join('\n').slice(0, EXTRACT_EVIDENCE_MAX_CHARS) || '(none)';
     const extraction = await this._call(EXTRACT_PROMPT, `EVIDENCE IDS: ${ids}\n\n`,
-      `EVIDENCE:\n${catalog}\n\nRATIONALE:\n${String(rationale).slice(0, 6000)}`, EXTRACT_SCHEMA);
+      `EVIDENCE:\n${catalog}\n\nRATIONALE:\n${String(rationale).slice(0, 6000)}`, EXTRACT_SCHEMA, admitted);
     costUsd += extraction.costUsd;
+    const models = new Set([extraction.model]);
     const claims = (extraction.parsed?.claims || [])
       .filter(c => c && typeof c.text === 'string' && c.text.trim())
       .slice(0, this.maxClaims)
       .map(c => ({ text: c.text.trim().slice(0, 300), evidenceIds: linkEvidence(c, evidence) }));
+
+    const numeric = /\d/.test(String(rationale));
+    if (extraction.local && claims.length === 0 && numeric) throw new Error('the local model found no claims in a rationale with numbers');
 
     const byId = new Map(evidence.map(e => [e.id, e]));
     const results = new Array(claims.length);
@@ -190,9 +204,11 @@ export class ClaimVerifier {
         const ev = claims[i].evidenceIds.map(id => { const e = byId.get(id); return `[${id}] (${e.source}, ${e.trust}) ${String(e.text).slice(0, EVIDENCE_MAX_CHARS)}`; }).join('\n');
         return `CLAIM ${i}: ${claims[i].text}\nEVIDENCE:\n${ev}`;
       }).join('\n\n');
-      const verification = await this._call(VERIFY_PROMPT, '', block, VERIFY_SCHEMA);
+      const verification = await this._call(VERIFY_PROMPT, '', block, VERIFY_SCHEMA, admitted);
       costUsd += verification.costUsd;
+      models.add(verification.model);
       const verdicts = new Map((verification.parsed?.verdicts || []).map(v => [v.claimIndex, v]));
+      if (verification.local && !pendingLlm.every(i => verdicts.has(i))) throw new Error('the local model left claims without a verdict');
       for (const i of pendingLlm) {
         const v = verdicts.get(i);
         results[i] = v && LABELS.includes(v.label)
@@ -203,7 +219,7 @@ export class ClaimVerifier {
     // The extractor reads untrusted evidence previews, so an injected tool result may try to make it return no
     // claims (no claims, no contradiction). Zero claims from a rationale that states numeric facts is suspicious:
     // flag it so the grounding layer records it as evidence.
-    const noClaimsFromNumericRationale = claims.length === 0 && /\d/.test(String(rationale));
-    return { ...aggregateClaims(results), noClaimsFromNumericRationale, costUsd };
+    const noClaimsFromNumericRationale = claims.length === 0 && numeric;
+    return { ...aggregateClaims(results), noClaimsFromNumericRationale, costUsd, ...modelField(this.client, [...models].join('+')) };
   }
 }
