@@ -3,7 +3,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import express from 'express';
 
-const state = vi.hoisted(() => ({ tables: new Map(), risk: [], published: [], script: {} }));
+const state = vi.hoisted(() => ({ tables: new Map(), risk: [], published: [], script: {}, kept: [] }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
 vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: {
   getAll: async (t) => [...table(t).values()].map(data => ({ data })), getById: async (t, _k, id) => (table(t).has(id) ? { data: structuredClone(table(t).get(id)) } : null),
@@ -15,9 +15,9 @@ vi.mock('../../../streaming/streaming-factory.js', () => ({ getStreamingBackend:
 vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { state.risk.push(e); } }));
 vi.mock('../../seller-risk/record.js', () => ({ recordHonestAssessment: async () => {} }));
 vi.mock('../seller-onboarding/id-verification.js', () => ({ verifyIdWorkflow: async () => ({}) }));
-vi.mock('../../../agents/core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: () => {}, searchKnowledge: () => [] }), default: {} }));
+vi.mock('../../../agents/core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: (_n, entries) => { state.kept.push(...entries.map(e => ['knowledge', e.text, e.outcome])); }, searchKnowledge: () => [] }), default: {} }));
 vi.mock('../../../agents/core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
-vi.mock('../../../agents/core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async () => {}, saveEpisode: async () => {}, consolidatePatterns: async () => {} }) }));
+vi.mock('../../../agents/core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async (_a, _k, p) => { state.kept.push(['long', p.decision]); }, saveEpisode: async (_a, e) => { state.kept.push(['episode', e.decision]); }, consolidatePatterns: async () => {} }) }));
 vi.mock('../../../agents/core/agent-rate-limiter.js', () => ({ getAgentRateLimiter: () => ({ checkLimit: () => ({ allowed: true }) }) }));
 vi.mock('../../../agents/core/llm-client.js', async (original) => {
   // a list is answered one by one, the last answer again and again
@@ -64,7 +64,7 @@ const toolsAnswer = (answers) => { for (const [name, tool] of agent.tools) agent
 let server, base;
 beforeAll(() => { const app = express(); app.use(express.json()); app.use(router); server = app.listen(0); base = `http://127.0.0.1:${server.address().port}`; });
 afterAll(() => server.close());
-beforeEach(() => { state.tables.clear(); state.risk = []; state.published = []; state.script = {}; toolsAnswer(CLEAN); });
+beforeEach(() => { state.tables.clear(); state.risk = []; state.published = []; state.kept = []; state.script = {}; toolsAnswer(CLEAN); });
 
 const APPROVE = { action: 'APPROVE', confidence: 0.9, reason: 'all clean', reasoning: 'all clean, in detail' };
 const REJECT = { action: 'REJECT', confidence: 0.9, reason: 'too risky' };
@@ -196,6 +196,16 @@ describe('a changed decision of the onboarding agent', () => {
       const r = await held({ decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' }, reflection: { shouldRevise: true, revisedAction: 'APPROVE', concerns: ['too strict'] } });
       expect(r.stored.reasoning).toMatch(/^Decision changed from APPROVE to REVIEW by safety: tier3_untrusted_evidence/);
     });
+  });
+
+  it('is remembered by its action, unchanged or changed', async () => {
+    for (const [script, action, outcome] of [[{ decision: APPROVE }, 'APPROVE', 'legitimate'], [{ decision: APPROVE, reflection: { shouldRevise: true, revisedAction: 'REJECT', revisedConfidence: 0.6, concerns: ['c'] } }, 'REJECT', 'fraud']]) {
+      state.kept = [];
+      state.published = [];
+      await onboard(script);
+      expect(state.kept).toEqual(expect.arrayContaining([['knowledge', expect.stringMatching(`^Decision: ${action}\\. `), outcome], ['long', action], ['episode', action]]));
+      expect(JSON.stringify(state.kept)).not.toContain('[object Object]');
+    }
   });
 
   it('an unknown or missing action is stored as REVIEW', async () => {

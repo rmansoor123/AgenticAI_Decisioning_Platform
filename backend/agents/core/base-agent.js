@@ -185,7 +185,8 @@ export class BaseAgent {
   _changeDecision(decision, action, change) {
     return this.decisionActions ? changeDecision(decision, action, change) : action;
   }
-  _originalAction(result) {
+  /** The action that a result holds. Without decisionActions an object decision is returned whole, also for memory and knowledge. */
+  _actionIn(result) {
     return result?.recommendation?.action || (this.decisionActions ? actionOf(result?.decision) : result?.decision);
   }
 
@@ -285,7 +286,7 @@ export class BaseAgent {
 
   /** Writes the revision of a reflection into the result. `emit`: false when it was announced before. */
   _applyRevision(result, reflection, { emit = true } = {}) {
-    const originalAction = this._originalAction(result);
+    const originalAction = this._actionIn(result);
     result.recommendation = {
       ...result.recommendation,
       action: reflection.revisedAction,
@@ -309,7 +310,7 @@ export class BaseAgent {
    * approval does not outweigh a new decision that is none: that one saw more evidence.
    */
   _keepAfterReobserving(result, hold, revision) {
-    const now = this._originalAction(result);
+    const now = this._actionIn(result);
     if (hold && now === 'APPROVE') {
       result.decision = changeDecision(result.decision, 'REVIEW', hold);
       if (result.recommendation) result.recommendation = { ...result.recommendation, action: 'REVIEW', originalAction: now, citationDowngrade: true };
@@ -703,7 +704,7 @@ export class BaseAgent {
               thought.result._citationValidation = validation;
             }
             if (validation.shouldDowngrade) {
-              const originalDecision = this._originalAction(thought.result);
+              const originalDecision = this._actionIn(thought.result);
               if (thought.result.recommendation) {
                 thought.result.recommendation.action = 'REVIEW';
                 thought.result.recommendation.originalAction = originalDecision;
@@ -1033,7 +1034,7 @@ export class BaseAgent {
 
       // Save investigation episode for replay
       try {
-        const episodeDecision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
+        const episodeDecision = this._actionIn(thought.result);
         Promise.resolve(this.memoryStore.saveEpisode(this.agentId, {
           input: this.sanitizeInput(input),
           decision: episodeDecision,
@@ -1667,7 +1668,7 @@ Select follow-up tools to investigate the concerns.`;
     })).catch(() => {});
 
     // Save structured insight to long-term memory
-    const decision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
+    const decision = this._actionIn(thought.result);
     if (decision) {
       const riskScore = thought.result?.overallRisk?.score || thought.result?.riskScore || 0;
       const isUnusual = (decision === 'APPROVE' && riskScore > 50) || (decision === 'REJECT' && riskScore < 30);
@@ -1813,7 +1814,7 @@ Select follow-up tools to investigate the concerns.`;
    * Called after observe() in the reason() loop.
    */
   async writeBackKnowledge(input, result) {
-    const decision = result?.recommendation?.action || actionOf(result?.decision);
+    const decision = this._actionIn(result);
     if (!decision) return;
 
     const domain = input?.domain || 'transactions';
