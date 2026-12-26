@@ -1,5 +1,7 @@
 import express from 'express';
 import { getDbOps } from '../../../shared/common/database-factory.js';
+import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
+import { amountOf, bodyOf, changeRow, handle, readRows, RequestError, rowData, textOf } from '../buyer-requests.js';
 
 const router = express.Router();
 
@@ -301,58 +303,56 @@ router.post('/:paymentId/capture', async (req, res) => {
   }
 });
 
-// ── POST /:paymentId/refund — Move to REFUNDED ─────────────────────────────
+// ── POST /:paymentId/refund — Give back all or a part of what was paid ─────
 
-router.post('/:paymentId/refund', async (req, res) => {
-  try {
-    const db_ops = getDbOps();
-    const payment = await db_ops.getById('workflow_payments', 'payment_id', req.params.paymentId);
-    if (!payment) {
-      return res.status(404).json({ success: false, error: 'Payment not found' });
-    }
+const REFUNDABLE = ['CAPTURED', 'HELD', 'RELEASED'];
+const cents = (v) => Math.round(v * 100);
+const sumCents = (values) => values.filter(Number.isFinite).reduce((sum, v) => sum + cents(v), 0);
 
-    const { amount, reason } = req.body || {};
-    const refundAmount = amount ? +amount : payment.data.amount;
-    const now = new Date().toISOString();
-    const refundId = `REF-${ts36()}`;
+/** One refund of a payment after the other, so that two requests never see the same rest. */
+const running = new Map();
+async function oneAtATime(key, work) {
+  const mine = (running.get(key) ?? Promise.resolve()).then(work);
+  const settled = mine.catch(() => {});
+  running.set(key, settled);
+  try { return await mine; } finally { if (running.get(key) === settled) running.delete(key); }
+}
 
-    // Update payment to REFUNDED
-    await db_ops.update('workflow_payments', 'payment_id', req.params.paymentId, {
-      ...payment.data,
-      status: 'REFUNDED',
-      refundId,
-      refundAmount,
-      refundReason: reason || 'No reason provided',
-      refundedAt: now,
-      updatedAt: now
-    });
+async function refund(db_ops, paymentId, body) {
+  const found = await db_ops.getById('workflow_payments', 'payment_id', paymentId);
+  if (!found) throw new RequestError('Payment not found', 404);
+  const payment = rowData(found);
+  if (!REFUNDABLE.includes(payment.status)) throw new RequestError(`A payment in status ${payment.status} cannot be refunded. It must be ${REFUNDABLE.join(', ')}.`, 409);
+  if (!Number.isFinite(payment.amount) || payment.amount <= 0) throw new RequestError('The amount paid is not known, so nothing can be refunded', 409);
 
-    // Create refund record
-    const refundRecord = {
-      refundId,
-      paymentId: req.params.paymentId,
-      sellerId: payment.data.sellerId,
-      originalAmount: payment.data.amount,
-      refundAmount,
-      reason: reason || 'No reason provided',
-      currency: payment.data.currency,
-      createdAt: now
-    };
-    await db_ops.insert('refunds', 'refund_id', refundId, refundRecord);
+  const { rows, complete } = await readRows(db_ops, 'refunds');
+  if (!complete) throw new RequestError('The earlier refunds could not all be read, so nothing can be refunded', 503);
+  // the payment and the refund records can differ when a write failed in between: the higher sum counts
+  const before = Math.max(sumCents(rows.filter(r => r.paymentId === paymentId).map(r => r.refundAmount)), sumCents([payment.refundedTotal ?? payment.refundAmount]));
+  const rest = cents(payment.amount) - before;
+  if (rest <= 0) throw new RequestError('This payment was already refunded in full', 409);
+  // a request that was sent twice does not know of the first refund
+  if (before > 0 && cents(amountOf(body, 'alreadyRefunded') ?? 0) !== before) throw new RequestError(`${before / 100} of this payment was already refunded. To refund more, send alreadyRefunded: ${before / 100}`, 409);
+  const wanted = body.amount === undefined || body.amount === null ? rest : cents(amountOf(body, 'amount') ?? 0);
+  if (wanted <= 0) throw new RequestError('amount must be higher than 0');
+  if (wanted > rest) throw new RequestError(`At most ${rest / 100} can be refunded`);
 
-    res.json({
-      success: true,
-      data: {
-        paymentId: req.params.paymentId,
-        status: 'REFUNDED',
-        refundId,
-        refundAmount,
-        reason: reason || 'No reason provided'
-      }
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
+  const now = new Date().toISOString();
+  const refundId = `REF-${ts36()}`;
+  const refundAmount = wanted / 100;
+  const reason = textOf(body, 'reason') ?? 'No reason provided';
+  const status = wanted === rest ? 'REFUNDED' : payment.status;
+  const refundedTotal = (before + wanted) / 100;
+  // the record comes first: if the next write fails, the amount still counts as refunded
+  await db_ops.insert('refunds', 'refund_id', refundId, { refundId, paymentId, sellerId: payment.sellerId, originalAmount: payment.amount, refundAmount, reason, currency: payment.currency, createdAt: now });
+  await changeRow(db_ops, 'workflow_payments', 'payment_id', paymentId, { ...payment, status, refundId, refundAmount, refundedTotal, refundReason: reason, refundedAt: now, updatedAt: now });
+  return { paymentId, status, refundId, refundAmount, refundedTotal, reason };
+}
+
+router.post('/:paymentId/refund', requireSafetyAdmin(), handle(async (req, res) => {
+  const body = req.body === undefined ? {} : bodyOf(req);
+  const { paymentId } = req.params;
+  res.json({ success: true, data: await oneAtATime(paymentId, () => refund(getDbOps(), paymentId, body)) });
+}));
 
 export default router;

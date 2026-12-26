@@ -1,0 +1,93 @@
+// Buyer risk B1, points 7 and 8: a refund needs the admin token, stays within the amount paid, and is paid once.
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import express from 'express';
+
+vi.hoisted(() => { process.env.SAFETY_ADMIN_TOKEN = 'admin-token-for-tests'; });
+const state = vi.hoisted(() => ({ tables: new Map(), failing: null, asText: false }));
+const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
+const pause = () => new Promise(r => setTimeout(r, 2));
+const db = {
+  getAll: async (t) => { await pause(); if (state.failing === `read ${t}`) throw new Error('down'); return [...table(t).values()].map(data => ({ data: structuredClone(data) })); },
+  getById: async (t, _k, id) => { await pause(); return table(t).has(id) ? { data: state.asText ? JSON.stringify(table(t).get(id)) : structuredClone(table(t).get(id)) } : null; },
+  insert: async (t, _k, id, data) => { await pause(); table(t).set(id, data); return { changes: 1 }; },
+  update: async (t, _k, id, data) => { await pause(); if (state.failing === `write ${t}`) throw new Error('down'); if (!table(t).has(id)) return { changes: 0 }; table(t).set(id, data); return { changes: 1 }; },
+};
+vi.mock('../../../shared/common/database-factory.js', () => ({ getDbOps: () => db }));
+const { default: router } = await import('../payment-processing-workflow/index.js');
+
+let server, base;
+beforeAll(() => { const app = express(); app.use(express.json()); app.use(router); server = app.listen(0); base = `http://127.0.0.1:${server.address().port}`; });
+afterAll(() => server.close());
+const payment = (fields = {}) => table('workflow_payments').set('PAY-1', { paymentId: 'PAY-1', sellerId: 'SLR-1', amount: 100.1, currency: 'USD', status: 'CAPTURED', ...fields });
+beforeEach(() => { state.tables.clear(); state.failing = null; state.asText = false; payment(); });
+async function refund(body, { id = 'PAY-1', token = 'admin-token-for-tests' } = {}) {
+  const r = await fetch(`${base}/${id}/refund`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { 'x-safety-admin-token': token }) }, ...(body !== undefined && { body: JSON.stringify(body) }) });
+  return { status: r.status, ...(await r.json()) };
+}
+const stored = () => table('workflow_payments').get('PAY-1');
+const paidBack = () => [...table('refunds').values()].reduce((sum, r) => sum + r.refundAmount, 0);
+
+describe('POST /:paymentId/refund', () => {
+  it('needs the admin token', async () => {
+    for (const token of [null, 'wrong']) expect((await refund({}, { token })).status).toBe(401);
+    expect([stored().status, table('refunds').size]).toEqual(['CAPTURED', 0]);
+  });
+
+  it('without an amount it gives back everything, once', async () => {
+    expect(await refund(undefined)).toMatchObject({ status: 200, data: { status: 'REFUNDED', refundAmount: 100.1 } });
+    expect((await refund({})).status).toBe(409);
+    expect((await refund({ alreadyRefunded: 100.1, amount: 1 })).status).toBe(409);
+    expect(paidBack()).toBe(100.1);
+  });
+
+  it('two requests at the same time are paid once, in full and in part', async () => {
+    expect((await Promise.all([refund({}), refund({}), refund({})])).map(r => r.status).sort()).toEqual([200, 409, 409]);
+    expect(paidBack()).toBe(100.1);
+    state.tables.clear(); payment();
+    expect((await Promise.all([refund({ amount: 10 }), refund({ amount: 10 })])).map(r => r.status).sort()).toEqual([200, 409]);
+    expect(paidBack()).toBe(10);
+  });
+
+  it('parts add up to the amount paid and not above it', async () => {
+    expect((await refund({ amount: 100.11 }))).toMatchObject({ status: 400, error: 'At most 100.1 can be refunded' });
+    expect(await refund({ amount: 40.05 })).toMatchObject({ status: 200, data: { status: 'CAPTURED', refundedTotal: 40.05 } });
+    expect((await refund({ amount: 5 })).error).toMatch(/already refunded.*alreadyRefunded: 40.05/);
+    expect((await refund({ amount: 60.06, alreadyRefunded: 40.05 })).status).toBe(400);
+    expect(await refund({ amount: 60.05, alreadyRefunded: 40.05 })).toMatchObject({ status: 200, data: { status: 'REFUNDED', refundedTotal: 100.1 } });
+    expect(stored()).toMatchObject({ status: 'REFUNDED', refundedTotal: 100.1 });
+  });
+
+  it.each([[0], [-5], ['abc'], [[5]], [{}], [true], [''], [0.001]])('the amount %j is refused and is not read as "all"', async (amount) => {
+    expect((await refund({ amount })).status).toBe(400);
+    expect([stored().status, table('refunds').size]).toEqual(['CAPTURED', 0]);
+  });
+
+  it.each([['PENDING', 409], ['REFUNDED', 409], ['CHARGEDBACK', 409], [undefined, 409], ['CAPTURED', 200], ['HELD', 200], ['RELEASED', 200]])('a payment in status %s answers %i', async (status, code) => {
+    payment({ status });
+    expect((await refund({})).status).toBe(code);
+  });
+
+  it('counts earlier refunds of the records; when they cannot be read, nothing is refunded', async () => {
+    table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 100 });
+    expect((await refund({ amount: 1, alreadyRefunded: 100 })).status).toBe(400);
+    state.failing = 'read refunds';
+    expect((await refund({ amount: 0.1, alreadyRefunded: 100 })).status).toBe(500);
+    expect(table('refunds').size).toBe(1);
+  });
+
+  it('a write that fails in between does not allow a second refund', async () => {
+    state.failing = 'write workflow_payments';
+    expect((await refund({})).status).toBe(500);
+    state.failing = null;
+    expect((await refund({})).status).toBe(409);
+    expect(paidBack()).toBe(100.1);
+  });
+
+  it('an unknown payment is 404, a payment without an amount 409; a stored text is read', async () => {
+    expect((await refund({}, { id: 'PAY-9' })).status).toBe(404);
+    payment({ amount: 'much' });
+    expect((await refund({})).status).toBe(409);
+    payment(); state.asText = true;
+    expect((await refund({})).status).toBe(200);
+  });
+});
