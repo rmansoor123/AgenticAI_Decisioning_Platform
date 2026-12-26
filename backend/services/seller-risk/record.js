@@ -53,20 +53,27 @@ function linksNow(seller, stored) {
 function madeAgain(seller, stored, answers, key) {
   const { isCompany } = stored.claims;
   if (typeof isCompany !== 'boolean') throw coded('assessment_unreadable');
-  const { checks, verification } = assessedWith(seller, (stored.verification?.checksBefore ?? stored.checks).map(c => checkResult(c)), answers, key);
+  const { checks, verification, verificationSetAside } = assessedWith(seller, (stored.verification?.checksBefore ?? stored.checks).map(c => checkResult(c)), answers, key);
   const now = linksNow(seller, stored);
   const { version, action, reasons, missing, contradicted, notes, simulated, links } = now === undefined ? honestDecision({ checks, isCompany }) : honestDecisionV2({ checks, isCompany, links: now });
   // as the database gives it back
-  return JSON.parse(JSON.stringify({ version, at: stored.at, action, reasons, missing, contradicted, notes, simulated, claims: stored.claims, checks, duplicates: stored.duplicates, links, verification }));
+  return JSON.parse(JSON.stringify({ version, at: stored.at, action, reasons, missing, contradicted, notes, simulated, claims: stored.claims, checks, duplicates: stored.duplicates, links, verification, verificationSetAside }));
+}
+
+/** Whether the new assessment has an answer, or a word about one that was set aside, that the stored one lacks. */
+function hasMore(next, held) {
+  const isNew = (list, known) => (list ?? []).some(item => !(known ?? []).some(k => isDeepStrictEqual(k, item)));
+  return isNew(next.verification?.results, held.verification?.results) || isNew(next.verificationSetAside, held.verificationSetAside);
 }
 
 /**
  * Makes the stored honest decision again, with the results of the outside checks and the links as they are now. `at` stays: it is the time
  * of the other checks. Nothing but this field is written. May be called twice, also at the same moment.
- * @param {object} run db: db_ops of the factory; resultsFor: of the verification service; key: `secret` of resolvePaymentsHashKey
+ * @param {object} run db: db_ops of the factory; answersFor: of the verification service, rejects when it could not read them; onlyMissing: writes only when
+ *   the stored assessment lacks an answer; key: `secret` of resolvePaymentsHashKey
  * @returns {Promise<'renewed'|'unchanged'|'no_assessment'|'seller_missing'>} rejects with a code when it has to be tried again
  */
-export async function renewHonestAssessment({ db, sellerId, resultsFor, key, now = Date.now, isPostgres = onPostgres }) {
+export async function renewHonestAssessment({ db, sellerId, answersFor, key, onlyMissing = false, now = Date.now, isPostgres = onPostgres }) {
   if (!isPostgres()) throw coded('not_postgres');
   for (let turn = 0; turn < RENEW_TRIES; turn++) {
     const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
@@ -77,12 +84,9 @@ export async function renewHonestAssessment({ db, sellerId, resultsFor, key, now
       if (age >= 0 && age < ON_ITS_WAY_MS) throw coded('assessment_running');
       return 'no_assessment';
     }
-    const answers = await resultsFor({ ...seller, sellerId });
-    // without a time it is no stored answer: they could not be read, and that must not take back an earlier one
-    if (answers.some(r => r.reason === 'unavailable' && r.checkedAt === null)) throw coded('results_unavailable');
-    const next = madeAgain(seller, stored, answers, key);
+    const next = madeAgain(seller, stored, await answersFor({ ...seller, sellerId }), key);
     const { renewedAt, ...held } = stored;
-    if (isIsoTs(renewedAt) && isDeepStrictEqual(next, held)) return 'unchanged';
+    if (onlyMissing ? !hasMore(next, held) : isIsoTs(renewedAt) && isDeepStrictEqual(next, held)) return 'unchanged';
     const said = await db.run(RENEW, [JSON.stringify({ ...next, renewedAt: new Date(now()).toISOString() }), sellerId, JSON.stringify(stored)]);
     if (said?.changes === 1) return 'renewed';
   }

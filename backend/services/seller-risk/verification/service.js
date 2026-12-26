@@ -11,7 +11,7 @@ import { statesPerson } from './company-names.js';
 import { answered, attempt, failed, toCheckResult } from './contract.js';
 import { canRetry, coded } from './http.js';
 import { samePersonName } from './names.js';
-import { CHECK_NAMES } from './store.js';
+import { CHECK_NAMES, MAX_OPEN } from './store.js';
 import { hashOfRef, isKey, openToken, sealToken } from './token-box.js';
 
 const MINUTE = 60_000;
@@ -56,9 +56,10 @@ const isReal = (seller) => seller.simulated === undefined || seller.simulated ==
 /**
  * @param {object} options store: createVerificationStore; adapters: { identity, bank }; config: verificationConfig(env); readSeller(id): the
  *   stored row's data or null; key: `secret` of resolvePaymentsHashKey; now: clock in ms; onAnswered(sellerId): called after an answer was
- *   stored, cannot change it; it has to reject when it failed, then refresh() calls it again, so it may be called twice
+ *   stored, cannot change it; it has to reject when it failed, then refresh() calls it again, so it may be called twice; onMissing(sellerId): called by refresh() for a seller whose
+ *   assessment may lack an answer that was told; true when it was put in
  */
-export function createVerificationService({ store, adapters, config, readSeller, key, now = Date.now, onAnswered = null, tellLimitMs = TELL_LIMIT_MS, webhookWaitMs = WEBHOOK_WAIT_MS }) {
+export function createVerificationService({ store, adapters, config, readSeller, key, now = Date.now, onAnswered = null, onMissing = null, tellLimitMs = TELL_LIMIT_MS, webhookWaitMs = WEBHOOK_WAIT_MS }) {
   const isoIn = (ms) => new Date(now() + ms).toISOString();
   /** Without the key nothing can be opened or compared; that is an error of the setup and must not end any request. */
   const needKey = () => { if (!isKey(key)) throw coded('hash_key_missing'); };
@@ -123,7 +124,7 @@ export function createVerificationService({ store, adapters, config, readSeller,
     if (said.outcome === 'pending' || said.outcome === 'busy') return { status: 'refused', reason: said.outcome };
     // answered by us or by somebody else in the meantime
     const row = (await store.latestFor(sellerId)).find(r => r.id === open.id);
-    return ['confirmed', 'contradicted'].includes(row && resultOf(row).outcome) ? { status: 'refused', reason: 'answered_now' } : null;
+    return ['confirmed', 'contradicted'].includes(row && resultOf(row)?.outcome) ? { status: 'refused', reason: 'answered_now' } : null;
   }
 
   /** @returns {Promise<{ status: 'started', id, url, expiresAt } | { status: 'refused', reason: string, code?: string }>} never rejects; code: why a
@@ -259,11 +260,24 @@ export function createVerificationService({ store, adapters, config, readSeller,
     return said.ok;
   }
 
+  /** A later write of the whole seller, or a run of the agent that could not read the answers, can take a told answer out of the assessment. */
+  async function restore(counts) {
+    for (let after = '', page; onMissing && (page = await store.lacking(after)).length > 0; after = page.at(-1)) {
+      for (const sellerId of page) {
+        try { if (await withLimit(async () => onMissing(sellerId), tellLimitMs)) counts.restored++; } catch (error) {
+          counts.unrestored++;
+          console.warn('[SellerVerification] assessment not renewed:', codeOf(error));
+        }
+      }
+      if (page.length < MAX_OPEN) return;
+    }
+  }
+
   /** Asks for every open request and ends those that are over. Rejects without a key, before anything is read or written, and when the
    *  database fails. */
   async function refresh() {
     needKey();
-    const counts = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: await store.endLost(isoIn(0)), cleaned: 0, cleanupLeft: 0, told: 0, untold: 0 };
+    const counts = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: await store.endLost(isoIn(0)), cleaned: 0, cleanupLeft: 0, told: 0, untold: 0, restored: 0, unrestored: 0 };
     const isAsked = (row) => isOn(row.check) && config[row.check].provider === row.provider;
     // both read before the answers: those have had their tries
     const cleanups = await store.openCleanups(), untold = onAnswered ? await store.untold() : [];
@@ -280,34 +294,45 @@ export function createVerificationService({ store, adapters, config, readSeller,
       if (isDue && await cleanUp(row)) counts.cleaned++; else counts.cleanupLeft++;
     }
     for (const row of untold) counts[await tell(row) ? 'told' : 'untold']++;
+    await restore(counts);
     return counts;
   }
 
-  /** Read again through checkResult, so that a row changed by hand finds nothing; a test answer has to say that it is one. */
+  /** Read again through checkResult, so that a row changed by hand finds nothing; a test answer has to say that it is one. @returns null when it cannot be used */
   function resultOf(row) {
     try {
       const result = checkResult(row.result);
       if (result.check === row.check && (row.live || result.simulated)) return result;
     } catch { /* not a result */ }
-    return unknownResult(row.check, 'unavailable');
+    return null;
   }
 
-  /** What counts for each check, among the answers that are about the details stated now: the newest finding; without any, the newest answer of a
-   *  live provider, then that of a test. So a second check that is given up or finds nothing does not take a finding away. @returns {Promise<object[]>} one check result per check; never rejects */
-  async function resultsFor(seller) {
-    if (!isKey(key)) return CHECK_NAMES.map(c => unknownResult(c, 'unavailable'));
-    try {
-      const rows = isReal(seller) ? await store.latestFor(seller.sellerId) : [];
-      return CHECK_NAMES.map((check) => {
-        const bound = bindingOf(seller, check, key);
-        // in the order of latestFor; a row that was changed by hand is no finding, whatever it says
-        const fitting = rows.filter(r => r.check === check && isSameBinding(r.bound, bound)).map(resultOf);
-        if (fitting.length > 0) return fitting.find(r => r.outcome !== 'unknown') ?? fitting[0];
-        // made with another key: whether it is about these details cannot be told
-        return unknownResult(check, rows.some(r => r.check === check && !isSameKey(r.bound, key)) ? 'unavailable' : 'not_run');
-      });
-    } catch { return CHECK_NAMES.map(c => unknownResult(c, 'unavailable')); }
+  /** For one check: the newest finding about the details stated now; without any, the newest answer of a live provider, then that of a test. So a
+   *  second check that is given up or finds nothing does not take a finding away. What may be newer and cannot be used is set aside by name. */
+  function answerTo(check, rows, bound) {
+    const mine = rows.filter(r => r.check === check).map(row => ({ at: row.startedAt, result: resultOf(row), fits: isSameBinding(row.bound, bound), isOther: !isSameKey(row.bound, key) }));
+    const isFinding = ({ result }) => result !== null && result.outcome !== 'unknown';
+    const fitting = mine.filter(m => m.fits), counted = fitting.find(isFinding);
+    const isNewer = (m) => !counted || m.at > counted.at;
+    // made with another key: whether it is about these details cannot be told
+    const other = mine.find(m => m.isOther && isFinding(m) && isNewer(m)), isBroken = mine.some(m => m.result === null && (m.fits || m.isOther) && isNewer(m));
+    return {
+      result: (counted ?? fitting[0])?.result ?? unknownResult(check, fitting.length > 0 || mine.some(m => m.isOther) ? 'unavailable' : 'not_run'),
+      setAside: [...(other ? [{ check, reason: 'other_key', finding: other.result.outcome }] : []), ...(isBroken ? [{ check, reason: 'unreadable', finding: null }] : [])],
+    };
   }
 
-  return { preview, start, handleWebhook, refresh, resultsFor };
+  /** What counts for a seller now. @returns {Promise<{ results: object[], setAside: { check, reason: 'other_key'|'unreadable', finding }[] }>} results: one
+   *  check result per check. Rejects when it could not be read: without a key and when the database fails */
+  async function answersFor(seller) {
+    needKey();
+    const rows = isReal(seller) ? await store.latestFor(seller.sellerId) : [];
+    const answers = CHECK_NAMES.map(check => answerTo(check, rows, bindingOf(seller, check, key)));
+    return { results: answers.map(a => a.result), setAside: answers.flatMap(a => a.setAside) };
+  }
+
+  /** The results alone; never rejects: what could not be read is unavailable. */
+  const resultsFor = (seller) => answersFor(seller).then(a => a.results, () => CHECK_NAMES.map(c => unknownResult(c, 'unavailable')));
+
+  return { preview, start, handleWebhook, refresh, answersFor, resultsFor };
 }

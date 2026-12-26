@@ -6,6 +6,7 @@ import { bindingOf } from './binding.js';
 import { isKey, keyedHash } from './token-box.js';
 
 const ANSWERED_OUTSIDE = ['identity', 'bank'];
+const SET_ASIDE = ['other_key', 'unreadable'], FINDINGS = ['confirmed', 'contradicted'];
 const isReal = (seller) => [undefined, null, false].includes(seller?.simulated);
 
 /** What a real provider confirmed or contradicted; everything else says nothing new and is left out. */
@@ -30,13 +31,30 @@ export function withAnswers(checks, results) {
 /** A keyed mark of the details stated for a check. It holds the seller id, so that equal details of two sellers cannot be seen by it. */
 const markOf = (seller, check, key) => (isKey(key) && isReal(seller) ? keyedHash('assessed', JSON.stringify([seller.sellerId, check, bindingOf(seller, check, key)]), key) : null);
 
-/** @returns {{ checks: object[], verification?: { checksBefore, results, about } }} the fields of an assessment; without `verification` when no answer counts */
+/** @param answers of answersFor in service.js, or a list of check results
+ *  @returns {{ checks: object[], verification?: { checksBefore, results, about }, verificationSetAside?: object[] }} the fields of an assessment; without
+ *    `verification` when no answer counts. verificationSetAside: answers that are stored and cannot be used; they do not enter the decision */
 export function assessedWith(seller, checksBefore, answers, key) {
-  const results = counted(answers);
-  if (results.length === 0) return { checks: checksBefore };
+  const results = counted(Array.isArray(answers) ? answers : answers?.results), setAside = answers?.setAside ?? [];
+  const more = setAside.length > 0 ? { verificationSetAside: setAside } : {};
+  if (results.length === 0) return { checks: checksBefore, ...more };
   const about = Object.fromEntries(results.map(r => [r.check, markOf(seller, r.check, key)]));
-  return { checks: withAnswers(checksBefore, results), verification: { checksBefore, results, about } };
+  return { checks: withAnswers(checksBefore, results), verification: { checksBefore, results, about }, ...more };
 }
+
+const NAMES = { identity: 'identity', bank: 'bank account' }, SAID = { confirmed: 'confirmed the seller', contradicted: 'spoke against the seller' };
+/** The stored list of answers set aside, checked, with a sentence for each; throws when it is not such a list. */
+export function setAsideView(list) {
+  if (!Array.isArray(list)) throw new Error('unreadable');
+  return list.map(({ check, reason, finding }) => {
+    const isKnown = ANSWERED_OUTSIDE.includes(check) && SET_ASIDE.includes(reason) && (reason === 'other_key' ? FINDINGS.includes(finding) : finding === null);
+    if (!isKnown) throw new Error('unreadable');
+    const sentence = reason === 'other_key' ? `An earlier outside ${NAMES[check]} check ${SAID[finding]}, but it was stored with another key, so it cannot be compared with the details stated now and does not count; a person should know of it.`
+      : `The stored answer of an outside ${NAMES[check]} check cannot be read and does not count.`;
+    return { entry: { check, reason, finding }, sentence };
+  });
+}
+export const DROPPED = 'The answer of an outside check is not counted, because it is not known to be about the details stated now.';
 
 /** The answers that are about the details which the seller states now; without the key none can be told to be. */
 export const stillAbout = (seller, { results, about }, key) => results.filter((r) => {

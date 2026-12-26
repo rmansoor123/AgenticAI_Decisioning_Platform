@@ -1,5 +1,6 @@
 // seller verification Task 3: the parts put together from the environment, and nothing at all while everything is off.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { bindingOf } from '../binding.js';
 import { createGatewayPart, createVerificationRuntime } from '../boot.js';
 import { sellerDb } from './helpers/seller-db.js';
 
@@ -39,7 +40,7 @@ describe('switched on', () => {
     expect(getDb).not.toHaveBeenCalled();
     const { verified, hashKey } = part.forAssessment({ ...SELLER, sellerId: 'SLR-1' });
     expect(hashKey).toBe(KEY);
-    expect((await verified).map(r => r.reason)).toEqual(['not_run', 'not_run']);
+    expect((await verified).results.map(r => r.reason)).toEqual(['not_run', 'not_run']);
   });
   it('a missing migration, key or database is a code and no crash', async () => {
     const unmigrated = setup({ db: { migrated: false } });
@@ -82,6 +83,90 @@ describe('switched on', () => {
     s.sellers.delete('SLR-1');
     expect(await s.service.refresh()).toMatchObject({ answered: 1 });
     expect(s.rows()[0].told_at).not.toBeNull();
+  });
+});
+
+describe('a stored answer reaches the assessment', () => {
+  const HONEST = { version: 'seller-honest-v1', at: '2026-12-25T12:00:00.000Z', claims: { isCompany: true }, checks: [], duplicates: { status: 'done', count: 0, more: false, sellers: [] } };
+  const BANK = { SELLER_VERIFY_BANK: 'plaid', SELLER_VERIFY_PLAID_CLIENT_ID: 'invented', SELLER_VERIFY_PLAID_SECRET: 'invented', SELLER_VERIFY_PLAID_ENV: 'production', SELLER_VERIFY_PLAID_WEBHOOK_URL: 'https://shop.invented.example/hook' };
+  const WITH_ACCOUNT = { ...SELLER, routingNumber: '110000000', accountNumber: '1111222233', honestAssessment: HONEST };
+  const result = (check, outcome) => ({ check, outcome, reason: outcome === 'confirmed' ? 'verified' : 'mismatch', basis: 'provider', source: check === 'bank' ? 'plaid' : 'stripe-identity', simulated: false, checkedAt: '2026-12-26T12:00:00.000Z', facts: outcome === 'confirmed' ? { ownershipMatch: true } : {} });
+  const honestOf = (s) => s.sellers.get('SLR-1').honestAssessment;
+  const outcomes = (s) => honestOf(s).checks.map(c => `${c.check}/${c.outcome}`);
+  /** A finished request under the key, as the store keeps it. */
+  async function put(s, { check, outcome, key = KEY, minute, told = null, raw }) {
+    const id = `11111111-2222-4333-8444-0000000000${minute}`, at = (m) => `2026-12-26T11:${m}:00.000Z`;
+    await s.store.reserve({ id, sellerId: 'SLR-1', check, provider: check === 'bank' ? 'plaid' : 'stripe', at: at(minute), endsAt: at(59), bound: bindingOf({ ...WITH_ACCOUNT, sellerId: 'SLR-1' }, check, key), live: true, dailyLimit: 20 });
+    await s.store.setStarted(id, { ref: `ref${minute}`, box: null, expiresAt: at(59) });
+    await s.store.claim(id, { claimId: 'c', at: at(minute), until: at(59), state: 'open' });
+    await s.store.saveAnswer(id, 'c', { at: at(minute), result: raw ?? result(check, outcome), live: true });
+    if (told) await s.store.setTold(id, told);
+  }
+  const start = () => { const s = setup({ env: { ...ON, ...BANK } }); s.put('SLR-1', WITH_ACCOUNT); return s; };
+
+  it.each(['confirmed', 'contradicted'])('a bank answer (%s) counts although an older identity answer was made with another key', async (outcome) => {
+    const s = start();
+    await put(s, { check: 'identity', outcome: 'contradicted', key: 'cd'.repeat(32), minute: 10, told: '2026-12-26T11:11:00.000Z' });
+    await put(s, { check: 'bank', outcome, minute: 20 });
+    expect(await s.service.refresh()).toMatchObject({ told: 1, untold: 0 });
+    expect(outcomes(s)).toEqual([`bank/${outcome}`]);
+    expect(honestOf(s).verificationSetAside).toEqual([{ check: 'identity', reason: 'other_key', finding: 'contradicted' }]);
+    expect(honestOf(s).contradicted).toEqual(outcome === 'contradicted' ? [{ check: 'bank', reason: 'mismatch' }] : []);
+    expect(await s.service.refresh()).toMatchObject({ told: 0, untold: 0, restored: 0, unrestored: 0 });
+  });
+  it('nor does a stored result that cannot be read stop the other one', async () => {
+    const s = start();
+    await put(s, { check: 'identity', raw: { outcome: 'confirmed', reason: 'invented' }, minute: 10 });
+    await put(s, { check: 'bank', outcome: 'confirmed', minute: 20 });
+    expect(await s.service.refresh()).toMatchObject({ told: 2, untold: 0 });
+    expect(outcomes(s)).toEqual(['bank/confirmed']);
+    expect(honestOf(s).verificationSetAside).toEqual([{ check: 'identity', reason: 'unreadable', finding: null }]);
+  });
+  it('a finding with this key that is newer than the one with the other key needs no word about it', async () => {
+    const s = start();
+    await put(s, { check: 'bank', outcome: 'contradicted', key: 'cd'.repeat(32), minute: 10 });
+    await put(s, { check: 'bank', outcome: 'confirmed', minute: 20 });
+    expect((await s.service.answersFor({ ...WITH_ACCOUNT, sellerId: 'SLR-1' })).setAside).toEqual([]);
+    await put(s, { check: 'bank', outcome: 'contradicted', key: 'cd'.repeat(32), minute: 30 });
+    expect((await s.service.answersFor({ ...WITH_ACCOUNT, sellerId: 'SLR-1' })).setAside).toEqual([{ check: 'bank', reason: 'other_key', finding: 'contradicted' }]);
+  });
+  it('could not be read now is an error, not an answer', async () => {
+    const s = start();
+    await put(s, { check: 'bank', outcome: 'confirmed', minute: 20 });
+    s.state.down = true;
+    await expect(s.service.answersFor({ ...WITH_ACCOUNT, sellerId: 'SLR-1' })).rejects.toMatchObject({ code: 'query_failed' });
+    const { PAYMENTS_HASH_KEY: _k, ...keyless } = ON;
+    await expect(setup({ env: keyless }).service.answersFor(WITH_ACCOUNT)).rejects.toMatchObject({ code: 'hash_key_missing' });
+    const part = createGatewayPart({ env: { ...ON }, getDb: () => s.db, fetch: vi.fn(), isPostgres: () => true });
+    expect(await part.forAssessment({ ...WITH_ACCOUNT, sellerId: 'SLR-1' }).verified).toBeUndefined();
+  });
+  it('one that was told and overwritten is put in again by a refresh, once', async () => {
+    const s = start();
+    await put(s, { check: 'bank', outcome: 'contradicted', minute: 20 });
+    await s.service.refresh();
+    expect(outcomes(s)).toEqual(['bank/contradicted']);
+    s.put('SLR-1', WITH_ACCOUNT);   // the whole row, as it was before
+    expect(await s.service.refresh()).toMatchObject({ told: 0, restored: 1, unrestored: 0 });
+    expect(outcomes(s)).toEqual(['bank/contradicted']);
+    const written = s.renewals.length;
+    expect(await s.service.refresh()).toMatchObject({ restored: 0, unrestored: 0 });
+    expect(s.renewals.length).toBe(written);
+  });
+  it('nothing is written for an answer that does not count any more', async () => {
+    const s = start();
+    await put(s, { check: 'bank', outcome: 'confirmed', minute: 20, told: '2026-12-26T11:21:00.000Z' });
+    s.put('SLR-1', { ...WITH_ACCOUNT, accountNumber: '9999888877' });
+    expect(await s.service.refresh()).toMatchObject({ restored: 0, unrestored: 0 });
+    expect(s.renewals).toEqual([]);
+    expect(honestOf(s)).toEqual(HONEST);
+  });
+  it('a failure is counted and tried again by the next one', async () => {
+    const s = start();
+    await put(s, { check: 'bank', outcome: 'confirmed', minute: 20, told: '2026-12-26T11:21:00.000Z' });
+    s.hooks.sellersDown = true;
+    expect(await s.service.refresh()).toMatchObject({ restored: 0, unrestored: 1 });
+    s.hooks.sellersDown = false;
+    expect(await s.service.refresh()).toMatchObject({ restored: 1, unrestored: 0 });
   });
 });
 

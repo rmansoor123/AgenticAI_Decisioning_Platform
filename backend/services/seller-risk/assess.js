@@ -156,7 +156,7 @@ export function runOf(agentResult) {
  *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved;
  *   runFailed: then a check without evidence is unavailable, because nobody knows whether it ran; links: the link assessment or a promise
  *   of it, then the decision is v2. It is waited for beside the other two and no longer than they are; later it counts as unavailable;
- *   verified: results of outside checks (resultsFor in verification/service.js) or a promise of them, waited for in the same way, later none;
+ *   verified: answers of outside checks (answersFor or resultsFor in verification/service.js) or a promise of them, waited for in the same way, later none;
  *   hashKey: `secret` of resolvePaymentsHashKey, marks what they were about; without it the page does not count them.
  */
 export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, runFailed = false, resolveRefs = (data) => data, links, verified, hashKey, limitMs = LIMIT_MS }) {
@@ -191,9 +191,9 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
     if (c === 'sanctions') return sanctions;
     return found[c].length > 0 ? found[c].map(f => f.result) : [unknownResult(c, noEvidence)];
   }));
-  const { checks, verification } = assessedWith(seller, own, answers, hashKey);
+  const { checks, verification, verificationSetAside } = assessedWith(seller, own, answers, hashKey);
 
   const { version, action, reasons, missing, contradicted, notes, simulated } = links === undefined
     ? honestDecision({ checks, isCompany: claims.isCompany }) : honestDecisionV2({ checks, isCompany: claims.isCompany, links: linkAnswer });
-  return freeze({ version, at: new Date(now()).toISOString(), action, reasons, missing, contradicted, notes, simulated, claims, checks, duplicates, ...(links !== undefined && { links: linkAnswer }), ...(verification && { verification }) });
+  return freeze({ version, at: new Date(now()).toISOString(), action, reasons, missing, contradicted, notes, simulated, claims, checks, duplicates, ...(links !== undefined && { links: linkAnswer }), ...(verification && { verification }), ...(verificationSetAside && { verificationSetAside }) });
 }

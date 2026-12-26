@@ -41,9 +41,11 @@ export function createVerificationRuntime({ env = process.env, getDb = getDbOps,
   const db = Object.fromEntries(['raw', 'run', 'getById'].map(method => [method, async (...args) => getDb()[method](...args)]));
   const store = createVerificationStore({ db, isPostgres });
   const adapters = Object.fromEntries(CHECK_NAMES.map(check => [check, createAdapter(check, env, { fetch, now })]));
+  const renew = (sellerId, options) => renewHonestAssessment({ db, sellerId, answersFor: (seller) => service.answersFor(seller), key, now, isPostgres, ...options });
   const service = createVerificationService({
     store, adapters, config, key, now, readSeller: sellerReader(db, isPostgres),
-    onAnswered: (sellerId) => renewHonestAssessment({ db, sellerId, resultsFor: (seller) => service.resultsFor(seller), key, now, isPostgres }),
+    onAnswered: (sellerId) => renew(sellerId),
+    onMissing: async (sellerId) => await renew(sellerId, { onlyMissing: true }) === 'renewed',
   });
   return { config, keyReason, store, service };
 }
@@ -60,10 +62,11 @@ export function createGatewayPart(options = {}) {
   };
   return {
     isOn, service,
-    /** The fields for recordHonestAssessment: earlier answers about the same details, so that a new run of the agent keeps them. Never throws; {} while off. */
+    /** The fields for recordHonestAssessment: earlier answers about the same details, so that a new run of the agent keeps them. Never throws; {} while off.
+     *  When they cannot be read the run goes on without them, and the next refresh puts them in. */
     forAssessment(seller) {
       try {
-        const verified = service()?.resultsFor(seller);
+        const verified = service()?.answersFor(seller).catch(() => undefined);
         return verified ? { verified, hashKey: resolvePaymentsHashKey(envOf()).secret } : {};
       } catch { return {}; }
     },

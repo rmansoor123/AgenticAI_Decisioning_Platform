@@ -105,6 +105,7 @@ describe('--refresh', () => {
     fetch.mockImplementation(async () => { throw new Error('ann'); });
     expect(await run(['--refresh'])).toBe(1);
     expect(text()).toMatch(/retry 1/);
+    expect(text()).toMatch(/restored 0, unrestored 0/);
   });
   it('without a key it says so and ends with 1, and asks nobody', async () => {
     await run([...START, '--yes']);

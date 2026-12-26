@@ -15,7 +15,7 @@ export const USAGE = `Usage: npm run seller:verify -- --status | --start <seller
   --start       says what would be sent, to whom, and that it costs money; starts nothing
     --yes         starts the check and prints the link for the seller, once and on the terminal only
     --print-link  prints the link also when the output is no terminal (it is then in that file or pipe)
-  --refresh     asks for every open answer, ends what is over and renews assessments that are left
+  --refresh     asks for every open answer, ends what is over and renews assessments that lack an answer
   --help, -h    prints this
 Exit code 0: done, 1: refused or failed, 2: wrong usage. Needs DB_BACKEND=postgres, PAYMENTS_HASH_KEY and migration 035.`;
 
@@ -84,7 +84,7 @@ async function refresh({ keyReason, service }, { log }) {
   if (keyReason !== null) { log(`setup error: ${keyReason} (PAYMENTS_HASH_KEY); nothing was read`); return 1; }
   const counts = await service.refresh();
   log(Object.entries(counts).map(([name, n]) => `${name} ${n}`).join(', '));
-  return counts.retry + counts.untold > 0 ? 1 : 0;
+  return counts.retry + counts.untold + counts.unrestored > 0 ? 1 : 0;
 }
 
 export async function runVerifyCli({

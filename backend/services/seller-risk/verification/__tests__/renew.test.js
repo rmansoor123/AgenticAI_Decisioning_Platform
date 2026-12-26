@@ -17,8 +17,8 @@ async function setup({ results = [confirmed('identity'), notRun('bank')], links,
   const t = sellerDb();
   const honestAssessment = await assessSeller({ sellerData: SELLER, evidence: [], screenPerson: async () => null, findDuplicates: async () => [], now: () => Date.parse(AT), links });
   t.put('SLR-1', { ...SELLER, honestAssessment, ...seller });
-  const s = { ...t, results, clock: LATER, resultsFor: vi.fn(async () => s.results), row: () => t.sellers.get('SLR-1') };
-  s.renew = (over = {}) => renewHonestAssessment({ db: s.db, sellerId: 'SLR-1', resultsFor: s.resultsFor, key: KEY, now: () => s.clock, isPostgres: () => true, ...over });
+  const s = { ...t, results, clock: LATER, setAside: [], answersFor: vi.fn(async () => ({ results: s.results, setAside: s.setAside })), row: () => t.sellers.get('SLR-1') };
+  s.renew = (over = {}) => renewHonestAssessment({ db: s.db, sellerId: 'SLR-1', answersFor: s.answersFor, key: KEY, now: () => s.clock, isPostgres: () => true, ...over });
   s.view = () => honestAssessmentView(s.row(), { key: KEY });
   return s;
 }
@@ -35,7 +35,7 @@ describe('renewHonestAssessment', () => {
     expect(after).toMatchObject({ at: before.at, renewedAt: '2026-12-26T15:00:00.000Z', claims: before.claims, duplicates: before.duplicates });
     expect(checksOf(after, 'identity')).toEqual(['confirmed/verified']);
     expect(s.view().honest).toMatchObject({ action: after.action, renewedAt: after.renewedAt, missing: after.missing });
-    expect(s.resultsFor.mock.calls[0][0]).toMatchObject({ sellerId: 'SLR-1', accountNumber: SELLER.accountNumber });
+    expect(s.answersFor.mock.calls[0][0]).toMatchObject({ sellerId: 'SLR-1', accountNumber: SELLER.accountNumber });
   });
   it('twice gives the same, whatever the order of the keys in the database', async () => {
     const s = await setup();
@@ -122,12 +122,10 @@ describe('renewHonestAssessment', () => {
     s.hooks.sellersDown = true;
     await expect(s.renew()).rejects.toMatchObject({ code: '57P01' });
     s.hooks.sellersDown = false;
-    // what resultsFor gives when it could not read: a confirmation must not be taken back for that
-    s.results = [unknownResult('identity', 'unavailable'), notRun('bank')];
-    expect(await codeOf(s.renew())).toBe('results_unavailable');
+    s.answersFor.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'query_failed' }));
+    expect(await codeOf(s.renew())).toBe('query_failed');
     expect(await codeOf(s.renew({ isPostgres: () => false }))).toBe('not_postgres');
     expect(s.row()).toEqual(before);
-    s.results = [confirmed('identity'), notRun('bank')];
     s.row().honestAssessment.checks[0].reason = 'invented';
     expect(await codeOf(s.renew())).toBe('check_result_invalid');
   });
@@ -137,14 +135,73 @@ describe('renewHonestAssessment', () => {
   });
 });
 
+describe('an answer that was set aside', () => {
+  const OTHER_KEY = { check: 'identity', reason: 'other_key', finding: 'contradicted' };
+  it('stays out of the decision, and the assessment and the page say so', async () => {
+    const s = await setup({ results: [unknownResult('identity', 'unavailable'), confirmed('bank')] });
+    const before = structuredClone(s.row().honestAssessment);
+    s.setAside = [OTHER_KEY, { check: 'bank', reason: 'unreadable', finding: null }];
+    expect(await s.renew()).toBe('renewed');
+    const after = s.row().honestAssessment;
+    expect(checksOf(after, 'identity')).toEqual(checksOf(before, 'identity'));
+    expect(after.contradicted).toEqual([]);
+    expect(after.verificationSetAside).toEqual(s.setAside);
+    const { honest } = s.view();
+    expect(honest.verificationSetAside).toEqual(s.setAside);
+    expect(honest.sentences.filter(t => /another key/.test(t))).toEqual([expect.stringMatching(/identity check spoke against the seller/)]);
+    expect(honest.sentences.some(t => /bank account check cannot be read/.test(t))).toBe(true);
+    expect(await s.renew()).toBe('unchanged');
+    s.setAside = [];
+    await s.renew();
+    expect(s.row().honestAssessment).not.toHaveProperty('verificationSetAside');
+  });
+  it('the page refuses one that it does not know', async () => {
+    const s = await setup();
+    for (const list of ['x', [{ ...OTHER_KEY, check: 'credit' }], [{ ...OTHER_KEY, reason: 'x' }], [{ ...OTHER_KEY, finding: 'x' }], [null]]) {
+      s.row().honestAssessment.verificationSetAside = list;
+      expect(s.view()).toMatchObject({ unreadable: true });
+    }
+  });
+  it('an answer that the page itself leaves out has a sentence too', async () => {
+    const s = await setup({ results: [against('identity'), notRun('bank')] });
+    await s.renew();
+    const { honest } = honestAssessmentView(s.row(), { key: 'cd'.repeat(32) });
+    expect(honest.verificationDropped).toBe(true);
+    expect(honest.sentences.some(t => /outside check is not counted/.test(t))).toBe(true);
+    expect(s.view().honest.sentences.some(t => /not counted/.test(t))).toBe(false);
+  });
+});
+
+describe('only when an answer is missing', () => {
+  it('writes nothing when none is, whatever else has changed', async () => {
+    const s = await setup();
+    await s.renew();
+    s.row().linkAssessment = { status: 'done', blocked: null, groupPartial: false, notCompared: 0, notComparedMore: false, missing: 0, at: AT };
+    s.results = [notRun('identity'), notRun('bank')];
+    const before = structuredClone(s.row());
+    expect(await s.renew({ onlyMissing: true })).toBe('unchanged');
+    expect(s.row()).toEqual(before);
+    const none = await setup({ results: [notRun('identity'), notRun('bank')] });
+    expect(await none.renew({ onlyMissing: true })).toBe('unchanged');
+    expect(none.renewals).toEqual([]);
+  });
+  it('puts in a missing answer or a missing word about one', async () => {
+    const s = await setup();
+    expect(await s.renew({ onlyMissing: true })).toBe('renewed');
+    s.setAside = [{ check: 'bank', reason: 'other_key', finding: 'confirmed' }];
+    expect(await s.renew({ onlyMissing: true })).toBe('renewed');
+    expect(await s.renew({ onlyMissing: true })).toBe('unchanged');
+  });
+});
+
 describe('two renewals at the same moment', () => {
   it('the one that read the older results does not write over the other', async () => {
     const s = await setup();
     let free;
     const held = new Promise(resolve => { free = resolve; });
-    s.resultsFor.mockImplementationOnce(async () => { await held; return [confirmed('identity'), confirmed('bank')]; });
+    s.answersFor.mockImplementationOnce(async () => { await held; return { results: [confirmed('identity'), confirmed('bank')], setAside: [] }; });
     const slow = s.renew();
-    await vi.waitFor(() => expect(s.resultsFor).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(s.answersFor).toHaveBeenCalledTimes(1));
     s.results = [confirmed('identity'), against('bank')];
     expect(await s.renew()).toBe('renewed');
     const newest = structuredClone(s.row().honestAssessment);

@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { answered, failed, pending } from '../contract.js';
 import { createVerificationService } from '../service.js';
-import { createVerificationStore, MAX_LATEST } from '../store.js';
+import { createVerificationStore, MAX_LATEST, MAX_OPEN } from '../store.js';
 import { verificationDb } from './helpers/verification-db.js';
 
 const NOW = Date.parse('2026-12-26T12:00:00.000Z');
@@ -12,7 +12,7 @@ const SELLER = Object.freeze({ sellerId: 'SLR-1', name: 'Ann Invented', business
 const TOKEN = 'link-production-invented-0001';
 const FACTS = { bank: { ownershipMatch: true }, identity: { nameMatch: true } };
 const confirmed = (check, over = {}) => answered(check, { outcome: 'confirmed', reason: 'verified', facts: FACTS[check], live: true, ...over });
-const NO_COUNTS = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: 0, cleaned: 0, cleanupLeft: 0, told: 0, untold: 0 };
+const NO_COUNTS = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: 0, cleaned: 0, cleanupLeft: 0, told: 0, untold: 0, restored: 0, unrestored: 0 };
 const mismatch = (check) => answered(check, { outcome: 'contradicted', reason: 'mismatch', live: true });
 
 function setup({ config, sellers = { 'SLR-1': SELLER }, key = KEY, live = true, ...options } = {}) {
@@ -537,6 +537,21 @@ describe('refresh', () => {
   it('says when the database fails', async () => {
     const s = setup(); s.state.down = true;
     await expect(s.service.refresh()).rejects.toMatchObject({ code: 'query_failed' });
+  });
+});
+
+describe('assessments that lack an answer', () => {
+  const page = (from, n) => Array.from({ length: n }, (_, i) => `S${String(from + i).padStart(5, '0')}`);
+  it('all of them are looked at, a page after the other', async () => {
+    const onMissing = vi.fn(async (id) => id === 'S00001'), s = setup({ onMissing });
+    s.store.lacking = vi.fn(async (after) => (after === '' ? page(0, MAX_OPEN) : after === `S${String(MAX_OPEN - 1).padStart(5, '0')}` ? page(MAX_OPEN, 3) : []));
+    expect(await s.service.refresh()).toEqual({ ...NO_COUNTS, restored: 1 });
+    expect([onMissing.mock.calls.length, s.store.lacking.mock.calls.length]).toEqual([MAX_OPEN + 3, 2]);
+  });
+  it('nobody to tell: nobody is looked for', async () => {
+    const s = setup(); s.store.lacking = vi.fn();
+    await s.service.refresh();
+    expect(s.store.lacking).not.toHaveBeenCalled();
   });
 });
 

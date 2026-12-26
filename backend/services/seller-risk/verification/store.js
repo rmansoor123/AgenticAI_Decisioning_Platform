@@ -42,6 +42,10 @@ const SQL = {
   cleanups: `${SELECT} WHERE state = 'finished' AND link_box IS NOT NULL ORDER BY answered_at, id LIMIT ?`,
   untold: `${SELECT} WHERE state = 'finished' AND result IS NOT NULL AND told_at IS NULL ORDER BY answered_at, id LIMIT ?`,
   setTold: `UPDATE ${TABLE} SET told_at = ${TIME} WHERE id = ? AND told_at IS NULL`,
+  // Mostly none: an answer of an earlier key, of other details or before a newer one is given each time, and then found not to count.
+  lacking: `SELECT DISTINCT v.seller_id FROM ${TABLE} v JOIN sellers s ON s.seller_id = v.seller_id
+    WHERE v.seller_id > ? AND v.state = 'finished' AND v.told_at IS NOT NULL AND v.result->>'outcome' IN ('confirmed', 'contradicted') AND s.data->'honestAssessment' IS NOT NULL
+    AND NOT COALESCE(s.data->'honestAssessment'->'verification'->'results' @> jsonb_build_array(v.result), FALSE) ORDER BY v.seller_id LIMIT ?`,
   latest: `${SELECT} WHERE seller_id = ? AND state = 'finished' AND result IS NOT NULL
     ORDER BY CASE WHEN result->>'outcome' IN ('confirmed', 'contradicted') THEN 0 ELSE 1 END, live DESC, started_at DESC, day_slot DESC LIMIT ?`,
 };
@@ -143,6 +147,12 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
   const openCleanups = () => rowsOf(SQL.cleanups, [MAX_OPEN], r => r.state === 'finished' && r.link_box !== null);
   /** Answered, but nobody was told yet. */
   const untold = () => rowsOf(SQL.untold, [MAX_OPEN], r => r.state === 'finished' && isObject(r.result));
+  /** Sellers with a finding that was told but is not in their honest assessment: MAX_OPEN of them, from the one after `after` on. */
+  async function lacking(after) {
+    need(typeof after === 'string');
+    const rows = await ask('raw', SQL.lacking, [after, MAX_OPEN]);
+    return Array.isArray(rows) && rows.every(r => isText(r?.seller_id) && Object.keys(r).length === 1) ? rows.map(r => r.seller_id) : refuse('not_the_query');
+  }
   async function setTold(id, at) {
     need(isUuid(id), isIsoTs(at));
     return await change(SQL.setTold, [at, id]) === 1;
@@ -158,5 +168,5 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
     return rowsOf(SQL.latest, [sellerId, MAX_LATEST], r => r.seller_id === sellerId && r.state === 'finished' && isObject(r.result));
   }
 
-  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, untold, setTold, startedToday, latestFor };
+  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, untold, lacking, setTold, startedToday, latestFor };
 }

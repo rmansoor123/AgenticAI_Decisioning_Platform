@@ -5,6 +5,8 @@ import { verificationDb } from './verification-db.js';
 
 export const RENEW = "UPDATE sellers SET data = jsonb_set(data, '{honestAssessment}', ?::jsonb, true) WHERE seller_id = ? AND data->'honestAssessment' = ?::jsonb";
 
+export const LACKING = "SELECT DISTINCT v.seller_id FROM seller_verifications v JOIN sellers s ON s.seller_id = v.seller_id WHERE v.seller_id > ? AND v.state = 'finished' AND v.told_at IS NOT NULL AND v.result->>'outcome' IN ('confirmed', 'contradicted') AND s.data->'honestAssessment' IS NOT NULL AND NOT COALESCE(s.data->'honestAssessment'->'verification'->'results' @> jsonb_build_array(v.result), FALSE) ORDER BY v.seller_id LIMIT ?";
+
 export function sellerDb(options) {
   const v = verificationDb(options);
   const sellers = new Map();
@@ -13,7 +15,15 @@ export function sellerDb(options) {
   const check = () => { if (hooks.sellersDown) throw Object.assign(new Error('terminated: ann invented'), { code: '57P01' }); };
   const renewals = [];
   const db = {
-    raw: v.db.raw,
+    async raw(sql, params) {
+      if (!sql.startsWith('SELECT DISTINCT')) return v.db.raw(sql, params);
+      if (sql.replace(/\s+/g, ' ') !== LACKING) throw new Error('unknown query');
+      hooks.lackingAsked = (hooks.lackingAsked ?? 0) + 1;
+      const [after, limit] = params;
+      const isLacking = (r) => r.seller_id > after && r.state === 'finished' && r.told_at !== null && ['confirmed', 'contradicted'].includes(JSON.parse(r.result)?.outcome)
+        && sellers.get(r.seller_id)?.honestAssessment !== undefined && !(sellers.get(r.seller_id).honestAssessment?.verification?.results ?? []).some(x => isDeepStrictEqual(x, JSON.parse(r.result)));
+      return [...new Set(v.rows().filter(isLacking).map(r => r.seller_id))].sort().slice(0, limit).map(seller_id => ({ seller_id }));
+    },
     async run(sql, params) {
       if (!sql.startsWith('UPDATE sellers')) return v.db.run(sql, params);
       check();
