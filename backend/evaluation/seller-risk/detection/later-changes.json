@@ -34,6 +34,15 @@
         "9e6f925"
       ],
       "reason": "Also removes the switches and keys of the outside checks (SELLER_VERIFY_*) from the environment during a run."
+    },
+    {
+      "file": "agents/tools/person-name.js",
+      "measured": "6291d85deb27747e0a490eb90801a71edae2dd0a81317f558ec0a6fec3862a55",
+      "now": "3c8b87a6fc14d436b487f207e25870bc96e3aa6a1b64809863351fbbf0737fb8",
+      "commits": [
+        "4a80e3e"
+      ],
+      "reason": "Adds one exported list, PLACEHOLDER_TEXTS, for the onboarding agent (a document or account number such as \"N/A\" is none). No function of this file and no code of the findings or the priority reads it, so it cannot change them for any seller, simulated or real."
     }
   ],
   "imports": [
