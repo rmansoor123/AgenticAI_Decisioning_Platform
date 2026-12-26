@@ -2,13 +2,13 @@
 // gathered, read again as check results, one local sanctions screening of the person, and a look for other sellers with the same
 // contact data. The agent is not run again and nobody outside is asked. Stores codes and seller ids, never a name, number or answer.
 import { getDbBackendType } from '../../shared/common/database-factory.js';
+import { isReference, isSoleTrader } from '../../agents/tools/person-name.js';
 import { fromToolResult } from './checks/from-tool-result.js';
 import { CHECKS, unknownResult } from './checks/result.js';
 import { honestDecision } from './decision.js';
 
 export const LIMIT_MS = 5000;
 const CHECK_OF_TOOL = { verify_identity: 'identity', verify_business: 'business', verify_address: 'address', screen_watchlist: 'sanctions', check_fraud_databases: 'fraud_lists', verify_bank_account: 'bank', check_financial_history: 'credit', verify_email: 'email', check_ip_reputation: 'ip' };
-const PERSON_FORMS = ['SOLETRADER', 'SOLEPROPRIETOR', 'SOLEPROPRIETORSHIP', 'INDIVIDUAL'];
 const DUPLICATE_KINDS = ['email', 'phone', 'taxId', 'businessName'];
 const DUPLICATE_LIMIT = 100;
 const SHOWN_DUPLICATES = 20;
@@ -48,9 +48,7 @@ function isAbout(check, data, seller) {
   return isBlank(value) || (same(value) !== null && same(value) === same(seller[field]));
 }
 
-/** In enforce mode the safety hooks put a reference in the place of every longer text of a tool result. */
-const REFERENCE = /\$U-[0-9a-f]{8}/;
-/** The data with its references resolved, for the comparison only: neither the evidence nor the assessment gets the text. */
+/** The data with its references (enforce mode of the safety hooks) resolved, for the comparison only: neither the evidence nor the assessment gets the text. */
 function readable(data, resolveRefs) {
   try { return resolveRefs(data) ?? data; } catch { return data; }
 }
@@ -77,8 +75,7 @@ function ofSeller(check, data, result, seller) {
 
 /** What the seller stated: listed, never a confirmation. isCompany is a claim too: only a stated sole trader is none. */
 function claimsOf(seller) {
-  const form = isText(seller.businessType) ? seller.businessType.toUpperCase().replace(/[^A-Z]/g, '') : '';
-  return { kycVerified: Boolean(seller.kycVerified), bankVerified: Boolean(seller.bankVerified), preQualified: Boolean(seller._preQualified), idVerification: seller.idVerification?.isValid === true, isCompany: !PERSON_FORMS.includes(form) };
+  return { kycVerified: Boolean(seller.kycVerified), bankVerified: Boolean(seller.bankVerified), preQualified: Boolean(seller._preQualified), idVerification: seller.idVerification?.isValid === true, isCompany: !isSoleTrader(seller.businessType) };
 }
 
 /** Two names are asked about: the person (here, on the local list) and the business (by the agent). The onboarding forms send no person
@@ -177,7 +174,7 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
       found[check].push({ data, result: check === 'sanctions' ? result : ofSeller(check, data, result, seller) });
     }
     // an expired reference: there was an answer, but about whom is not known any more
-    else if (subjectsOf(check, data).some(v => REFERENCE.test(asText(v) ?? ''))) found[check].push({ data, result: unknownResult(check, 'unavailable') });
+    else if (subjectsOf(check, data).some(v => isReference(v))) found[check].push({ data, result: unknownResult(check, 'unavailable') });
   }
 
   const [sanctions, duplicates] = await Promise.all([

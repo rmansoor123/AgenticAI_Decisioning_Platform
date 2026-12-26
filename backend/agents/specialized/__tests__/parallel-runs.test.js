@@ -202,3 +202,10 @@ describe('nested runs and what comes after a run', () => {
     expect(agent.getState().status).toBe('OPTIMIZING');
   });
 });
+
+it('a run that has ended holds neither its chain nor its input, also for who still has the run', async () => {
+  const runs = new AgentRuns();
+  let seen;
+  await runs.start(async () => { seen = runs.current; Object.assign(seen, { chain: {}, input: { sellerId: 'S' } }); });
+  expect([seen.done, seen.chain, seen.input]).toEqual([true, null, null]);
+});

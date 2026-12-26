@@ -4,7 +4,7 @@
 // returned, null for what it left out. `not_provided` here means that the call lacked a value; assess.js knows whether the seller stated it.
 // Risk scores that mix in the country or a made-up list are not read.
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
-import { toPlainLatin } from '../../../agents/tools/free-apis.js';
+import { namesPerson, toPlainLatin } from '../../../agents/tools/person-name.js';
 import { CHECKS, checkResult, unknownResult } from './result.js';
 
 const unknown = (reason, facts = {}) => ({ outcome: 'unknown', reason, facts });
@@ -59,8 +59,7 @@ function ofac(d, { provenance: { list, latinTopScore }, request }) {
   const topScore = Math.round(scores.reduce((a, b) => Math.max(a, b)) * 1000) / 1000;
   const person = toPlainLatin(d.name), business = toPlainLatin(d.businessName);
   // the name of a company in the field for the person: nobody was screened. A sole trader may trade under their own name.
-  const company = request?.isCompany === false ? null : business ?? toPlainLatin(request?.businessName);
-  const personScreened = isText(d.name) && (person === null || bare(person) !== bare(company));
+  const personScreened = namesPerson(d.name, request?.isCompany === false ? null : business ?? request?.businessName);
   const facts = { personScreened, listLoaded: listIsGood(list, d.screenedAt), topScore };
   // a strong match stays one on an old list too: the name is on it, and a person has to look
   if (topScore >= MATCH_SCORE) return contradicted('public_list', 'list_match', facts);

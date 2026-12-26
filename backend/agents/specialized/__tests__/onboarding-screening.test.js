@@ -13,7 +13,7 @@ vi.mock('fs', async (original) => {
   return { ...fs, existsSync: (f) => isCache(f) || fs.existsSync(f), readFileSync: (f, ...a) => (isCache(f) ? text : fs.readFileSync(f, ...a)), writeFileSync: () => {}, mkdirSync: () => {} };
 });
 vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: () => {}, subscribe: () => {} }) }));
-vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: { getAll: async (t) => (t === 'sellers' ? script.sellers.map(data => ({ data })) : []), getById: async () => null, query: async () => [], raw: async () => [], insert: async () => ({}), update: async () => ({}), delete: async () => ({}), count: async () => 0, run: async () => ({}) } }));
+vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: { getAll: async (t) => (t === 'sellers' ? script.sellers.map(data => (data.key ? { seller_id: data.key, data: data.row } : { data })) : []), getById: async () => null, query: async () => [], raw: async () => [], insert: async () => ({}), update: async () => ({}), delete: async () => ({}), count: async () => 0, run: async () => ({}) } }));
 vi.mock('../../core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: () => {}, searchKnowledge: () => [] }), default: {} }));
 vi.mock('../../core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
 vi.mock('../../core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async () => {}, saveEpisode: async () => {}, consolidatePatterns: async () => {} }) }));
@@ -80,7 +80,6 @@ describe('a planned check is about the seller', () => {
     const r = await run(SELLER);
     expect(r.called('screen_watchlist')).toEqual([{ name: 'Ann Example', businessName: 'Bluebird Trading', country: 'GB' }]);
     expect([names(r), r.action]).toEqual([['WATCHLIST_CLEAR'], 'APPROVE']);
-    expect((await run({ ...SELLER, name: 'Bob Other' })).called('screen_watchlist')[0].name).toBe('Bob Other');
   });
 
   const WANTED = {
@@ -152,7 +151,7 @@ describe('a planned check is about the seller', () => {
 
 describe('what a screening is worth', () => {
   const answer = (data, provenance) => ({ tools: { screen_watchlist: async () => ({ success: true, data: { sanctionsMatch: false, pepMatch: false, matches: [], ...data }, ...(provenance ? { provenance } : {}) }) } });
-  const local = (data, size = 19000) => answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size }, latinTopScore: 0, readable: true });
+  const local = (data, size = 19000) => answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size }, latinTopScore: 0, readable: true, personScreened: true });
   const UNSCREENED = {
     'no name': [{ country: 'GB' }], 'blank names': [{ businessName: ' ', accountHolderName: '' }], 'a name that is too long to compare': [{ ...SELLER, accountHolderName: 'a'.repeat(5000) }],
     'no loaded list': [SELLER, local({}, null)], 'a failed call': [SELLER, { tools: { screen_watchlist: async () => ({ success: false, error: 'x' }) } }],
@@ -174,6 +173,77 @@ describe('what a screening is worth', () => {
       expect((await run(seller, over)).action).toBe('REJECT');
     });
   }
+
+  const NOBODY = {
+    'a company alone': { accountHolderName: undefined }, 'a blank name': { accountHolderName: '  ' }, 'an object': { accountHolderName: { a: 1 } }, 'a list with a listed name': { accountHolderName: ['Zoran Maldovic'] },
+    'a number': { accountHolderName: 12345 }, 'dashes': { accountHolderName: '---' }, 'the company as the person': { accountHolderName: ' BLUEBIRD  Trading. ' }, 'the company as every person': { name: 'Bluebird Trading', accountHolderName: 'Bluebird Trading' },
+    'a second name that is unreadable': { name: { a: 1 } }, 'an unreadable name on the document': { idVerification: { isValid: true, extractedData: { firstName: { a: 1 }, lastName: 'Example' } } },
+  };
+  for (const [label, over] of Object.entries(NOBODY)) {
+    it(`${label}: no person was screened, so a person looks at it`, async () => {
+      const r = await run({ ...SELLER, ...over });
+      expect([names(r), r.action]).toEqual([['WATCHLIST_NOT_SCREENED'], 'REVIEW']);
+    });
+  }
+
+  it('a sole trader may trade under their own name; only the seller can state that', async () => {
+    const same = { ...SELLER, businessName: 'Ann Example' };
+    expect(names(await run({ ...same, businessType: 'Sole Trader' }))).toEqual(['WATCHLIST_CLEAR']);
+    script.plan = [{ tool: 'screen_watchlist', params: { businessType: 'Sole Trader', otherNames: ['Someone Else'] } }];
+    expect(names(await run({ ...same, businessType: 'LLC' }))).toEqual(['WATCHLIST_NOT_SCREENED']);
+    const unstated = await run(same);
+    expect([names(unstated), unstated.called('screen_watchlist')[0]]).toEqual([['WATCHLIST_NOT_SCREENED'], { name: 'Ann Example', businessName: 'Ann Example', country: 'GB' }]);
+  });
+
+  it('a person beside a missing or blank company name is enough', async () => {
+    for (const businessName of [undefined, null, '', '  ']) expect(names(await run({ ...SELLER, businessName }))).toEqual(['WATCHLIST_CLEAR']);
+  });
+
+  it('every person that the forms name is screened, and the worst result counts', async () => {
+    const document = (firstName, lastName) => ({ idVerification: { isValid: true, extractedData: { firstName, lastName } } });
+    const both = await run({ ...SELLER, name: 'Bob Other', ...document('Cid', 'Third') });
+    expect(both.called('screen_watchlist')).toEqual([{ name: 'Bob Other', otherNames: ['Ann Example', 'Cid Third'], businessName: 'Bluebird Trading', country: 'GB' }]);
+    expect(names(both)).toEqual(['WATCHLIST_CLEAR']);
+    const LISTED = 'Zoran Maldovic';
+    for (const over of [{ name: LISTED }, { name: 'Bob Other', accountHolderName: LISTED }, document('Zoran', 'Maldovic'), { name: 'Bob Other', accountHolderName: 'Żórán Máłđóvíč' }]) {
+      const r = await run({ ...SELLER, ...over });
+      expect([names(r), r.action]).toEqual([['WATCHLIST_MATCH'], 'REVIEW']);
+    }
+    expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: WEAK }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
+    expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: 'Зоран Малдович' }))).toEqual(['WATCHLIST_NOT_SCREENED']);
+    expect(names(await run({ ...SELLER, name: 'Bob Other', accountHolderName: 'a'.repeat(5000) }))).toEqual(['WATCHLIST_NOT_SCREENED']);
+    // one of the two is the company: the other is the person
+    expect(names(await run({ ...SELLER, name: 'Bluebird Trading' }))).toEqual(['WATCHLIST_CLEAR']);
+    // the same name twice is one; a document without a name names nobody
+    for (const over of [{ name: 'ann  EXAMPLE' }, document('Ann', 'Example'), document(undefined, ' '), { idVerification: { isValid: true } }]) expect((await run({ ...SELLER, ...over })).called('screen_watchlist')[0]).not.toHaveProperty('otherNames');
+  });
+
+  it('a seller that was blocked before is not approved by the agent, and the reason says so', async () => {
+    const r = await run({ ...SELLER, blockedBefore: true });
+    expect(r.thought.result.riskFactors).toContainEqual(expect.objectContaining({ factor: 'BLOCKED_BEFORE' }));
+    expect(r.decision).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'earlier_block', reason: expect.stringContaining('blocked before') });
+    script.reflection = { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.9, concerns: ['c'] };
+    expect((await run({ ...SELLER, blockedBefore: true })).action).toBe('REVIEW');
+    script.reflection = null;
+    expect((await run({ ...SELLER, blockedBefore: true, accountHolderName: '' })).decision.reason).toMatch(/screening.*blocked before/);
+    script.decision = { action: 'REJECT', confidence: 0.9, reason: 'r' };
+    expect((await run({ ...SELLER, blockedBefore: true })).action).toBe('REJECT');
+  });
+
+  it('a reflection that wants to approve: a REVIEW stays as it was decided, another decision becomes REVIEW, however the word is written', async () => {
+    const seller = { ...SELLER, accountHolderName: WEAK };
+    for (const word of ['APPROVE', ' approve ', 'Approve']) {
+      script.reflection = { shouldRevise: true, revisedAction: word, revisedConfidence: 0.9, concerns: ['too strict'] };
+      script.decision = { action: 'REVIEW', confidence: 0.6, reason: 'mine' };
+      const kept = await run(seller);
+      expect([kept.decision, kept.thought.result.recommendation]).toEqual([expect.objectContaining({ action: 'REVIEW', confidence: 0.6, reason: 'mine' }), undefined]);
+      expect(kept.thought.reflection).toMatchObject({ shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns: ['too strict', expect.stringContaining('sanctions list')] });
+      script.decision = { action: 'REJECT', confidence: 0.6, reason: 'mine' };
+      expect((await run(seller)).thought.reflection).toMatchObject({ shouldRevise: true, revisedAction: 'REVIEW' });
+    }
+    script.reflection = { shouldRevise: true, revisedAction: 'APPROVE', concerns: {} };
+    expect((await run(seller)).action).toBe('REVIEW');
+  });
 
   it('a weak match is for a person: not critical, not clear, not approved; the tool answer still says match', async () => {
     const score = screenName(WEAK).matches[0].score;
@@ -220,7 +290,7 @@ describe('what a screening is worth', () => {
     expect(screenName(ACCENTED).matches).toEqual([]);
     const r = await run({ ...SELLER, accountHolderName: ACCENTED });
     expect([names(r), r.action]).toEqual([['WATCHLIST_MATCH'], 'REVIEW']);
-    const scored = async (latinTopScore, data = {}) => names(await run(SELLER, answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size: 19000 }, latinTopScore, readable: true })));
+    const scored = async (latinTopScore, data = {}) => names(await run(SELLER, answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size: 19000 }, latinTopScore, readable: true, personScreened: true })));
     expect([await scored(0.849), await scored(0.85), await scored(0.949), await scored(0.95)]).toEqual([['WATCHLIST_CLEAR'], ['WATCHLIST_POSSIBLE_MATCH'], ['WATCHLIST_POSSIBLE_MATCH'], ['WATCHLIST_MATCH']]);
     expect(await scored(0.97, { sanctionsMatch: true, matches: [{ score: 0.9 }] })).toEqual(['WATCHLIST_MATCH']);
     for (const missing of [undefined, null, NaN, '0']) expect(await scored(missing)).toEqual(['WATCHLIST_NOT_SCREENED']);
@@ -228,7 +298,7 @@ describe('what a screening is worth', () => {
 
   it('several screenings count once: the worst match, else the one that worked', async () => {
     const agent = new SellerOnboardingAgent();
-    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size }, latinTopScore: 0, readable: true } });
+    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size }, latinTopScore: 0, readable: true, personScreened: true } });
     const factors = (...evidence) => agent.analyzeOnboardingEvidence(evidence).map(f => f.factor);
     expect(factors(e(false), e(true, {}), e(true, {}))).toEqual(['WATCHLIST_CLEAR']);
     expect(factors(e(true, {}), e(true, { sanctionsMatch: true, matches: [{ score: 0.9 }] }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
@@ -281,6 +351,12 @@ describe('check_duplicates', () => {
     expect((await lookup({ ...STORED, sellerId: 7 }, {}, '7')).found).toEqual(['SLR-2']);
   });
 
+  it('the key of a row counts before the id inside it, and the id of the run before that of the data', async () => {
+    script.sellers = [{ key: 'SLR-2', row: { ...OTHER, sellerId: 'SLR-1' } }, { key: 'SLR-1', row: { ...OTHER, sellerId: 'SLR-9' } }];
+    expect((await lookup(STORED)).found).toEqual(['SLR-1']);   // the row of SLR-2
+    expect(aboutSeller({ type: 'check_duplicates', params: {} }, { sellerId: 'SLR-1', sellerData: { ...SELLER, sellerId: 'SLR-2' } }).params.ownSellerId).toBe('SLR-1');
+  });
+
   it('without a seller id nothing is left out, also no row without one', async () => {
     const { sellerId: _id, ...nameless } = OTHER;
     script.sellers = [OTHER, nameless];
@@ -324,6 +400,13 @@ describe('containment', () => {
     const r = await run({ ...SELLER, businessName: 'Торговый дом игрушек и подарков Синяя птица' });
     expect(r.thought.result.evidence[0].data.businessName).toMatch(/^\$U-/);
     expect([names(r), r.action]).toEqual([['WATCHLIST_NOT_SCREENED'], 'REVIEW']);
+  });
+
+  it('a reference that has expired is no name', async () => {
+    for (const over of [{ accountHolderName: '$U-af7bdfe1' }, { businessName: '$U-af7bdfe1' }, { name: 'Bob Other', accountHolderName: '$U-af7bdfe1' }, { idVerification: { isValid: true, extractedData: { firstName: 'Ann', lastName: '$U-af7bdfe1' } } }]) {
+      const r = await run({ ...SELLER, ...over });
+      expect([names(r), r.action]).toEqual([['WATCHLIST_NOT_SCREENED'], 'REVIEW']);
+    }
   });
 
   it('sees the final parameters, and a quarantined value stays a reference until the tool runs', async () => {

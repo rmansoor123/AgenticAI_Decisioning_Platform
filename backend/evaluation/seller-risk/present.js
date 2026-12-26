@@ -66,6 +66,7 @@ export async function openPresentPath({ machine, sanctionedNames }) {
   const ofac = await import('../../agents/tools/ofac-screening.js');
   const { screenWatchlistFree } = await import('../../agents/tools/free-apis.js');
   const { SellerOnboardingAgent } = await import('../../agents/specialized/seller-onboarding-agent.js');
+  const { aboutSeller } = await import('../../agents/specialized/onboarding-checks.js');
   const { getOnboardingRiskModel } = await import('../../services/ml-platform/models/onboarding-risk-model.js');
   await loadSanctionsList(ofac, sanctionedNames);
   const agent = new SellerOnboardingAgent();
@@ -92,7 +93,9 @@ export async function openPresentPath({ machine, sanctionedNames }) {
     const { actions } = await agent.plan(analysis, { input });
     machine.setSellers([...earlier, { data: sellerData }]);
     const evidence = [];
-    for (const action of actions) if (!NOT_RUN.includes(action.type)) evidence.push(await runTool(action));
+    // The tools are called without the act() of the agent. The screening needs the names that it fills in, or nobody would be approved;
+    // the other calls stay as they were measured, so a seller still finds itself here.
+    for (const action of actions) if (!NOT_RUN.includes(action.type)) evidence.push(await runTool(action.type === 'screen_watchlist' ? aboutSeller(action, input) : action));
     const decision = await decide(evidence, sellerData);
     if (!details) return decision;
 

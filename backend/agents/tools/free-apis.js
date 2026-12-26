@@ -15,6 +15,9 @@
 import { checkIpReputation, verifyEmail, checkBusinessRegistration } from './external-apis.js';
 import { checkFraudList } from './fraud-databases.js';
 import { screenName } from './ofac-screening.js';
+import { isBlank, isReadable, isSoleTrader, namesPerson, toPlainLatin } from './person-name.js';
+
+export { toPlainLatin };
 
 // ============================================================================
 // RATE LIMITING
@@ -285,7 +288,8 @@ export async function verifyEmailFree(email) {
 // ============================================================================
 
 export async function screenWatchlistFree(params) {
-  const { name, country, businessName } = params;
+  const { name, country, businessName, businessType, otherNames } = params;
+  const others = Array.isArray(otherNames) ? otherNames : [];
   const screenTarget = name || businessName || '';
 
   // OFAC local screening
@@ -296,17 +300,20 @@ export async function screenWatchlistFree(params) {
   if (businessName && businessName !== name) {
     businessOfac = screenName(businessName);
   }
+  const othersOfac = others.map(n => screenName(n));
 
-  const hasSanctionsMatch = ofacResult.matched || (businessOfac?.matched || false);
+  const hasSanctionsMatch = ofacResult.matched || (businessOfac?.matched || false) || othersOfac.some(o => o.matched);
   const allMatches = [
     ...(ofacResult.matches || []),
-    ...(businessOfac?.matches || [])
+    ...(businessOfac?.matches || []),
+    ...othersOfac.flatMap(o => o.matches)
   ];
 
   return {
     success: true,
     data: {
       name,
+      ...(others.length > 0 ? { otherNames: others } : {}),
       businessName,
       country,
       sanctionsMatch: hasSanctionsMatch,
@@ -325,9 +332,10 @@ export async function screenWatchlistFree(params) {
         size: ofacResult.indexSize ?? businessOfac?.indexSize ?? null,
         downloadedAt: ofacResult.listDownloadedAt ?? businessOfac?.listDownloadedAt ?? null
       },
-      latinTopScore: topScoreInLatin([name, businessName]),
+      latinTopScore: topScoreInLatin([name, businessName, ...others]),
       // the list is in Latin letters: a name in another script never matches it. Said here, because later the names may be references
-      readable: [name, businessName].every(n => isBlank(n) || toPlainLatin(n) !== null)
+      readable: [name, businessName, ...others].every(n => isBlank(n) || isReadable(n)),
+      personScreened: [name, ...others].some(n => namesPerson(n, isSoleTrader(businessType) ? null : businessName))
     }
   };
 }
@@ -748,19 +756,6 @@ export async function verifyIdentityDeterministic(params) {
 // ============================================================================
 // HELPERS
 // ============================================================================
-
-// The SDN list is plain ASCII: "José" is compared with it as "Jose" too, or its accents would lower the score.
-const LATIN = { ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ð: 'd', Ð: 'D', þ: 'th', Þ: 'Th', ß: 'ss', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ı: 'i', ə: 'e', Ə: 'E', 'ʻ': "'", 'ʼ': "'", '®': '', '€': '' };
-
-/** The name in plain ASCII, or null for another script. */
-export function toPlainLatin(name) {
-  if (typeof name !== 'string') return null;
-  const plain = name.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^\x20-\x7e]/gu, c => LATIN[c] ?? c)
-    .replace(/\p{Pd}/gu, '-').replace(/[\p{Pi}\p{Pf}]/gu, "'").replace(/\s+/g, ' ').trim();
-  return /^[\x20-\x7e]*[A-Za-z][\x20-\x7e]*$/.test(plain) ? plain : null;
-}
-
-const isBlank = (n) => n === undefined || n === null || (typeof n === 'string' && n.trim() === '');
 
 function topScoreInLatin(names) {
   const plain = names.map(toPlainLatin).filter((p, i) => p !== null && p !== names[i]);

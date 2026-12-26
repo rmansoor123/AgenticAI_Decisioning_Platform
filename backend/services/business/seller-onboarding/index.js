@@ -4,7 +4,7 @@ import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
-import { decisionToStore, reasoningToStore, STATUS_OF } from './decision-to-store.js';
+import { decisionToStore, factorsToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
@@ -84,6 +84,7 @@ router.post('/sellers', async (req, res) => {
     const sellerId = sellerData.sellerId || `SLR-${Date.now().toString(36).toUpperCase()}`;
     sellerData.sellerId = sellerId;
     delete sellerData.honestAssessment; // written by the platform only
+    delete sellerData.blockedBefore;
 
     // Map underscore-prefixed pre-qualification flags from frontend
     if (sellerData._kycVerified) sellerData.kycVerified = true;
@@ -117,6 +118,7 @@ router.post('/sellers', async (req, res) => {
     // the document scan already blocked (scanned under its TEMP- seller id) fails KYC here.
     const existingSeller = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
     Object.assign(sellerData, preserveSafetyState('seller', existingSeller, sellerData));
+    if (wasBlocked(existingSeller)) sellerData.blockedBefore = true; // the row is overwritten below
     const linkedIdDocument = sellerData.idVerification?.savedImageIds?.idDocument;
     if (linkedIdDocument && isBlockedIdDocument((await db_ops.getById('seller_images', 'image_id', linkedIdDocument))?.data)) {
       Object.assign(sellerData, applyDocumentFailure(sellerData));
@@ -173,10 +175,13 @@ router.post('/sellers', async (req, res) => {
     console.log(`[Onboarding Agent] Evaluating seller: ${sellerId} (correlation: ${correlationId})`);
     sellerOnboarding.evaluateSeller(sellerId, sellerData, { _correlationId: correlationId })
       .then(async agentResult => {
-        const decision = decisionToStore(agentResult);
+        // A document failure or a block applied meanwhile is kept.
+        const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
+        const blocked = sellerData.blockedBefore === true || wasBlocked(current);
+        const decision = decisionToStore(agentResult, { blocked });
         const riskAssessment = {
           riskScore: agentResult.result?.overallRisk?.score || 50,
-          signals: agentResult.result?.riskFactors || [],
+          signals: factorsToStore(agentResult, { blocked }),
           decision: decision.action,
           confidence: decision.confidence,
           reasoning: reasoningToStore(agentResult, decision),
@@ -194,10 +199,7 @@ router.post('/sellers', async (req, res) => {
         };
 
         // Update seller with final decision
-        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action] };
-
-        // A document failure applied meanwhile is kept.
-        const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
+        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action], ...(blocked ? { blockedBefore: true } : {}) };
         await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, updatedData));
 
         // Emit risk events
@@ -283,7 +285,7 @@ router.post('/sellers', async (req, res) => {
         console.error(`[Onboarding Agent] Error evaluating ${sellerId}:`, error.message);
         // Update seller status to reflect failure
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
-        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message }));
+        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message, ...(wasBlocked(current) ? { blockedBefore: true } : {}) }));
         // Emit error event
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
@@ -313,7 +315,7 @@ router.put('/sellers/:sellerId', async (req, res) => {
 
     const { honestAssessment: _honestAssessment, ...edits } = req.body ?? {}; // written by the platform only
     // A body-merge edit cannot lift a document failure (only the explicit status PATCH is an override).
-    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...edits, updatedAt: new Date().toISOString() });
+    const updated = preserveSafetyState('seller', existing.data, rememberBlock(existing.data, { ...existing.data, ...edits, updatedAt: new Date().toISOString() }));
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });
@@ -333,7 +335,8 @@ router.patch('/sellers/:sellerId/status', async (req, res) => {
     }
 
     // A human status change is an override (forceFields: false) but keeps the safety record.
-    const updated = preserveSafetyState('seller', existing.data, {
+    // Only a person who activates the seller lifts an earlier block.
+    const updated = preserveSafetyState('seller', existing.data, rememberBlock(existing.data, {
       ...existing.data,
       status,
       statusHistory: [
@@ -341,7 +344,7 @@ router.patch('/sellers/:sellerId/status', async (req, res) => {
         { from: existing.data.status, to: status, reason, timestamp: new Date().toISOString() }
       ],
       updatedAt: new Date().toISOString()
-    }, { forceFields: false });
+    }, { lifted: status === 'ACTIVE' }), { forceFields: false });
 
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 

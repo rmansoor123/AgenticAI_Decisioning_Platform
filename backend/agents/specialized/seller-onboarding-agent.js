@@ -41,7 +41,7 @@ import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { aboutSeller, duplicateType, hasName, isTooLong, NOT_SCREENED, screeningFactor, screeningHold } from './onboarding-checks.js';
+import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, screeningFactor } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -244,10 +244,10 @@ export class SellerOnboardingAgent extends BaseAgent {
       const { name, country, businessName } = params;
       if (isTooLong(params)) return { success: false, error: 'Name too long to screen' };
 
-      // without a name the provider would screen nobody and answer "clear"; the local list says that there was none
-      if (API_MODE === 'real' && hasName(params)) {
+      // without a person the provider would screen nobody and answer "clear"; the local list says that there was none
+      if (API_MODE === 'real' && canAskProvider(params)) {
         try {
-          return await screenWatchlistReal(params);
+          return await askAboutEach(params, screenWatchlistReal);
         } catch (e) {
           console.warn("Real API failed, trying free: ", e.message);
         }
@@ -929,9 +929,9 @@ export class SellerOnboardingAgent extends BaseAgent {
   // Override reflect: the critique cannot approve what only a person may approve
   async reflect(observation, actions, input, context) {
     const reflection = await super.reflect(observation, actions, input, context);
-    const hold = screeningHold(observation?.riskFactors);
+    const hold = approvalHold(observation?.riskFactors);
     if (!hold || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
-    const concerns = [...reflection.concerns, hold];
+    const concerns = [...(Array.isArray(reflection.concerns) ? reflection.concerns : []), hold.reason];
     if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
     return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }
@@ -1105,6 +1105,8 @@ export class SellerOnboardingAgent extends BaseAgent {
     const screening = screeningFactor(evidence);
     if (screening) factors.push(screening);
 
+    if (sellerData?.blockedBefore === true) factors.push({ ...BLOCKED_BEFORE });
+
     evidence.forEach(e => {
       if (!e.success || !e.data) return;
 
@@ -1258,11 +1260,11 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
-  /** The decision of the model or, without one, of the rules; a screening that is not clear is never approved. 0.75 is what the rules give a REVIEW. */
+  /** The decision of the model or, without one, of the rules; a screening that is not clear, or a seller that was blocked before, is never approved. 0.75 is what the rules give a REVIEW. */
   async generateOnboardingDecision(risk, factors) {
     const decision = await this.proposeOnboardingDecision(risk, factors);
-    const hold = screeningHold(factors);
-    return hold && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { by: 'screening', reason: hold, confidence: 0.75 }) : decision;
+    const hold = approvalHold(factors);
+    return hold && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { ...hold, confidence: 0.75 }) : decision;
   }
 
   async proposeOnboardingDecision(risk, factors) {

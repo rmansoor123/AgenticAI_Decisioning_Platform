@@ -1,12 +1,30 @@
 // backend/services/business/seller-onboarding/decision-to-store.js — what an agent run means for the stored seller.
 
+import { changeDecision } from '../../../agents/core/decision-shape.js';
+import { BLOCKED_BEFORE, EARLIER_BLOCK } from '../../../agents/specialized/onboarding-checks.js';
+
 export const STATUS_OF = Object.freeze({ APPROVE: 'ACTIVE', REVIEW: 'UNDER_REVIEW', REJECT: 'BLOCKED' });
 
-/** The decision of the run. A missing or unknown action (a failed run, an invented word of the model) is a REVIEW: a person looks. */
-export function decisionToStore(agentResult) {
+/** Whether the stored row says BLOCKED or did so before a new evaluation overwrote it (`blockedBefore`, written by the platform only). */
+export const wasBlocked = (row) => row?.status === 'BLOCKED' || row?.blockedBefore === true;
+
+/** `next` for a row that replaces `current`: the earlier block stays known, until a person activates the seller (`lifted`). */
+export function rememberBlock(current, next, { lifted = false } = {}) {
+  const { blockedBefore: _sent, ...rest } = next;
+  return wasBlocked(current) && !lifted ? { ...rest, blockedBefore: true } : rest;
+}
+
+/** The decision of the run. A missing or unknown action (a failed run, an invented word of the model) is a REVIEW: a person looks.
+ *  `blocked`: the seller was blocked before or during the run, so it is not approved. The agent holds the first case itself. */
+export function decisionToStore(agentResult, { blocked = false } = {}) {
   const decision = agentResult?.result?.decision;
-  if (typeof decision?.action === 'string' && Object.hasOwn(STATUS_OF, decision.action)) return decision;
-  return { action: 'REVIEW', confidence: 0.5 };
+  if (typeof decision?.action !== 'string' || !Object.hasOwn(STATUS_OF, decision.action)) return { action: 'REVIEW', confidence: 0.5 };
+  return blocked && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', EARLIER_BLOCK) : decision;
+}
+
+export function factorsToStore(agentResult, { blocked = false } = {}) {
+  const factors = agentResult?.result?.riskFactors || [];
+  return blocked && !factors.some(f => f.factor === BLOCKED_BEFORE.factor) ? [...factors, { ...BLOCKED_BEFORE }] : factors;
 }
 
 /** The reasoning was written for the first decision; when a later step changed it, that is said first. */

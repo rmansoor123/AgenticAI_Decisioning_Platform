@@ -54,7 +54,7 @@ const deepens = agent._shouldDeepenInvestigation.bind(agent);
 agent._shouldDeepenInvestigation = (...a) => state.script.deepen === true && deepens(...a);
 
 const CLEAN = {
-  screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true } },
+  screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true, personScreened: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
 };
 const UNVERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: false } } };
@@ -185,6 +185,7 @@ describe('a changed decision of the onboarding agent', () => {
         for (const later of ACTIONS) {
           for (const second of [null, ...ACTIONS]) {
             state.published = [];
+            state.tables.clear();   // a seller that was blocked before is not approved
             const r = await onboard({ deepen: true, judge: { quality: 0.9, recommendation: 'uphold' }, decision: [REVIEW, { action: later, confidence: 0.8, reason: 'later' }], reflection: [revise(earlier), second ? revise(second) : NOTHING] });
             const harsher = ACTIONS[Math.max(ACTIONS.indexOf(earlier), ACTIONS.indexOf(later))];
             expect([earlier, later, second, r.status]).toEqual([earlier, later, second, STATUS[second ?? harsher]]);
@@ -241,6 +242,64 @@ describe('a changed decision of the onboarding agent', () => {
       const r = await onboard({});
       expect([r.status, r.stored.decision, r.stored.confidence]).toEqual(['UNDER_REVIEW', 'REVIEW', 0.5]);
     }
+  });
+
+  describe('the id of a seller that was blocked', () => {
+    const put = (row) => table('sellers').set('SLR-D1', { sellerId: 'SLR-D1', ...row });
+    const again = (script = { decision: APPROVE }, body) => { state.published = []; return onboard(script, body); };
+    const human = (path, method, body) => fetch(`${base}/sellers/SLR-D1${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    it('is never activated by a new evaluation, and factor and reason say why', async () => {
+      put({ status: 'BLOCKED' });
+      for (let i = 0; i < 3; i++) {   // the first run overwrites the BLOCKED
+        const r = await again({ decision: APPROVE }, { blockedBefore: false });
+        expect([r.status, r.stored.decision]).toEqual(['UNDER_REVIEW', 'REVIEW']);
+        expect(r.stored.reasoning).toMatch(/^Decision changed from APPROVE to REVIEW by earlier_block: .*blocked before/);
+        expect(r.stored.signals.filter(f => f.factor === 'BLOCKED_BEFORE')).toHaveLength(1);
+      }
+      expect((await again({ decision: REJECT, judge: { quality: 0.9, recommendation: 'uphold' } })).status).toBe('BLOCKED');
+    });
+
+    it('not after a failed run either', async () => {
+      for (const when of ['before', 'during']) {
+        state.tables.clear();
+        if (when === 'before') put({ status: 'BLOCKED' });
+        vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async () => { if (when === 'during') put({ status: 'BLOCKED' }); throw new Error('down'); });
+        state.published = [];
+        await fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'B' }) });
+        for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        expect(table('sellers').get('SLR-D1').status).toBe('EVALUATION_FAILED');
+        expect((await again()).status).toBe('UNDER_REVIEW');
+      }
+    });
+
+    it('not when it was blocked while the run was going on', async () => {
+      const evaluate = agent.evaluateSeller.bind(agent);
+      const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async (...a) => { const r = await evaluate(...a); put({ status: 'BLOCKED' }); return r; });
+      const r = await again();
+      spy.mockRestore();
+      expect([r.status, r.stored.signals.some(f => f.factor === 'BLOCKED_BEFORE'), r.announced.decision]).toEqual(['UNDER_REVIEW', true, 'REVIEW']);
+      expect((await again()).status).toBe('UNDER_REVIEW');
+    });
+
+    it('an edit or another status does not lift it, only a person who activates the seller', async () => {
+      for (const [path, method, body] of [['', 'PUT', { status: 'PENDING', blockedBefore: false }], ['/status', 'PATCH', { status: 'UNDER_REVIEW' }]]) {
+        put({ status: 'BLOCKED' });
+        await human(path, method, body);
+        await human('', 'PUT', { blockedBefore: false });
+        expect((await again()).status).toBe('UNDER_REVIEW');
+      }
+      await human('/status', 'PATCH', { status: 'ACTIVE' });
+      expect(table('sellers').get('SLR-D1')).not.toHaveProperty('blockedBefore');
+      expect((await again()).status).toBe('ACTIVE');
+    });
+
+    it('a seller that never was blocked cannot be marked from outside, and gets no new field', async () => {
+      put({ status: 'UNDER_REVIEW' });
+      await human('', 'PUT', { phone: '1', blockedBefore: true });
+      expect((await again({ decision: APPROVE }, { blockedBefore: true })).status).toBe('ACTIVE');
+      expect(table('sellers').get('SLR-D1')).not.toHaveProperty('blockedBefore');
+    });
   });
 
   it('the test sellers follow the same rule', async () => {
