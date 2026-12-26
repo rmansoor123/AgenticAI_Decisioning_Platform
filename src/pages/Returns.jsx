@@ -111,6 +111,7 @@ export default function Returns() {
                     <span className={`text-xs px-2 py-1 rounded ${statusColor(r.status)}`}>
                       {r.status}
                     </span>
+                    {r.stuck && <div className="text-xs text-orange-400 mt-1">Stuck: the check did not end. A person has to decide.</div>}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`text-sm font-medium ${r.riskScore == null ? 'text-gray-500' : riskColor(r.riskScore)}`}>

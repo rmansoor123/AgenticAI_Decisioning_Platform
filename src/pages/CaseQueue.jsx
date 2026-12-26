@@ -294,7 +294,8 @@ export default function CaseQueue() {
           </div>
 
           {caseDetail.subject === 'buyer' && (
-            <div className="text-sm text-gray-300">Buyer: <span className="font-mono text-white">{caseDetail.buyerId || 'not named'}</span>{caseDetail.relatedSellerId && <span className="text-gray-500"> · bought from {caseDetail.relatedSellerId}, whose rating this case does not touch</span>}</div>
+            <div className="text-sm text-gray-300">Buyer: <span className="font-mono text-white">{caseDetail.buyerId || 'not named'}</span>{caseDetail.relatedSellerId && <span className="text-gray-500"> · bought from {caseDetail.relatedSellerId}, whose rating this case does not touch</span>}
+              {caseDetail.pattern && <div className="text-gray-400 mt-1">{caseDetail.pattern}.</div>}</div>
           )}
 
           {/* Seller Info */}

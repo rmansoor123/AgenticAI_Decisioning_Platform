@@ -129,7 +129,7 @@ export default function BuyerTrustLive() {
               <h3 className="font-semibold text-white mb-3 flex items-center gap-2 text-sm">
                 <Users className="w-4 h-4 text-sky-400" /> Buyer Details
               </h3>
-              <p className="text-xs text-gray-500 mb-3">What you enter is a statement. An approval needs paid purchases of this buyer on record, otherwise a person looks at it.</p>
+              <p className="text-xs text-gray-500 mb-3">What you enter is a statement. An approval needs approved, undisputed purchases of this buyer on record, otherwise a person looks at it.</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Seller *</label>
