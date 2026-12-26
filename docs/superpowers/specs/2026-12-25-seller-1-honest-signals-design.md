@@ -14,6 +14,9 @@ Scores built on invented results cannot be trusted. Found in the code on 2026-12
 | The request body decides: `kycVerified`, `bankVerified`, `idVerification.isValid` sent by the caller are believed | `seller-onboarding/index.js` `POST /sellers` |
 | A check without a result adds no risk, so missing information looks like a clean seller | `analyzeOnboardingEvidence` |
 | Overall score: one domain at its maximum of 100 adds at most 14 points; HIGH (61) needs 7 domains at their maximum. None of the 113 stored profiles is HIGH or CRITICAL | `risk-profile/emit-event.js` |
+| The duplicate check finds the seller itself: the row is stored before the agent runs and is not left out, so every new seller counts as a duplicate (+35). Two sellers without a phone number also match | `seller-onboarding-agent.js` `check_duplicates` |
+| Sanctions: only the business name is screened for sellers from the forms (`accountHolderName` is sent, `name` is read), and an unloaded list looks clear | `screen_watchlist`, `screenWatchlistFree` |
+| No present tool can confirm an identity, a bank account or a credit history | Task 1 report |
 
 ## Goals
 1. Every outside check says **confirmed**, **contradicted** or **unknown**, with a reason and its basis. No invented value reaches a decision.
@@ -35,7 +38,7 @@ New detection, links between sellers, a new model, changes to the overall score 
 `{ check, outcome: 'confirmed'|'contradicted'|'unknown', reason, basis, source, simulated, checkedAt, facts }`
 - `basis`: `provider` | `public_list` | `format` | `platform_record` | `claim` | `none`.
 - Only `provider`, `public_list` and `platform_record` can confirm. `format` can contradict (a malformed number), never confirm. `claim` and `none` are always unknown.
-- `reason` for unknown: `not_configured`, `unavailable`, `format_only`, `claim_only`, `not_provided`, `not_supported`, `simulated_source`.
+- `reason` for unknown: `not_configured`, `unavailable`, `format_only`, `claim_only`, `not_provided`, `not_supported`, `simulated_source`, `not_run` (the agent plans its checks itself and can leave one out).
 - A frozen constructor refuses any other combination.
 
 **Adapter** (`checks/from-tool-result.js`): turns the present tool results into check results by their `source`. `simulation`, `deterministic-model` and `pre-qualified` give unknown. A source it does not know gives unknown.
@@ -45,9 +48,12 @@ A sanctions screening is confirmed clear only if the list was really loaded. A n
 
 **Honest decision** (`decision.js`, pure, versioned `seller-honest-v1`): required checks identity, sanctions, bank, and business for companies.
 - Contradicted sanctions, identity or bank → REVIEW with the reason; never an automatic rejection by one check.
+- Contradicted fraud lists → REVIEW with the reason.
 - Any required check unknown → REVIEW, `missing: [...]`.
-- APPROVE only with every required check confirmed and nothing contradicted.
-- The honest decision is stored as `honestAssessment` beside `onboardingRiskAssessment`. It changes no status, policy or risk event.
+- Weak signals never decide alone: a contradicted address, credit, e-mail or IP check (VPN, hosting network, disposable mail) is listed under `notes`.
+- A register entry whose status is not known does not confirm a business.
+- APPROVE only with every required check confirmed and no contradicted required check or fraud list.
+- The honest decision is stored as `honestAssessment` beside `onboardingRiskAssessment`. It changes no status, policy or risk event. The duplicate check is repaired in the honest path only; the present path stays as it is until the user decides.
 
 **Simulated provider** (`simulator/provider.js`): answers only for sellers of a marked simulator run, from that run's stored truth, with errors and outages at stated rates. Its results carry `simulated: true` and are refused for any other seller.
 
