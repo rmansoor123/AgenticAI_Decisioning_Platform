@@ -1,6 +1,6 @@
 // backend/evaluation/seller-risk/links/memory-store.js — a stand-in in memory for services/seller-risk/links/store.js (plan S2 Task 5). It
 // answers like the store does for simulated sellers who are never deleted and never change a detail: the same limits for crowds, the
-// same shapes. The rules themselves are the real ones.
+// same shapes. The limits of the store on rows (1,000 details of a seller, 20,000 rows) are far out of reach here, so `partial` is false. The rules themselves are the real ones.
 import { isCrowd, isStrongKind, linksOf } from '../../../services/seller-risk/links/rules.js';
 
 const keyOf = ({ kind, fingerprint }) => `${kind}:${fingerprint}`;

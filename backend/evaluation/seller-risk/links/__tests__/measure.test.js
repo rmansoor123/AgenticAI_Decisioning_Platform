@@ -53,6 +53,22 @@ describe('assessAll', () => {
     expect([a, b, c].map(r => r.atSignup.group)).toEqual([[], ['A'], ['A', 'B']]);
     expect(c.atSignup.linkedBlocked).toEqual(['A']);
   });
+  it('junk sellers behind a direct link: the link stays, only the circle is not whole', async () => {
+    // A is blocked and shares its account with B. B shares a document with 8 J, each J a tax number with 9 K, each K an account with 3 L.
+    const doc = { documentType: 'passport', documentNumber: 'KX7201934' };
+    const sellers = [apply('A', { accountNumber: '4837201955' }), apply('B', { accountNumber: '4837201955', ...doc })];
+    for (let i = 0; i < 8; i++) {
+      const taxId = `94-83720${10 + i}`;
+      sellers.push(apply(`J${i}`, { ...doc, taxId }));
+      for (let k = 0; k < 9; k++) {
+        const accountNumber = `59${i}${k}7301${k}${i}`;
+        sellers.push(apply(`K${i}${k}`, { taxId, accountNumber }), ...[0, 1, 2].map(m => apply(`L${i}${k}${m}`, { accountNumber })));
+      }
+    }
+    const [, b] = await assessAll({ sellers, events: [signup('A'), block('A'), ...sellers.slice(1).map(s => signup(s.sellerId))] });
+    expect(b.atSignup).toMatchObject({ blocked: 'linked_to_blocked', tooLarge: false, groupPartial: false });
+    expect(b.atEnd).toMatchObject({ blocked: 'linked_to_blocked', linkedBlocked: ['A'], tooLarge: true, groupPartial: true });
+  });
   it('the rule of S1 compares the written text of e-mail, phone, tax number and business name', async () => {
     const sellers = [apply('A', { taxId: '94-8372019', businessName: 'Amber Crate', phone: '' }), apply('B', { taxId: '94 8372019', businessName: 'Amber Crate', phone: '' }), apply('C', { taxId: '94-8372019', phone: '' })];
     const [, b, c] = await assessAll({ sellers, events: [signup('A'), block('A'), signup('B'), signup('C')] });
@@ -72,44 +88,71 @@ describe('assessAll', () => {
 });
 
 describe('the tables', () => {
-  const look = (over = {}) => ({ blocked: null, linkedBlocked: [], group: [], tooLarge: false, duplicates: [], blockedDuplicates: [], ...over });
-  const seller = (id, truth, atSignup = {}, atEnd = atSignup) => ({ sellerId: `R-${id}`, truth: { class: 'fraud', group: 1, returned: null, predecessor: null, knowsBlocked: false, ...truth }, result: { atSignup: look(atSignup), atEnd: look(atEnd), unreadable: [] } });
+  const look = (over = {}) => ({ blocked: null, linkedBlocked: [], group: [], tooLarge: false, groupPartial: false, duplicates: [], blockedDuplicates: [], ...over });
+  const seller = (id, truth, atSignup = {}, atEnd = atSignup, unreadable = []) => ({ sellerId: `R-${id}`, truth: { class: 'fraud', group: 1, returned: null, predecessor: null, knowsBlocked: false, ...truth }, result: { atSignup: look(atSignup), atEnd: look(atEnd), unreadable } });
   const banned = seller('0', { role: 'banned' });
-  const back = (id, returned, atSignup) => seller(id, { role: 'returning', returned, predecessor: 'R-0' }, atSignup);
+  const back = (id, returned, atSignup, unreadable) => seller(id, { role: 'returning', returned, predecessor: 'R-0' }, atSignup, atSignup, unreadable);
   const linked = { blocked: 'linked_to_blocked', linkedBlocked: ['R-0'], group: ['R-0'] };
+  const near = { blocked: 'near_blocked' };
 
   it('a returning seller is found only by the link to the seller it was, not by an accident or a note', () => {
-    const { returning, targets } = scoreOf([banned, back('1', 'one_strong_detail', linked), back('2', 'one_strong_detail', { ...linked, linkedBlocked: ['R-9'] }), back('3', 'strong_detail_rewritten', { blocked: 'near_blocked' }), back('4', 'behind_junk_crowd'), back('5', 'nothing'), back('6', 'only_weak_details', { blockedDuplicates: ['R-0'] })]);
-    expect(returning.all.found).toMatchObject({ count: 1, of: 6 });
+    const { returning, targets } = scoreOf([banned, back('1', 'one_strong_detail', linked), back('2', 'one_strong_detail', { ...linked, linkedBlocked: ['R-9'] }), back('3', 'strong_detail_rewritten', near), back('4', 'behind_junk_crowd'), back('5', 'nothing'), back('6', 'only_weak_details', { blockedDuplicates: ['R-0'] })]);
+    expect(returning.all.found).toMatchObject({ count: 1, of: 6, method: 'wilson' });
     expect(returning.keepOneStrongDetail).toMatchObject({ found: { count: 1, of: 4 }, noteOnly: { count: 1 }, nothingSaid: { count: 1 } });
     expect(returning.byClass.only_weak_details).toMatchObject({ found: { count: 0, of: 1 }, foundByS1: { count: 1 } });
-    expect(returning.changedEverything).toMatchObject({ count: 1, of: 6 });
-    expect(returning.byClass.only_email_or_phone.found).toEqual({ count: 0, of: 0, rate: null, ci95: null });
+    expect(returning.byClass.only_email_or_phone.found).toMatchObject({ count: 0, of: 0, rate: null, ci95: null });
+    expect(returning.changedEverything).toBeUndefined();
     expect(targets.returningWithStrongDetailFound).toMatchObject({ verdict: 'missed', atLeast: 0.7, measured: { rate: 0.25 } });
     expect(targets.honestLinkedToBlocked.verdict).toBe('not_measured');
   });
+  it('counts returning sellers with a detail that cannot be read', () => {
+    const { returning } = scoreOf([banned, back('1', 'one_strong_detail', linked, ['taxId']), back('2', 'one_strong_detail', linked, []), back('3', 'nothing', {}, ['phone', 'taxId'])]);
+    expect(returning.all.unreadableDetail).toMatchObject({ count: 2, of: 3 });
+    expect(returning.byClass.one_strong_detail.unreadableDetail).toMatchObject({ count: 1, of: 2 });
+  });
+  it('junk sign-ups have a table of their own and count nowhere else', () => {
+    const junk = (id, atSignup, atEnd) => seller(id, { role: 'junk' }, atSignup, atEnd);
+    const scored = scoreOf([banned, junk('1', linked), junk('2', linked, near), junk('3', near), junk('4', {}, linked)]);
+    expect(scored.junk).toMatchObject({ linkedToBlocked: { count: 2, of: 4, groups: 1 }, noteOnly: { count: 1, of: 4 } });
+    expect(scored.sellers).toMatchObject({ all: 5, junk: 4, honest: 0, returning: 0, ringMembers: 0, banned: 1 });
+  });
+  it('counts the sellers whose group was too large at the end', () => {
+    expect(scoreOf([banned, seller('1', { role: 'junk' }, {}, { tooLarge: true }), seller('2', { role: 'junk' }, { tooLarge: true }, {})]).groupsTooLarge).toMatchObject({ count: 1, of: 3 });
+  });
+  it('counts the sellers whose wider circle was not read whole, apart from the answer about direct links', () => {
+    const scored = scoreOf([banned, back('1', 'one_strong_detail', { ...linked, groupPartial: true })]);
+    expect(scored.widerCircleNotWhole).toMatchObject({ count: 1, of: 2 });
+    expect(scored.returning.all.found.count).toBe(1);
+  });
   it('honest sellers: by kind, by whether they know a blocked one, and in a group with any fraudster', () => {
-    const honest = (id, role, knowsBlocked, atSignup, atEnd) => seller(id, { class: 'honest', role, knowsBlocked }, atSignup, atEnd);
-    const rows = [banned, seller('9', { role: 'ring', group: 2 }), honest('1', 'joint_account', true, linked), honest('2', 'joint_account', false, {}, linked), honest('3', 'accountant', true, { blocked: 'near_blocked', blockedDuplicates: ['R-0'] }), honest('4', 'ordinary', false, { group: ['R-9'] }), honest('5', 'ordinary', false, { group: ['R-4'] })];
-    const { honest: { atSignup, atEnd }, targets } = scoreOf(rows);
-    expect(atSignup.all).toMatchObject({ linkedToBlocked: { count: 1, of: 5 }, nearBlocked: { count: 1 }, inGroupWithFraudster: { count: 2 }, linkedToBlockedByS1: { count: 1 } });
+    const honest = (id, role, knowsBlocked, atSignup, atEnd, group = 1) => seller(id, { class: 'honest', role, knowsBlocked, group }, atSignup, atEnd);
+    const rows = [banned, seller('9', { role: 'ring', group: 2 }), honest('1', 'joint_account', true, linked), honest('2', 'joint_account', false, {}, linked, 3), honest('3', 'accountant', true, { blocked: 'near_blocked', blockedDuplicates: ['R-0'] }, undefined, 4), honest('4', 'ordinary', false, { group: ['R-9'] }, undefined, null), honest('5', 'ordinary', false, { group: ['R-4'] }, undefined, null)];
+    const { honest: { atSignup, atEnd, groups, underOtherShares }, targets } = scoreOf(rows);
+    expect(atSignup.all).toMatchObject({ linkedToBlocked: { count: 1, of: 5, groups: 5 }, nearBlocked: { count: 1 }, linkedOrNoted: { count: 2 }, inGroupWithFraudster: { count: 2 }, linkedToBlockedByS1: { count: 1 } });
     expect(atSignup.byKind.joint_account.linkedToBlocked).toMatchObject({ count: 1, of: 2 });
     expect(atSignup.honestWhoKnowABlockedSeller.joint_account.linkedToBlocked).toMatchObject({ count: 1, of: 1 });
-    expect(atSignup.allOthers.linkedToBlocked).toMatchObject({ count: 0, of: 3 });
+    expect(atSignup.allOthers.linkedToBlocked).toMatchObject({ count: 0, of: 3, method: 'wilson_over_groups' });
     expect(atEnd.all.linkedToBlocked.count).toBe(2);
-    expect(targets.honestLinkedToBlocked).toMatchObject({ verdict: 'missed', atMost: 0.01 });
+    expect(groups).toMatchObject({ joint_account: { groups: 2, withBlocked: 1 }, accountant: { groups: 1, withBlocked: 1 }, two_shops: { groups: 0, withBlocked: 0 } });
+    // at 1/3 one of three families: (2/3) of a linked seller among 5 + 2/3 (an accountant without a blocked client has one honest client more)
+    expect(underOtherShares.linkedToBlocked.rates.map(r => r.share)).toEqual([1 / 12, 1 / 6, 1 / 3]);
+    expect(underOtherShares.linkedToBlocked.rates[2].rate).toBeCloseTo((2 / 3) / (2 + 2 / 3 + 1 + 2), 3);
+    expect(underOtherShares.linkedToBlocked.assumedWithout).toEqual(['accountant']);
+    expect(targets.honestLinkedToBlocked).toMatchObject({ verdict: 'missed', atMost: 0.01, underAssumedShares: { joint_account: 0.5, accountant: 1 } });
+    expect(targets.honestLinkedToBlocked.missedAboveShare).toBe(underOtherShares.linkedToBlocked.limitPassedAbove);
   });
-  it('a ring member is found with a member of the same ring; the first one has nobody yet', () => {
-    const member = (id, group, ids, end = ids) => seller(id, { role: 'ring', group }, { group: ids }, { group: end });
-    const { ringMembers } = scoreOf([member('0', 1, [], ['R-1']), member('1', 1, ['R-0']), member('2', 1, ['R-3']), member('3', 2, [], [])]);
-    expect(ringMembers.atSignup.foundOfLaterMembers).toMatchObject({ count: 1, of: 2 });
-    expect(ringMembers.atEnd.found).toMatchObject({ count: 2, of: 4 });
+  it('a ring member is found with a member of the same ring: of all at the own sign-up, of those who were not the first, and when all are there', () => {
+    const member = (id, group, ids, end = ids, s1 = [[], []]) => seller(id, { role: 'ring', group }, { group: ids, duplicates: s1[0] }, { group: end, duplicates: s1[1] });
+    const { ringMembers } = scoreOf([member('0', 1, [], ['R-1'], [[], ['R-1']]), member('1', 1, ['R-0'], ['R-0'], [['R-0'], ['R-0']]), member('2', 1, ['R-3'], ['R-3'], [['R-3'], ['R-3']]), member('3', 2, [], [])]);
+    expect(ringMembers.atSignup).toMatchObject({ found: { count: 1, of: 4, groups: 2 }, foundWithoutTheFirst: { count: 1, of: 2 }, foundByS1: { count: 1, of: 4 }, foundByS1WithoutTheFirst: { count: 1, of: 2 } });
+    expect(ringMembers.atEnd).toMatchObject({ found: { count: 2, of: 4 }, foundByS1: { count: 2, of: 4 } });
   });
-  it('a target is met at its limit, and says whether the interval agrees', () => {
+  it('a target is met at its limit by the exact share, and says whether the interval agrees', () => {
     const rows = (n, hits) => [banned, ...Array.from({ length: n }, (_, i) => back(String(i + 1), 'one_strong_detail', i < hits ? linked : {}))];
     const target = (n, hits) => scoreOf(rows(n, hits)).targets.returningWithStrongDetailFound;
     expect(target(10, 7)).toMatchObject({ verdict: 'met', intervalAgrees: false });
     expect(target(1000, 699)).toMatchObject({ verdict: 'missed', intervalAgrees: false });
+    expect(target(30001, 21000)).toMatchObject({ verdict: 'missed', measured: { rate: 0.7 } });
     expect(target(100, 95)).toMatchObject({ verdict: 'met', intervalAgrees: true });
     expect(target(100, 20)).toMatchObject({ verdict: 'missed', intervalAgrees: true });
     expect(TARGETS).toEqual({ returningWithStrongDetailFound: { atLeast: 0.7 }, honestLinkedToBlocked: { atMost: 0.01 } });
@@ -150,7 +193,7 @@ describe('the run', () => {
     const report = await runDevelopment({ reportFile, git: gitOf(clean), run });
     expect(run.mock.calls).toEqual([[[...LINK_DEVELOPMENT_SEEDS], true]]);
     expect(JSON.parse(readFileSync(reportFile, 'utf8'))).toEqual(JSON.parse(JSON.stringify(report)));
-    expect(report).toMatchObject({ kind: 'development', commit: COMMIT, seeds: [...LINK_DEVELOPMENT_SEEDS], assumptions: { targets: TARGETS } });
+    expect(report).toMatchObject({ kind: 'development', commit: COMMIT, seeds: [...LINK_DEVELOPMENT_SEEDS], assumptions: { targets: TARGETS, returningWhoChangeEverything: { count: 5, of: 34 } } });
     expect(Object.values(report.hashes).every(h => /^[0-9a-f]{64}$/.test(h))).toBe(true);
     expect(Object.keys(report.hashes)).toContain('services/seller-risk/links/kinds.js');
     const again = vi.fn();
@@ -172,18 +215,27 @@ describe('the run', () => {
       expect([argv, r.code, r.out.mock.calls.length, r.development.mock.calls.length, r.trial.mock.calls.length]).toEqual([argv, 1, 0, 0, 0]);
     }
     for (const seed of [5301, 5306, 5101, 5206, 5071]) {
-      const r = await call(['--seeds', String(seed)], { trial: runTrial });
-      expect([r.code, r.out.mock.calls, r.err.mock.calls]).toEqual([1, [], [['failed: seed_refused']]]);
+      const run = vi.fn();   // no plan of these seeds, even if the guard were broken
+      const r = await call(['--seeds', String(seed)], { trial: ({ seeds }) => runTrial({ seeds, run }) });
+      expect([r.code, r.out.mock.calls, r.err.mock.calls, run.mock.calls]).toEqual([1, [], [['failed: seed_refused']], []]);
     }
     expect((await call(['--help'])).code).toBe(0);
   });
-  it('the summary starts with the targets and the share that cannot be found', async () => {
+  it('the summary: verdicts first, the honest one under its assumption; what everybody changed is an assumption', async () => {
     const out = vi.fn();
     expect(await main(['--seeds', '4'], { out })).toBe(0);
-    const lines = out.mock.calls[0][0].split('\n');
+    const text = out.mock.calls[0][0];
+    const lines = text.split('\n');
     expect(lines[1]).toMatch(/^target (MET|MISSED): returning sellers with one strong detail found .* at least 70 %/);
-    expect(lines[2]).toMatch(/^target (MET|MISSED): honest sellers linked to a blocked one .* at most 1 %/);
-    expect(lines[3]).toMatch(/^changed everything and cannot be found: /);
+    expect(lines[2]).toMatch(/^target (MET|MISSED) under the assumed share of groups with a blocked member: honest sellers linked to a blocked one .* at most 1 %; missed above a share of |^target .* not missed at any share/);
+    const [findings, assumptions] = text.split('\nASSUMPTIONS');
+    expect(findings).not.toMatch(/change every/i);
+    expect(assumptions).toMatch(/change everything: 5 of 34/);
+    expect(assumptions).toMatch(/joint_account +1 of 6/);
     expect(lines.at(-1)).toBe(LIMITS.at(-1));
+  });
+  it('the report says which method each figure uses and what an interval without a case means', () => {
+    const text = LIMITS.join(' ');
+    for (const part of ['groups_resampled', 'wilson_over_groups', '`wilson`', 'tax']) expect(text).toContain(part);
   });
 });

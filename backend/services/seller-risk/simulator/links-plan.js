@@ -25,7 +25,7 @@ export const MAY_KNOW_BLOCKED = Object.freeze(['joint_account', 'shared_phone', 
  */
 export const LINK_SHARES = deepFreeze({
   sellers: 450,                                 // per seed, filled up with ordinary ones
-  rings: { groups: 3, size: [3, 8], withBlocked: 0.5 },   // neighbours share an account or a document in turn; in about half of them one member gets blocked
+  rings: { groups: 3, size: [3, 8], withBlocked: 0.5 },   // neighbours in the chain share an account or a document in turn, and they apply in any order; in about half of them one member gets blocked
   returning: { one_strong_detail: 12, strong_detail_rewritten: 6, only_email_or_phone: 5, only_weak_details: 5, nothing: 5 },   // one more behind each junk crowd
   returnsElsewhere: 0.2,                        // states another country the second time
   junk: { groups: 1, size: [8, 14] },           // sign-ups with a strong detail of a blocked seller; with ten holders besides the returning one it is a crowd
@@ -34,7 +34,9 @@ export const LINK_SHARES = deepFreeze({
   accountant: { groups: 1, size: [5, 30] }, agency: { groups: 1, size: [5, 30] },
   two_shops: { groups: 6, size: [2, 2] }, equal_business_name: { groups: 4, size: [2, 3] },
   new_tenant: { groups: 5, size: [2, 2] },      // the first one is the banned seller who lived there before
-  groupsWithBlocked: 0.2,                       // of the families, couples, offices, accountants and agencies, at least one of each: one member is a fraudster and is blocked before the others apply
+  // of the families, couples, offices, accountants and agencies, at least one of each, which makes 1 in 6 families and couples, 1 in 3 offices,
+  // and every accountant and agency; the measurement also gives the figures for other shares
+  groupsWithBlocked: 0.2,                       // one member is a fraudster and is blocked before the others apply
   writtenDifferently: 0.1,                      // of all other sellers: one number typed or pasted in another way
 });
 /** What the members of an honest group have in common: [detail, chance for the group]. ASSUMPTIONS too. */
@@ -103,7 +105,8 @@ function groupMakers(rng, make) {
     const members = several(rng.int(...LINK_SHARES.rings.size), () => seller('fraud', 'ring', { country: at }));
     const first = rng.int(0, 1);
     members.slice(1).forEach((m, i) => give(members[i], m, ['accountNumber', 'documentNumber'][(first + i) % 2]));
-    return { members, blocked: rng.chance(LINK_SHARES.rings.withBlocked) ? rng.pick(members) : null, soon: false };
+    // in the order of the chain everybody would find a neighbour there already
+    return { members: rng.shuffle(members), blocked: rng.chance(LINK_SHARES.rings.withBlocked) ? rng.pick(members) : null, soon: false };
   }
   function returning(cls, strong) {
     const at = country();

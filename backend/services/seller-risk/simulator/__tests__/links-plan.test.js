@@ -25,12 +25,14 @@ describe('planLinks', () => {
     expect(plans[1].sellers.map(s => s.sellerData.phone)).not.toEqual(plans[0].sellers.map(s => s.sellerData.phone));
     expect(Object.isFrozen(plans[0].sellers[0].sellerData) && Object.isFrozen(plans[0].sellers[0].truth) && Object.isFrozen(plans[0].events[0])).toBe(true);
   });
-  it('refuses used and kept seeds always, those of the measurement unless allowed', () => {
+  // the guard alone, never a plan: a broken guard must not use up a seed
+  it('the guard refuses used and kept seeds always, those of the measurement unless allowed', () => {
     expect(REFUSED_SEEDS).toHaveLength(13);
-    for (const seed of REFUSED_SEEDS) for (const development of [false, true]) expect(() => planLinks({ seed, development })).toThrow('seed_refused');
-    for (const seed of LINK_DEVELOPMENT_SEEDS) for (const development of [undefined, false, 'yes', 1]) expect(() => planLinks({ seed, development })).toThrow('seed_refused');
-    // the check alone: no plan of these seeds is made here
+    for (const seed of REFUSED_SEEDS) for (const development of [false, true]) expect(() => assertLinkSeed(seed, development)).toThrow('seed_refused');
+    for (const seed of LINK_DEVELOPMENT_SEEDS) for (const development of [undefined, false, 'yes', 1]) expect(() => assertLinkSeed(seed, development)).toThrow('seed_refused');
     for (const seed of LINK_DEVELOPMENT_SEEDS) expect(() => assertLinkSeed(seed, true)).not.toThrow();
+  });
+  it('a plan asks the guard', () => {
     for (const seed of ['1', 1.5, -1, null, undefined]) expect(() => planLinks({ seed })).toThrow('seed_invalid');
   });
   it('has every class and group in each run, and mostly ordinary sellers', () => {
@@ -62,16 +64,22 @@ describe('planLinks', () => {
       }
     }
   });
-  it('rings: each member shares an account or a document with the next, in turn', () => {
+  it('rings: each member shares an account or a document with the next, in turn; they apply in any order', () => {
     const rings = groups.filter(g => g[0].truth.role === 'ring');
     expect(rings).toHaveLength(LINK_SHARES.rings.groups * SEEDS.length);
     expect(rings.every(g => g.length >= 3 && g.length <= 8)).toBe(true);
     const plain = rings.filter(g => g.every(s => s.truth.rewritten === null));
     expect(plain.length).toBeGreaterThan(3);
+    let inOrder = 0;
     for (const ring of plain) {
-      const steps = ring.slice(1).map((m, i) => shared(ring[i], m));
-      steps.forEach((s, i) => { expect([['accountNumber'], ['documentNumber']]).toContainEqual(s); if (i > 0) expect(s).not.toEqual(steps[i - 1]); });
+      const steps = ring.flatMap((a, i) => ring.slice(i + 1).map((b, j) => ({ i, j: i + 1 + j, by: shared(a, b) }))).filter(s => s.by.length > 0);
+      expect(steps).toHaveLength(ring.length - 1);
+      const of = (i) => steps.filter(s => s.i === i || s.j === i).map(s => s.by);
+      for (const i of ring.keys()) { expect([1, 2]).toContain(of(i).length); expect(new Set(of(i).map(String)).size).toBe(of(i).length); }
+      for (const { by } of steps) expect([['accountNumber'], ['documentNumber']]).toContainEqual(by);
+      if (steps.every(s => s.j === s.i + 1)) inOrder++;
     }
+    expect(inOrder).toBeLessThan(plain.length / 2);
   });
   it('returning sellers keep what their class says and nothing else', () => {
     for (const { sellers } of plans) for (const s of sellers.filter(x => x.truth.returned)) {

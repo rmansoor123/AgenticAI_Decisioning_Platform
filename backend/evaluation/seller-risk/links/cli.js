@@ -15,19 +15,37 @@ const percent = (r) => (r.rate === null ? '-' : `${(r.rate * 100).toFixed(1)}% (
 const row = (label, ...cells) => `${label.padEnd(34)}${cells.map(c => c.padEnd(30)).join('')}`.trimEnd();
 const TARGET_NAMES = { returningWithStrongDetailFound: 'returning sellers with one strong detail found', honestLinkedToBlocked: 'honest sellers linked to a blocked one' };
 
-export function summary({ kind, seeds, targets, returning, ringMembers, junk, honest, groupsTooLarge, limits }) {
-  const wrong = (label, t) => row(label, ...['linkedToBlocked', 'nearBlocked', 'inGroupWithFraudster', 'linkedToBlockedByS1'].map(k => percent(t[k])));
-  const back = (label, t) => row(label, ...['found', 'noteOnly', 'foundByS1'].map(k => percent(t[k])));
+const WRONG = { linkedToBlocked: 'linked to blocked', nearBlocked: 'near blocked (note)', linkedOrNoted: 'linked or note', inGroupWithFraudster: 'in a group with a fraudster', linkedToBlockedByS1: 'by the rule of S1' };
+const share = (x) => `${(x * 100).toFixed(1)} %`;
+
+function targetLine(name, t) {
+  const under = name === 'honestLinkedToBlocked' ? ' under the assumed share of groups with a blocked member' : '';
+  if (t.verdict === 'not_measured') return `target NOT MEASURED: ${TARGET_NAMES[name]}`;
+  const limit = t.atLeast !== undefined ? `at least ${t.atLeast * 100} %` : `at most ${t.atMost * 100} %`;
+  const passed = under === '' ? '' : t.missedAboveShare === null ? '; not missed at any share' : `; missed above a share of ${share(t.missedAboveShare)}`;
+  return `target ${t.verdict.toUpperCase()}${under}: ${TARGET_NAMES[name]} ${percent(t.measured)}, ${limit}${passed}${t.intervalAgrees ? '' : '; the interval includes the target'}`;
+}
+
+export function summary({ kind, seeds, targets, returning, ringMembers, junk, honest, groupsTooLarge, widerCircleNotWhole, assumptions, limits }) {
+  const wrong = (label, t) => row(label, ...Object.keys(WRONG).map(k => percent(t[k])));
+  const back = (label, t) => row(label, ...['found', 'noteOnly', 'foundByS1', 'unreadableDetail'].map(k => percent(t[k])));
+  const other = Object.entries(honest.underOtherShares).filter(([, t]) => t !== null);
+  const changed = assumptions.returningWhoChangeEverything;
   return [
     `Links between simulated sellers (${kind}, seeds ${seeds.join(', ')}); in brackets the counts and the 95 % interval`,
-    ...Object.entries(targets).map(([k, t]) => `target ${t.verdict.toUpperCase()}: ${TARGET_NAMES[k]} ${percent(t.measured)}${t.verdict === 'not_measured' ? '' : `, ${t.atLeast !== undefined ? `at least ${t.atLeast * 100}` : `at most ${t.atMost * 100}`} %${t.intervalAgrees ? '' : '; the interval includes the target'}`}`),
-    `changed everything and cannot be found: ${percent(returning.changedEverything)} of the returning sellers`,
-    '', row('returning sellers, at sign-up', 'found', 'note only', 'found by the rule of S1'), back('all', returning.all), back('keep one strong detail', returning.keepOneStrongDetail), ...Object.entries(returning.byClass).map(([c, t]) => back(`  ${c}`, t)),
-    '', row('ring members', 'found', 'found by the rule of S1'), row('at sign-up, without the first', percent(ringMembers.atSignup.foundOfLaterMembers), percent(ringMembers.atSignup.foundByS1)), row('at the end', percent(ringMembers.atEnd.found), percent(ringMembers.atEnd.foundByS1)),
-    row('junk sign-ups', 'linked to blocked', 'note only'), row('all', percent(junk.linkedToBlocked), percent(junk.noteOnly)),
-    ...Object.entries({ atSignup: 'at sign-up', atEnd: 'at the end' }).flatMap(([at, words]) => ['', row(`honest sellers, ${words}`, 'linked to blocked', 'near blocked', 'in a group with a fraudster', 'linked by the rule of S1'), wrong('all', honest[at].all),
+    ...Object.entries(targets).map(([k, t]) => targetLine(k, t)),
+    '', row('returning sellers, at sign-up', 'found', 'note only', 'found by the rule of S1', 'a detail cannot be read'), back('all', returning.all), back('keep one strong detail', returning.keepOneStrongDetail), ...Object.entries(returning.byClass).map(([c, t]) => back(`  ${c}`, t)),
+    '', row('ring members', 'found', 'found by the rule of S1'), row('at their own sign-up', percent(ringMembers.atSignup.found), percent(ringMembers.atSignup.foundByS1)),
+    row('  without the first of each ring', percent(ringMembers.atSignup.foundWithoutTheFirst), percent(ringMembers.atSignup.foundByS1WithoutTheFirst)), row('when the whole ring is there', percent(ringMembers.atEnd.found), percent(ringMembers.atEnd.foundByS1)),
+    '', row('junk sign-ups', 'linked to blocked', 'note only'), row('all', percent(junk.linkedToBlocked), percent(junk.noteOnly)),
+    ...Object.entries({ atSignup: 'at sign-up', atEnd: 'at the end' }).flatMap(([at, words]) => ['', row(`honest sellers, ${words}`, ...Object.values(WRONG)), wrong('all', honest[at].all),
       ...Object.entries(honest[at].byKind).map(([k, t]) => wrong(`  ${k}`, t)), wrong('who know no blocked seller', honest[at].allOthers), ...Object.entries(honest[at].honestWhoKnowABlockedSeller).map(([k, t]) => wrong(`  knows one: ${k}`, t))]),
-    '', `groups too large to judge: ${percent(groupsTooLarge)}`, '', ...limits,
+    '', 'all honest sellers at sign-up, if another share of the groups had a blocked member',
+    ...(other.length === 0 ? [] : [row('  share', ...other[0][1].rates.map(r => share(r.share))), ...other.map(([k, t]) => row(`  ${WRONG[k]}`, ...t.rates.map(r => `${share(r.rate)} (${r.ci95.map(x => (x * 100).toFixed(1)).join('-')})`)))]),
+    '', `groups too large: ${percent(groupsTooLarge)}`, `wider circle not read whole: ${percent(widerCircleNotWhole)}`,
+    '', 'ASSUMPTIONS of the plan, no findings', `returning sellers who change everything: ${changed.count} of ${changed.of}`, 'groups of honest sellers with a blocked member in this run',
+    ...Object.entries(honest.groups).map(([k, g]) => row(`  ${k}`, `${g.withBlocked} of ${g.groups}`)),
+    '', ...limits,
   ].join('\n');
 }
 
