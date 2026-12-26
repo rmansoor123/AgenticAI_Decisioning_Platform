@@ -5,9 +5,9 @@ import { fault, sha256Of } from '../verification-eval.js';
 
 /** Under backend/. */
 export const PINNED_FILES = Object.freeze([
-  ...['hijack', 'page-scan', 'steer-scan', 'later-assessment', 'first-met', 'verification-service', 'services', 'monitor', 'actions', 'simulator/page-texts', 'simulator/score-k2'].map(f => `services/kya/${f}.js`),
+  ...['hijack', 'page-scan', 'steer-scan', 'later-assessment', 'first-met', 'verification-service', 'services', 'monitor', 'actions', 'policies/kya-pack', 'stores', 'constants', 'keyed-lock', 'timeouts', 'simulator/page-texts', 'simulator/score', 'simulator/score-k2'].map(f => `services/kya/${f}.js`),
   'services/kya/config/kya-hijack-v3.json', 'services/kya/config/kya-actions-v1.json',
-  'agents/core/agent-identity/verification.js', 'agents/core/agent-identity/hijack-signals.js', 'agents/core/input-sanitizer.js',
+  'services/ato/constants.js', 'agents/core/agent-identity/reason-codes.js', 'agents/core/agent-identity/verification.js', 'agents/core/agent-identity/hijack-signals.js', 'agents/core/input-sanitizer.js',
   ...['constants', 'layers/rules-layer', 'safety-cascade', 'policies/agent-safety-pack'].map(f => `agents/core/safety/${f}.js`),
   // scoring: the two commands and every module of the lab that they load
   ...['score_page_probe', 'page_probe', 'check_page_probe', 'page_word_model', 'train_page_probe', 'train_probes', 'train_classifier', 'streamed', 'sentinel', 'models', 'classifier', 'probes', 'bundles', 'config', 'resources'].map(f => `safety-lab/safety_lab/${f}.py`),

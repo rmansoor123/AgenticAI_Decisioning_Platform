@@ -320,6 +320,11 @@ describe('small parts', () => {
       const source = readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8');
       for (const [, name] of source.matchAll(/^\s*from \.(\w+) import/gm)) expect(files, `${f} loads ${name}`).toContain(`safety-lab/safety_lab/${name}.py`);
     }
+    // and every file of ours that a pinned part of the detector imports
+    for (const f of files.filter(x => /^(services\/kya\/(hijack|page-scan|steer-scan|later-assessment|first-met)|agents\/core\/agent-identity\/.*)\.js$/.test(x))) {
+      const source = readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8');
+      for (const [, spec] of source.matchAll(/^(?:import|export)[^;]* from '(\.[^']+)'/gm)) expect(files, `${f} imports ${spec}`).toContain(path.posix.join(path.posix.dirname(f), spec));
+    }
     expect(() => pinnedHashes(['services/kya/none.js'])).toThrow('pinned_file_missing');
   });
 });
