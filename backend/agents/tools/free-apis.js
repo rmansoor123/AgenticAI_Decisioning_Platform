@@ -325,7 +325,9 @@ export async function screenWatchlistFree(params) {
         size: ofacResult.indexSize ?? businessOfac?.indexSize ?? null,
         downloadedAt: ofacResult.listDownloadedAt ?? businessOfac?.listDownloadedAt ?? null
       },
-      latinTopScore: topScoreInLatin([name, businessName])
+      latinTopScore: topScoreInLatin([name, businessName]),
+      // the list is in Latin letters: a name in another script never matches it. Said here, because later the names may be references
+      readable: [name, businessName].every(n => isBlank(n) || toPlainLatin(n) !== null)
     }
   };
 }
@@ -757,6 +759,8 @@ export function toPlainLatin(name) {
     .replace(/\p{Pd}/gu, '-').replace(/[\p{Pi}\p{Pf}]/gu, "'").replace(/\s+/g, ' ').trim();
   return /^[\x20-\x7e]*[A-Za-z][\x20-\x7e]*$/.test(plain) ? plain : null;
 }
+
+const isBlank = (n) => n === undefined || n === null || (typeof n === 'string' && n.trim() === '');
 
 function topScoreInLatin(names) {
   const plain = names.map(toPlainLatin).filter((p, i) => p !== null && p !== names[i]);

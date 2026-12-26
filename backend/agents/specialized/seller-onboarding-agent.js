@@ -479,10 +479,12 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Tool: Check for duplicate sellers
     this.registerTool('check_duplicates', 'Check for duplicate or related seller accounts', async (params) => {
-      const { email, phone, businessName, taxId } = params;
+      const { ownSellerId, email, phone, businessName, taxId } = params;
 
-      // Check database for similar sellers
-      const allSellers = (await db_ops.getAll('sellers', 10000, 0) || []).map(s => s.data);
+      // Check database for similar sellers. The seller's own row is stored before the evaluation and is no duplicate; the key of the
+      // row counts before the id inside it, which the seller sent.
+      const isOwn = (row) => ownSellerId !== undefined && ownSellerId !== null && String(row.seller_id ?? row.data?.sellerId) === String(ownSellerId);
+      const allSellers = (await db_ops.getAll('sellers', 10000, 0) || []).filter(row => !isOwn(row)).map(s => s.data);
 
       const duplicates = allSellers.filter(s => {
         return s.email === email ||

@@ -49,7 +49,7 @@ agent.reasoningCheckpoint = { save: () => {}, clear: () => {} };
 agent._shouldDeepenInvestigation = () => false;
 
 const CLEAN = {
-  screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0 } },
+  screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
 };
 const LISTED = { ...CLEAN, screen_watchlist: { success: true, data: { sanctionsMatch: true, pepMatch: false, matches: [] } } };

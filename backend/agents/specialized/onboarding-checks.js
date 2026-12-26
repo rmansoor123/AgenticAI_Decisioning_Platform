@@ -1,5 +1,5 @@
 // backend/agents/specialized/onboarding-checks.js — two rules of the onboarding agent: a check is about this seller, whatever the language
-// model wrote into its plan, and a sanctions screening is clear only when somebody was screened against a list.
+// model wrote into its plan, and a sanctions screening is clear only when every name could be compared with a list.
 
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
 const isStated = (v) => isText(v) || Number.isFinite(v);
@@ -28,11 +28,17 @@ const AS_TEXT = ['accountNumber', 'routingNumber', 'documentNumber'];
 
 /**
  * The planned call with the data of the seller: what the plan left out is filled, what differs is replaced, and what the seller did not
- * state is removed. Quarantined values are references in the input already and stay such. Other calls are returned as they are.
+ * state is removed. A lookup of duplicates also gets the id of the seller (ownSellerId), so that it can leave out the seller's own row; an id that the
+ * model wrote is dropped, because it would hide that other seller. Quarantined values are references in the input already and stay such. Other calls are returned as they are.
  * @param {object} input the input of the run, after the safety hooks: { sellerId, sellerData }
  */
 export function aboutSeller(action, input) {
   const seller = input?.sellerData;
+  if (action.type === 'check_duplicates') {
+    const { ownSellerId: _model, ...params } = action.params ?? {};
+    const id = [input?.sellerId, seller?.sellerId].find(isStated);
+    action = { ...action, params: id === undefined ? params : { ...params, ownSellerId: id } };
+  }
   const byId = BY_ID.includes(action.type) && isStated(input?.sellerId);
   if (!byId && !(Object.hasOwn(FIELDS, action.type) && seller !== null && typeof seller === 'object')) return action;
   const params = { ...(action.params !== null && typeof action.params === 'object' && !Array.isArray(action.params) ? action.params : {}) };
@@ -73,7 +79,7 @@ function readScreening({ success, data, provenance }) {
     const weak = local && !data.pepMatch && scores.length > 0 && scores.every(s => Number.isFinite(s) && s < STRONG_MATCH);
     return weak ? POSSIBLE : MATCH;
   }
-  if (local) return hasName(data) && provenance?.list?.size > 0 ? CLEAR : NOT_SCREENED;
+  if (local) return hasName(data) && provenance?.list?.size > 0 && provenance.readable === true ? CLEAR : NOT_SCREENED;
   return data.source === 'simulation' ? NOT_SCREENED : CLEAR;   // a paid provider names no source
 }
 
@@ -88,5 +94,5 @@ export function screeningFactor(evidence) {
 export function openScreening(factors) {
   const open = (factors ?? []).find(f => OPEN.includes(f.factor));
   if (!open) return null;
-  return open.factor === NOT_SCREENED.factor ? 'The sanctions screening did not take place: a person has to do it' : 'The name is similar to one on the sanctions list: a person has to compare them';
+  return open.factor === NOT_SCREENED.factor ? 'The sanctions screening did not take place or could not read a name: a person has to do it' : 'The name is similar to one on the sanctions list: a person has to compare them';
 }

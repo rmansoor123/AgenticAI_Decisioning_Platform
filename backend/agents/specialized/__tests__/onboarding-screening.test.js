@@ -3,7 +3,7 @@
 // the sanctions list is invented (the cache file is stubbed); agent, tool and safety hooks are the real ones.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
-const script = vi.hoisted(() => ({ prompts: [] }));
+const script = vi.hoisted(() => ({ prompts: [], sellers: [] }));
 vi.mock('fs', async (original) => {
   const fs = await original();
   const isCache = (f) => String(f).endsWith('ofac-sdn-cache.json');
@@ -13,7 +13,7 @@ vi.mock('fs', async (original) => {
   return { ...fs, existsSync: (f) => isCache(f) || fs.existsSync(f), readFileSync: (f, ...a) => (isCache(f) ? text : fs.readFileSync(f, ...a)), writeFileSync: () => {}, mkdirSync: () => {} };
 });
 vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: () => {}, subscribe: () => {} }) }));
-vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: { getAll: async () => [], getById: async () => null, query: async () => [], raw: async () => [], insert: async () => ({}), update: async () => ({}), delete: async () => ({}), count: async () => 0, run: async () => ({}) } }));
+vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: { getAll: async (t) => (t === 'sellers' ? script.sellers.map(data => ({ data })) : []), getById: async () => null, query: async () => [], raw: async () => [], insert: async () => ({}), update: async () => ({}), delete: async () => ({}), count: async () => 0, run: async () => ({}) } }));
 vi.mock('../../core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: () => {}, searchKnowledge: () => [] }), default: {} }));
 vi.mock('../../core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
 vi.mock('../../core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async () => {}, saveEpisode: async () => {}, consolidatePatterns: async () => {} }) }));
@@ -32,6 +32,7 @@ vi.mock('../../core/llm-client.js', async (original) => {
 });
 
 const { SellerOnboardingAgent } = await import('../seller-onboarding-agent.js');
+const { aboutSeller } = await import('../onboarding-checks.js');
 const { initOFACScreening, screenName } = await import('../../tools/ofac-screening.js');
 const { screenWatchlistFree } = await import('../../tools/free-apis.js');
 const { assessSeller, runOf } = await import('../../../services/seller-risk/assess.js');
@@ -49,7 +50,7 @@ for (const m of ['log', 'warn']) vi.spyOn(console, m).mockImplementation(() => {
 
 beforeAll(initOFACScreening);
 const APPROVE = { action: 'APPROVE', confidence: 0.9, reason: 'fine' };
-beforeEach(() => { Object.assign(script, { prompts: [], plan: [{ tool: 'screen_watchlist', params: {} }], decision: APPROVE, reflection: null, followUp: [], rePlan: null }); });
+beforeEach(() => { Object.assign(script, { prompts: [], sellers: [], plan: [{ tool: 'screen_watchlist', params: {} }], decision: APPROVE, reflection: null, followUp: [], rePlan: null }); });
 afterEach(() => setSafetyRuntime(null));
 
 const SELLER = Object.freeze({ businessName: 'Bluebird Trading', accountHolderName: 'Ann Example', country: 'GB', email: 'ann@example.com', phone: '+15550100', taxId: 'T-1', address: '1 High Street',
@@ -57,7 +58,8 @@ const SELLER = Object.freeze({ businessName: 'Bluebird Trading', accountHolderNa
 const WEAK = 'Zoran Maldini';
 
 /** Every tool but the screening (or `tools`) echoes; `calls` holds what the tools were really called with. */
-async function run(seller, { tools = {}, deepen = false } = {}) {
+async function run(seller, { tools = {}, deepen = false, ...over } = {}) {
+  const id = 'id' in over ? over.id : 'SLR-1';
   const agent = new SellerOnboardingAgent();
   agent.evalTracker = { evaluateDecision: async () => {} };
   agent._shouldDeepenInvestigation = () => deepen;
@@ -66,7 +68,7 @@ async function run(seller, { tools = {}, deepen = false } = {}) {
     const handler = tools[name] ?? (name === 'screen_watchlist' ? tool.handler : async () => ({ success: true, data: { networkRisk: { exists: false } } }));
     agent.tools.set(name, { ...tool, handler: async (params) => { calls.push([name, params]); return handler(params); } });
   }
-  const thought = await agent.evaluateSeller('SLR-1', seller);
+  const thought = await agent.evaluateSeller(id, seller);
   expect(thought.error).toBeUndefined();
   const { decision, riskFactors } = thought.result;
   return { agent, thought, calls, called: (name) => calls.filter(([n]) => n === name).map(([, p]) => p), action: decision.action, decision, screening: riskFactors.filter(f => f.factor.startsWith('WATCHLIST')) };
@@ -150,10 +152,12 @@ describe('a planned check is about the seller', () => {
 
 describe('what a screening is worth', () => {
   const answer = (data, provenance) => ({ tools: { screen_watchlist: async () => ({ success: true, data: { sanctionsMatch: false, pepMatch: false, matches: [], ...data }, ...(provenance ? { provenance } : {}) }) } });
-  const local = (data, size = 19000) => answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size }, latinTopScore: 0 });
+  const local = (data, size = 19000) => answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size }, latinTopScore: 0, readable: true });
   const UNSCREENED = {
     'no name': [{ country: 'GB' }], 'blank names': [{ businessName: ' ', accountHolderName: '' }], 'a name that is too long to compare': [{ ...SELLER, accountHolderName: 'a'.repeat(5000) }],
     'no loaded list': [SELLER, local({}, null)], 'a failed call': [SELLER, { tools: { screen_watchlist: async () => ({ success: false, error: 'x' }) } }],
+    'a person in another script': [{ ...SELLER, accountHolderName: 'Зоран Малдович' }], 'a company in another script': [{ ...SELLER, businessName: '蓝鸟贸易有限公司' }],
+    'one look-alike letter': [{ ...SELLER, accountHolderName: 'Zorаn Maldovic Petrovic Smith' }], 'an answer that does not say it': [SELLER, answer({ name: 'Ann', source: 'ofac-local' }, { list: { size: 19000 }, latinTopScore: 0 })],
     'an invented answer': [SELLER, answer({ name: 'Ann', source: 'simulation' })],
   };
   for (const [label, [seller, over]] of Object.entries(UNSCREENED)) {
@@ -196,7 +200,7 @@ describe('what a screening is worth', () => {
 
   it('several screenings count once: the worst match, else the one that worked', async () => {
     const agent = new SellerOnboardingAgent();
-    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size } } });
+    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size }, readable: true } });
     const factors = (...evidence) => agent.analyzeOnboardingEvidence(evidence).map(f => f.factor);
     expect(factors(e(false), e(true, {}), e(true, {}))).toEqual(['WATCHLIST_CLEAR']);
     expect(factors(e(true, {}), e(true, { sanctionsMatch: true, matches: [{ score: 0.9 }] }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
@@ -219,7 +223,66 @@ describe('what a screening is worth', () => {
   });
 });
 
+it('names with accents are readable, and a match counts beside a name in another script', async () => {
+  expect(names(await run({ ...SELLER, accountHolderName: 'Łukasz Peñalva', businessName: 'Müller & Søn' }))).toEqual(['WATCHLIST_CLEAR']);
+  expect(names(await run({ ...SELLER, accountHolderName: 'Zoran Maldovic', businessName: '蓝鸟贸易有限公司' }))).toEqual(['WATCHLIST_MATCH']);
+});
+
+describe('check_duplicates', () => {
+  const STORED = { ...SELLER, sellerId: 'SLR-1', status: 'EVALUATING' };   // POST /sellers stores the row before the run
+  const OTHER = { sellerId: 'SLR-2', email: SELLER.email, phone: '+1999', businessName: 'Other', taxId: 'T-2' };
+  const lookup = async (seller, params = {}, id = 'SLR-1') => {
+    script.plan = [{ tool: 'check_duplicates', params }];
+    const agent = new SellerOnboardingAgent();
+    const { handler } = agent.tools.get('check_duplicates');
+    const { thought } = await run(seller, { tools: { check_duplicates: handler }, id });
+    const { evidence, riskFactors } = thought.result;
+    return { found: evidence.find(e => e.source === 'check_duplicates').data.duplicates.map(d => d.sellerId), counted: riskFactors.filter(f => f.factor === 'DUPLICATE_ACCOUNT').length };
+  };
+
+  it('does not find the seller itself', async () => {
+    script.sellers = [STORED];
+    expect(await lookup(STORED)).toEqual({ found: [], counted: 0 });
+  });
+
+  it('finds another seller with the same e-mail address, whatever id the model writes', async () => {
+    script.sellers = [STORED, OTHER];
+    for (const params of [{}, { ownSellerId: 'SLR-2', sellerId: 'SLR-2' }]) expect(await lookup(STORED, params)).toEqual({ found: ['SLR-2'], counted: 1 });
+    // also when the seller sent its id as a number
+    script.sellers = [{ ...STORED, sellerId: 7 }, OTHER];
+    expect((await lookup({ ...STORED, sellerId: 7 }, {}, '7')).found).toEqual(['SLR-2']);
+  });
+
+  it('without a seller id nothing is left out, also no row without one', async () => {
+    const { sellerId: _id, ...nameless } = OTHER;
+    script.sellers = [OTHER, nameless];
+    for (const params of [{}, { ownSellerId: 'SLR-2', sellerId: 'SLR-2' }]) expect((await lookup(SELLER, params, undefined)).found).toEqual(['SLR-2', undefined]);
+    // the id of the run is missing, that of the data is there
+    script.sellers = [STORED, OTHER];
+    expect((await lookup(STORED, {}, undefined)).found).toEqual(['SLR-2']);
+  });
+
+  it('a call without any seller data does not take the id of the model', () => {
+    const action = { type: 'check_duplicates', params: { email: 'a@b.c', ownSellerId: 'SLR-2' } };
+    for (const input of [undefined, {}, { sellerData: null }]) expect(aboutSeller(action, input).params).toEqual({ email: 'a@b.c' });
+    expect(aboutSeller(action, { sellerId: 'SLR-1' }).params).toEqual({ email: 'a@b.c', ownSellerId: 'SLR-1' });
+  });
+});
+
 describe('containment', () => {
+  it('a long company name in another script is not clear either, although the evidence holds a reference', async () => {
+    const refStore = new RefStore();
+    const hooks = new AgentSafetyHooks({
+      engine: { check: async () => ({ action: 'allow', policyResults: [] }) }, manifests: { getAgent: (id) => AGENT_MANIFESTS[id] }, refStore, reader: new QuarantinedReader({ llmClient: null, refStore }),
+      gatekeeper: { modeFor: () => 'enforce', recordQuarantine: async () => {}, authorizeTool: async () => ({ allowed: true }), authorizeMemoryWrite: async () => ({ allowed: true }), authorizeDecision: async () => ({}) },
+    });
+    vi.spyOn(hooks, 'checkFinalDecision').mockResolvedValue({});
+    setSafetyRuntime({ hooks });
+    const r = await run({ ...SELLER, businessName: 'Торговый дом игрушек и подарков Синяя птица' });
+    expect(r.thought.result.evidence[0].data.businessName).toMatch(/^\$U-/);
+    expect([names(r), r.action]).toEqual([['WATCHLIST_NOT_SCREENED'], 'REVIEW']);
+  });
+
   it('sees the final parameters, and a quarantined value stays a reference until the tool runs', async () => {
     const NAME = 'Bluebird House of Fine Wooden Toys Ltd';
     const refStore = new RefStore();
