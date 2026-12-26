@@ -21,9 +21,9 @@ No approval, rejection, block or status change (S4, the user's decision). No cha
 ## Design
 **Findings** (`detection/findings.js`, pure): codes only, from the stored checks, links and duplicates: each contradicted check with its reason, each confirmed check, `linked_to_blocked`, `near_blocked`, strong links to several sellers, shared contact details, a crowd. Never a finding: country, nationality, kind of name, language, foreign document, what the seller claims, an unknown check. Unknown gives 0 points and is said: `basedOn` lists how many of the checks gave an answer.
 
-**Points** (`detection/points-v1.json`, frozen, with the hash of the code that made it): one whole number for each finding, 10 points = ten times as likely among fraudsters, smoothed, capped at 20. A contradiction never gives fewer than 0 and a confirmation never more than 0. Findings that say the same thing (duplicate e-mail and shared e-mail link) count once, the stronger one. A finding seen fewer than 20 times in development gets its hand-set value and is marked so.
+**Points** (`detection/points-v1.json`, frozen, with the hash of the code that made it): one whole number for each finding, 10 points = ten times as likely among fraudsters, smoothed, capped at 20. A contradiction never gives fewer than 0 and a confirmation never more than 0. Findings that say the same thing (duplicate e-mail and shared e-mail link) count once, the stronger one. A finding seen fewer than 20 times in development gets its hand-set value and is marked so. So does a finding that only one class has in development: it shows how the simulator is built, not what it is worth.
 
-**Priority** (`detection/priority.js`, version `seller-priority-v1`): the sum and two limits, fixed on the development seeds: `high` holds at most 15 % of the honest sellers. With fewer than two answered checks and no link finding the priority is `normal` with the note `too_little_known`, never `low`.
+**Priority** (`detection/priority.js`, version `seller-priority-v1`): the sum and two limits, fixed on the development seeds: `high` holds at most 15 % of the honest sellers, with a margin: the lowest limit at which also the upper end of the 95 % interval, each seed scored with the points of the others, is at most 15 %. `low` may hold at most 10 % of the fraudsters; if no limit does that, nobody is `low`. With fewer than two answered checks and no link finding the priority is `normal` with the note `too_little_known`, never `low`. A sanctions list match is always `high`, by a rule of its own and not by points: most matches are namesakes, but it has to be looked at first.
 
 **Recorded** as `data.reviewPriority` with version, time, points for each finding and priority, beside the honest assessment and after links are known; again when either is renewed. Best effort, never waited for. Out of prompts, agent tools and whole-row answers like `honestAssessment`.
 
@@ -40,3 +40,6 @@ The points come from a simulator whose rates are assumptions; they show that the
 
 ## Decisions that belong to the user
 Whether the priority orders the real review queue by itself, and anything that acts on it.
+
+## Changes after the first development run (2026-12-26, before any held-out run)
+The margin of `high`, hand-set points for one-class findings and the rule for sanctions matches were added after the development figures were seen. The targets did not change.
