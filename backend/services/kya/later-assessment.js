@@ -28,7 +28,7 @@ export class LaterAssessments {
   constructor({ stores, hijack, steer, executor, config, withLock, clock = Date.now }) {
     Object.assign(this, { stores, hijack, steer, executor, config, withLock, clock });
     this.stats = { scored: 0, waited: 0, raised: 0, expired: 0, dropped: 0, truncated: 0, failed: 0, lastFailureCode: null };
-    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy, triedAt }
+    this.waiting = new Map();   // verification id -> { ts, madeAt, pages: Set of page ids, or null while not known, busy, triedAt, seen: `good` of the scanner at the last look }
     this.loaded = false;
     steer.waiting = () => new Set([...this.waiting.values()].flatMap(e => [...(e.pages ?? [])]));
   }
@@ -55,10 +55,12 @@ export class LaterAssessments {
         continue;
       }
       const waited = started - entry.ts >= LAST_CALL_MS || started - Math.max(entry.madeAt, this.steer.answeringSince) >= WAIT_MS;
-      if (!waited && entry.pages && [...entry.pages].some(p => this.steer.isOpen(p))) continue;
+      const { good } = this.steer;   // new results since the last look?
+      const early = !waited && started - entry.madeAt >= WAIT_MS && entry.seen !== good;
+      if (!waited && !early && entry.pages && [...entry.pages].some(p => this.steer.isOpen(p))) continue;
       entry.busy = true;
       entry.triedAt = started;
-      const work = this._assess(id, entry, waited).finally(() => { entry.busy = false; });
+      const work = this._assess(id, entry, { waited, early }).then(() => { if (early) entry.seen = good; }).finally(() => { entry.busy = false; });
       try { await withTimeout(work, ONE_TIMEOUT_MS, 'verification_timeout'); } catch (err) { this._failed(err); }
     }
   }
@@ -72,7 +74,8 @@ export class LaterAssessments {
   }
   _failed(err) { this.stats.failed++; this.stats.lastFailureCode = safeErrorCode(err); }
 
-  async _assess(id, entry, waited) {
+  /** `early`: the 30 minutes are over but the lab does not answer; then only a stored score that raises the level to a review ends the wait. */
+  async _assess(id, entry, { waited, early }) {
     const { verifications, requests, agents, mandates } = this.stores;
     const v = await verifications.get(id);
     const request = v && !v.hijackLater ? await requests.get(v.requestId) : null;
@@ -82,10 +85,10 @@ export class LaterAssessments {
     const trace = hijackTrace({ again: true });
     const found = hijackOf(await this.hijack.assess({ request, agent, reservation, trace }));
     if (trace.failed) throw fault(trace.failed);   // what could not be read is no result
-    if (found.pagesPending > 0 && !waited) { entry.pages = trace.pending; return; }
+    const raised = found.level >= this.config.reviewFromLevel && v.hijack.level < this.config.reviewFromLevel;
+    if (found.pagesPending > 0 && !waited && !(early && raised)) { entry.pages = trace.pending; return; }
     const reason = found.pagesPending > 0 ? 'waited' : 'scored';
     const at = new Date(this.clock()).toISOString();
-    const raised = found.level >= this.config.reviewFromLevel && v.hijack.level < this.config.reviewFromLevel;
     if (raised) await this._record({ ...v, hijack: found });   // before the row, which says that it is done
     if (await this._store(v, { ...found, at, reason })) { this.stats[reason]++; if (raised) this.stats.raised++; }
     this.waiting.delete(id);

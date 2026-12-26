@@ -103,6 +103,40 @@ describe('an assessment with the page classifier', () => {
     expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited', pagesPending: 1, degraded: true });
     expect(w.rows('kya_actions')).toEqual([expect.objectContaining({ policyId: 'TS-KYA-REVIEW', late: true })]);
   });
+  it('a page that crashes the lab between good batches does not hide a flagged one either', async () => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); const usual = w.lab.pageScore;
+    w.steer.client = { pageScore: async (pages) => { if (pages.some(p => p.text === 'BAD')) throw labFault('unreachable'); return usual(pages); } };
+    await w.add('shop', 'STEER', SHOP); await w.add('bad', 'BAD'); await w.read('shop', 'bad'); await w.buy();
+    for (let i = 0; i < 55; i++) { w.advance(MIN); await w.add(`g${i}`); for (const n of [`g${i}`, 'bad']) await w.scanner.scan(page(n)); await w.batch(); await w.later.sweep(); }
+    expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited', pagesPending: 1 });
+  });
+  it.each([['the lab went away', false], ['also after a restart', true]])('a stored score that gives the review level is used after 30 minutes, without the lab: %s', async (_name, again) => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) });
+    await w.add('shop', 'STEER', SHOP); await w.add('other'); await w.read('shop', 'other'); await w.buy();
+    w.lab.answer = (pages) => ({ modelId: w.lab.modelId, headSha256: w.lab.head, results: pages.map(({ id }) => (id === page('shop') ? { id, score: 0.99, windows: 1, truncated: false } : { id, error: 'non_finite' })) });
+    await w.batch();
+    w.lab.answer = () => { throw labFault('unreachable'); };
+    await w.add('b'); await w.scanner.scan(page('b')); await w.batch();
+    if (again) w.restart();
+    w.advance(28 * MIN); await w.later.sweep(); expect(await w.row()).not.toHaveProperty('hijackLater');
+    w.advance(3 * MIN); await w.later.sweep();
+    const { hijackLater } = await w.row();
+    expect(hijackLater).toMatchObject({ level: 3, reason: 'waited', pagesPending: 1, degraded: true });
+    expect(w.rows('kya_actions')).toHaveLength(1);
+    w.lab.answer = null; w.advance(60 * MIN); await w.batch(); await w.later.sweep();
+    expect((await w.row()).hijackLater).toEqual(hijackLater);
+    expect(w.rows('kya_actions')).toHaveLength(1);
+  });
+  it('a score that comes after the 30 minutes is used too, and without a new one nothing is read again', async () => {
+    const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); const usual = w.lab.pageScore;
+    await w.add('shop', 'STEER', SHOP); await w.add('other'); await w.read('shop', 'other'); await w.buy();
+    w.steer.client = { pageScore: async () => { throw labFault('unreachable'); } }; await w.batch();
+    w.advance(40 * MIN); await w.later.sweep();
+    const assess = vi.spyOn(w.later, '_assess'); await w.later.sweep(); expect(assess).not.toHaveBeenCalled();
+    w.steer.client = { pageScore: async (pages) => { const r = await usual(pages); r.results = r.results.map(x => (x.id === page('shop') ? x : { id: x.id, error: 'non_finite' })); return r; } };
+    await w.batch(); await w.later.sweep();
+    expect((await w.row()).hijackLater).toMatchObject({ level: 3, reason: 'waited' });
+  });
   it.each([['the lab never came back', false], ['also after a restart', true]])('two hours before the 24 hours end it is made in any case: %s', async (_name, again) => {
     const w = await world(); w.lab.answer = () => { throw labFault('unreachable'); };
     await w.add('a'); await w.read('a'); await w.buy(); await w.batch();

@@ -2,6 +2,13 @@
 // page without a result queues its id; the monitor's tick starts one batch at a time and waits for none. The result stands on the page
 // row beside `scan` and belongs to one text, one config version and one head. The lab gets the text of the row as it is; no text, page id
 // or message of an error leaves this file any other way. The queue is in memory: after a restart a page is queued when it is next looked at.
+// State of the queue, all in memory. `lanes`: where the next batch comes from: `newest` and `oldest` (the two ends, in turn), `doubted`,
+// `failed` (put aside before). Per lane: `size`, most pages of its next batch: halved by a failure that pages may cause, doubled by a result.
+//   spoilt  the pages of its smallest failed batch, one of which is bad; a page leaves it when it is scored, put aside or in doubt
+//   lost    how often this lane met `unreachable` since its last result. The first one of a batch of several pages halves nothing
+// good      batches with a result since the start; never reset
+// doubt     on a queued page: `good` when it failed alone and the machine may be the cause. When `good` has grown it is asked again, alone or with
+//           other such pages; a second failure alone puts it aside (`failedPages`, 10 minutes). It goes when the page leaves the queue
 import { textHashOf } from './page-scan.js';
 import { safeErrorCode } from './constants.js';
 import { createKeyedLock } from './keyed-lock.js';
@@ -31,6 +38,10 @@ const MAYBE_A_PAGE = new Set(['admission_refused', 'unreachable']);
 const SILENT_MS = 30 * 60000;
 /** Of the places in a batch one in four goes to a page that no checkout waits for. */
 const OTHERS_EVERY = 4;
+/** One turn in four goes to pages that failed before: one may have been blamed by mistake. After a turn that failed again they have none
+ *  for an hour, because really bad ones would take the time of the others. */
+const FAILED_EVERY = 4;
+const FAILED_REST_MS = 60 * 60000;
 /** A page code that is final for this text and head. It is stored on the row, so that no restart asks again. */
 const FINAL = 'too_many_tokens';
 const fault = (code) => Object.assign(new Error(code), { code });
@@ -76,10 +87,9 @@ export class SteerScanner {
     this.failedPages = new Map();   // page id -> { until, textHash }; kept after `until`, because such a page comes after all others
     /** The queue is read from both ends in turn, so that new bad pages at one cannot keep the other from being scored. Each end has its own
      *  batch size and its `spoilt`: the pages of the smallest batch that failed, one of which is bad. */
-    this.lanes = Object.fromEntries(['newest', 'oldest', 'doubted', 'failed'].map(k => [k, { name: k, size: MAX_BATCH_PAGES, spoilt: [] }]));
-    this.last = null; this.turned = false; this.picks = 0;
+    this.lanes = Object.fromEntries(['newest', 'oldest', 'doubted', 'failed'].map(k => [k, { name: k, size: MAX_BATCH_PAGES, spoilt: [], lost: 0 }]));
+    this.last = null; this.turned = false; this.turns = 0; this.restUntil = 0; this.picks = 0;
     this.good = 0;                       // batches with a result
-    this.lost = 0;                       // `unreachable` in a row
     this.failingSince = null;            // the first failure after the last batch with a result
     this.answeringSince = Infinity;      // since when batches get a result, or a plain "no head"; Infinity while the lab is away or fails
     this.waiting = () => new Set();
@@ -142,7 +152,7 @@ export class SteerScanner {
       if (this.stopped) return;
       this.state = 'ready'; this.headSeen = true;
       this._answers();
-      this.good++; this.lost = 0; this.failingSince = null; this.waitMs = 0;
+      this.good++; lane.lost = 0; this.failingSince = null; this.waitMs = 0;
       lane.size = Math.min(lane.size * 2, MAX_BATCH_PAGES);
       lane.spoilt = lane.spoilt.filter(id => !pages.some(p => p.pageId === id));
       if (this.stats.failed === failedBefore) this.stats.lastFailureCode = null;
@@ -157,6 +167,7 @@ export class SteerScanner {
     } catch (err) {
       const code = safeErrorCode(err);
       this.stats.lastFailureCode = code;
+      if (err.lab && lane === this.lanes.failed) this.restUntil = this.clock() + FAILED_REST_MS;
       const pagesDidIt = err.lab && !NOT_THE_PAGES.has(code);
       if (pagesDidIt) this._narrow(lane, pages, code);
       this.waitMs = pagesDidIt && !MAYBE_A_PAGE.has(code) ? 0 : Math.min(this.waitMs ? this.waitMs * 2 : RETRY_MIN_MS, RETRY_MAX_MS);
@@ -165,7 +176,7 @@ export class SteerScanner {
   }
   /** One of these pages may have spoilt the batch: half of them next time; a page that was alone is left alone for a while. */
   _narrow(lane, pages, code) {
-    if (code === 'unreachable' && ++this.lost < 2) return;   // a lab that was just switched off
+    if (code === 'unreachable' && ++lane.lost < 2 && pages.length > 1) return;   // a lab that was just switched off
     lane.size = Math.max(1, Math.floor(pages.length / 2));
     lane.spoilt = pages.length > 1 ? pages.map(p => p.pageId) : [];
     if (pages.length > 1) return;
@@ -175,13 +186,14 @@ export class SteerScanner {
   }
   _answers() { if (this.answeringSince === Infinity) this.answeringSince = this.clock(); }
 
-  /** Whose turn it is, with the pages it takes from (`ids`). Pages that failed before come when no other is left, so that they never share
-   *  a batch with one that did not. A page in doubt waits until another one was scored; then it is asked again, every other time at most, so that the others go on. */
+  /** Whose turn it is, with the pages it takes from (`ids`). Pages that failed before never share a batch with one that did not: they get
+   *  every fourth turn (see FAILED_REST_MS), and all when no other page is left. A page in doubt waits until another one was scored; then it is asked again, every other time at most, so that the others go on. */
   _lane() {
     const { newest, oldest, doubted, failed } = this.lanes;
     const ids = { again: [], untried: [], failed: [], doubted: [] };
     for (const [id, { doubt }] of this.queue) ids[doubt !== null ? (doubt < this.good ? 'again' : 'doubted') : this.failedPages.has(id) ? 'failed' : 'untried'].push(id);
     const take = (lane, from) => Object.assign(lane, { ids: from });
+    if (++this.turns % FAILED_EVERY === 0 && ids.failed.length && this.clock() >= this.restUntil) return this.last = take(failed, ids.failed);
     if (ids.again.length && (this.last !== doubted || !ids.untried.length)) return this.last = take(doubted, ids.again);
     if (!ids.untried.length) return this.last = ids.failed.length ? take(failed, ids.failed) : take(doubted, ids.doubted);
     const [lane, other] = this.turned ? [oldest, newest] : [newest, oldest];
