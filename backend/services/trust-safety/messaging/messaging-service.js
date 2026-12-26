@@ -230,7 +230,7 @@ export class MessagingService {
     if (outcome.safety) patch.safety = outcome.safety;
     if (resolvedBy) patch.resolvedBy = resolvedBy;
     const pending = outcome.holdReason === 'pending_safety_check';   // the late verdict counts, once
-    const counts = Boolean(verdict && !pending && COUNTED.has(verdict.judgedAction ?? judgedAction(verdict)) && !message.flagCounted);
+    const counts = Boolean(verdict && !pending && COUNTED.has(judgedAction(verdict)) && !message.flagCounted);
     if (counts) patch.flagCounted = true;
 
     if (outcome.state === 'held' && outcome.holdReason === 'review' && !(await this._openCase(conv, message, verdict))) {
@@ -292,7 +292,7 @@ export class MessagingService {
     return (await read()) ?? stored;
   }
 
-  async onLateVerdict({ verdictId, lateAction, triggeredPolicyId = null, judgedAction: judged = null, unjudged = false }) {
+  async onLateVerdict({ verdictId, lateAction, triggeredPolicyId = null, judgedAction: judged = null, lateWouldBeAction = null, unjudged = false }) {
     const found = await this.store.findByVerdictId(verdictId);
     if (!found) return;
     return this._withLock(`msg:${found.messageId}`, async () => {
@@ -316,9 +316,11 @@ export class MessagingService {
       const stored = await this._finalVerdict(verdictId);
       const final = stored && !stored.partial ? stored : null;
       const policyId = triggeredPolicyId ?? stored?.triggeredPolicyId ?? null;
+      // Without the final verdict only the event tells what was found; the first, partial results do not.
       const late = {
-        ...(stored || {}), verdictId, action: lateAction, partial: false, triggeredPolicyId: policyId, policyResults: stored?.policyResults || [],
+        ...(final || {}), verdictId, action: lateAction, partial: false, triggeredPolicyId: policyId, policyResults: final?.policyResults || [],
         judgedAction: judged ?? (final ? judgedAction({ ...final, action: lateAction }) : lateAction),
+        wouldBeAction: lateWouldBeAction ?? final?.wouldBeAction ?? 'allow',
         unjudged: unjudged || final?.unjudged === true
       };
       const outcome = this.decide(late, { triggeredPolicyId: policyId });
@@ -372,7 +374,7 @@ export class MessagingService {
         const conv = await this.store.getConversation(message.conversationId);
         let verdict = null;
         if (this.getVerdict && message.verdictId) { try { verdict = await this.getVerdict(message.verdictId); } catch { verdict = null; } }
-        verdict ||= { verdictId: message.verdictId, triggeredPolicyId: null, action: 'escalate', policyResults: [] };
+        verdict ||= { verdictId: message.verdictId, triggeredPolicyId: null, action: 'escalate', policyResults: [], ...(message.flagCounted ? {} : { judgedAction: 'allow' }) };   // the check threw or is lost: no finding
         if (await this._openCase(conv, message, verdict)) {
           await this.store.updateMessage(message.messageId, { holdReason: 'review' });
           opened++;

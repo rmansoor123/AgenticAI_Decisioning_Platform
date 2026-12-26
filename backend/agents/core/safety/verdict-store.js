@@ -130,6 +130,7 @@ export class VerdictStore {
       triggeredPolicyId: late.triggeredPolicyId,
       // Codes only (this goes to every client). judgedAction: without the raise of fail-closed policies, when that differs.
       ...(judgedAction(late) !== late.action ? { judgedAction: judgedAction(late) } : {}),
+      ...((late.wouldBeAction ?? 'allow') !== 'allow' ? { lateWouldBeAction: late.wouldBeAction } : {}),
       ...(late.unjudged ? { unjudged: true } : {}),
       ...modelsOf(late)
     });

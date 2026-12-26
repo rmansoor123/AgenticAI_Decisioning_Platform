@@ -5,6 +5,7 @@
  */
 import { randomBytes } from 'crypto';
 import { hasNoFinding } from '../../../agents/core/safety/verdict-facts.js';
+import { recheckMark } from './case-findings.js';
 import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 
 const CHECKPOINT_BY_KIND = {
@@ -49,5 +50,6 @@ export async function createSafetyReviewCase(getDb, { kind, verdict = null, sell
     createdAt: new Date().toISOString()
   };
   await getDb().insert('cases', 'case_id', caseData.caseId, caseData);
+  await recheckMark(getDb, caseData).catch(err => console.warn('[trust-safety] late finding not applied to a case:', err.message));
   return caseData;
 }

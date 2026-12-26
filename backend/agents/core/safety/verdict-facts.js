@@ -10,14 +10,19 @@ const CALIBRATED_WITH_OPENAI = new Set(['moderation', 'llm_judge', 'grounding'])
 
 /** The action without the raise of fail-closed policies: a check that failed or was late says nothing about the person checked. */
 export function judgedAction(verdict) {
+  if (verdict?.judgedAction) return verdict.judgedAction;   // told by the event of a late verdict
   const results = verdict?.policyResults ?? [];
   if (!results.some(r => r.failClosed)) return verdict?.action ?? 'allow';
   return mostSevere(results.map(r => (r.failClosed ? capByMode(r.wouldBe, r.effectiveMode) : r.effective)));
 }
 
-/** True when a verdict asks for a human only because checks are missing. */
-export const hasNoFinding = (verdict) => Boolean(verdict)
-  && Boolean(verdict.partial || verdict.unjudged || verdict.policyResults?.some(r => r.failClosed)) && !verdict.quarantined && judgedAction(verdict) === 'allow';
+/** True when a verdict asks for a human only because checks are missing. What a shadow policy found is a finding too. */
+export function hasNoFinding(verdict) {
+  if (!verdict || verdict.quarantined) return false;
+  const judged = judgedAction(verdict);
+  const missing = verdict.partial || verdict.unjudged || judged !== verdict.action || (verdict.policyResults ?? []).some(r => r.failClosed);
+  return Boolean(missing) && judged === 'allow' && (verdict.wouldBeAction ?? 'allow') === 'allow' && !(verdict.policyResults ?? []).some(r => r.wouldBe && r.wouldBe !== 'allow');
+}
 
 /** A layer entry of an answer without calibration; a local model name is enough (`a+b`: two models answered). */
 export const uncalibratedLayer = (entry) => Boolean(entry?.uncalibrated
