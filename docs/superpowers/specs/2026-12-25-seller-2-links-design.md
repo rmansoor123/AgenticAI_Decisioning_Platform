@@ -30,7 +30,7 @@ No blocking, no score, no change of the onboarding decision (S4, only with the u
 | medium | e-mail, phone | family, accountant, agency |
 | weak | address, website domain, internet address, business name | shared office, market place, provider |
 
-Values are normalised (case, spaces, punctuation; phone digits; e-mail without `+tag`; public mail domains are no website). Placeholders and values under a minimum length give no fingerprint. A claim or a made-up scan result ("John Doe") gives none either.
+Values are normalised (case, spaces, punctuation; phone digits; e-mail without `+tag`; public mail domains are no website). Placeholders and values under a minimum length give no fingerprint. The fixed values that the platform's own simulated scan makes up give none either; nothing in a request can switch a fingerprint off. A stated detail that cannot be read is reported by its kind.
 
 **Fingerprints:** HMAC-SHA-256 with the key that Payments uses, under its own prefix `seller-link:v1:<kind>:`. Without the key the part is off and says so. No raw value in the table, logs, events or answers.
 
@@ -44,7 +44,7 @@ Values are normalised (case, spaces, punctuation; phone digits; e-mail without `
 
 **Groups:** connected over strong links only, at most 200 sellers and 3 steps; larger is reported as "too large to judge". Possible links are shown at the edge, never followed.
 
-**Linked to a blocked seller:** status BLOCKED or the mark `blockedBefore`, over a strong link in one step = `linked_to_blocked`; over a possible link or in two steps = `near_blocked`, a note only. Who blocked and why stays with that seller and is not copied.
+**Linked to a blocked seller:** status BLOCKED or the mark `blockedBefore`, over a strong link in one step that shares at least one strong kind = `linked_to_blocked`. A note only, `near_blocked`: a strong link of two medium kinds (relatives, accountants), a possible link, two strong links in a row, or a strong-kind value shared by a crowd with a blocked seller in it (so that junk sign-ups cannot hide a link). Who blocked and why stays with that seller and is not copied.
 
 **When:** after onboarding and after a profile change, beside the process, never waited for, time limit 5 s, errors logged without values. Stored as `data.linkAssessment` by one conditional statement, as in S1, and hidden from prompts and callers in the same way.
 
