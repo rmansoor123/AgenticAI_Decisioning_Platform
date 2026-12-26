@@ -68,6 +68,21 @@ describe('without credit', () => {
     await expect(runCalibration({ getDb, options: { maxUsd: 1, batches: 1, perClass: 1 }, paths, client: failing(), costTracker: { recordCost() {} }, log: () => {} })).rejects.toThrow('OpenAI has no credit');
     expect(getDb).not.toHaveBeenCalled();
   });
+  it('the generator of golden cases refuses a local model name', async () => {
+    vi.stubEnv('SAFETY_JUDGE_MODEL', 'qwen2.5:7b');
+    vi.resetModules();
+    try {
+      const { generate } = await import('../golden/generate-synthetic.js');
+      await expect(generate()).rejects.toThrow('SAFETY_JUDGE_MODEL');
+    } finally { vi.unstubAllEnvs(); vi.resetModules(); }
+  });
+  it('an evaluation with a local judge writes neither the row the policy cards read nor the history', () => {
+    const src = readFileSync(path.join(BACKEND, 'evaluation/safety/run-safety-eval.js'), 'utf8');
+    for (const table of ['safety_eval_runs', 'agent_eval_history']) {
+      expect(src.match(new RegExp(`db\\.insert\\('${table}'`, 'g'))).toHaveLength(1);
+      expect(src).toContain(`if (localJudge) console.log('skipping ${table}: local judge model');`);
+    }
+  });
   it('benchmarks refuse a local judge model; MarketDojo clients opt out of the fallback', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const buildLayersFn = vi.fn();

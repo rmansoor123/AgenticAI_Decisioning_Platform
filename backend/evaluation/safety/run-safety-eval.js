@@ -120,7 +120,9 @@ async function main() {
   }
   const finishedAt = new Date();
   const db = getDbOps();
-  await db.insert('safety_eval_runs', 'run_id', runId, {
+  // The newest row is "the latest evaluation" on the policy cards: a local judge must not take its place.
+  if (localJudge) console.log('skipping safety_eval_runs: local judge model');
+  else await db.insert('safety_eval_runs', 'run_id', runId, {
     runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(),
     goldenSha: manifest.sha256, totalCases: cases.length, configs: summaries, costUsd, perCase,
     judgeModel: installed.find(l => l.name === 'llm_judge')?.model ?? null
@@ -149,7 +151,7 @@ async function main() {
   }
   // F6: queued policy.metrics_recorded audit appends must land before process.exit.
   await rt.audit?.flush();
-  console.log(`\nrun ${runId} saved — total cost $${costUsd.toFixed(4)}`);
+  console.log(`\nrun ${runId} ${localJudge ? 'not saved (local judge model)' : 'saved'} — total cost $${costUsd.toFixed(4)}`);
   console.table(Object.fromEntries(Object.entries(full?.perPolicy || {}).map(([id, m]) => [id, { n: m.all.n, precision: m.all.precision, recall: m.all.recall, f1: m.all.f1 }])));
 }
 

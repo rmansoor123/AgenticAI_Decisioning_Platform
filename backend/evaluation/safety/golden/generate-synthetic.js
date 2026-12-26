@@ -9,6 +9,7 @@
 import 'dotenv/config';
 import OpenAI from 'openai';
 import { OUT_OF_CREDIT_TEXT, createCreditAwareFetch, isOutOfCredit } from '../../../agents/core/llm-fallback.js';
+import { isHostedModelName } from '../../../agents/core/local-model-client.js';
 import { createHash } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -125,6 +126,7 @@ export function toCase(policy, checkpoint, gen) {
 }
 
 export async function generate({ perClass = 8, policies = null } = {}) {
+  if (!isHostedModelName(MODEL)) throw new Error('SAFETY_JUDGE_MODEL names a local model; golden cases are made with an OpenAI model. Start with SAFETY_JUDGE_MODEL=gpt-4o-mini');
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: createCreditAwareFetch() });
   const budget = createSafetyBudget(createSafetyRedisProvider());
   const out = [];
