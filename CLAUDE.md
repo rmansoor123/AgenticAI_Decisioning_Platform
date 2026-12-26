@@ -2677,3 +2677,14 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Read the assessment through `honestAssessmentView` with the key.** `GET /sellers` and `GET /sellers/:id` give out the raw `honestAssessment`, which can still hold answers about old details. Whoever lets the honest decision take effect must use the view.
 - **Page:** "Checks by an outside service" on `/risk-profiles?seller=<id>` (`verification/view.js`, `OutsideChecks.jsx`). It reads the table also while off, because earlier requests stay to be seen.
 - **Open:** nothing asks Stripe to delete pictures and data (`forget` exists, no code calls it for Stripe). A stored assessment that cannot be read makes `--refresh` end with exit code 1 each time while an answer waits for it; `--status` names the seller.
+
+## Buyer risk — facts (B2)
+
+- **Spec:** `docs/superpowers/specs/2026-12-26-buyer-risk-design.md`, section B2. **Module:** `services/buyer-risk/facts/` (`buyerFacts({ buyerId, sellerId }, deps)`, `returnFacts(returnRow, deps)`; deps `{ db, now, isPostgres, timeoutMs }`). Read only: no decision, score, route, page or agent tool, and nothing calls it yet.
+- **A fact** has code, answer, value, source, rows, since, undated, cutOff, simulated, reason and text. `unknown` (no record says so) and `unavailable` (a source failed) **never mean "none" and never "good"**. Nothing is stored between calls. What the buyer or caller states is in `stated` and answers nothing; the random `riskFlags` of seeded rows are not even listed.
+- **On today's data most facts are unknown:** no order number of a return is found in `transactions` or `shipments`.
+- **An order number is no unique key.** If the records under it belong to several transactions or sellers, no order is picked (`several_orders`). Delivery is compared with the claim only if the transaction names this buyer and the shipment names that transaction.
+- **Words that say less than they seem to:** the platform itself sets a shipment to "shipped" when its check approves; an approved transaction does not show that money was collected; losses in Payments lie on checkouts of the buyer, no record says who caused them.
+- **Payments rows are simulated** and count as such unless `simulated` is false; they are never added to orders. Seeded `transactions`, `shipments` and `returns` carry no mark, so their facts cannot say that they are invented.
+- **Postgres only:** the other backends swallow errors and would read as "none"; then every fact is `unavailable`.
+- **Migration 037** (indexes only, applied by hand). Without it the facts are right but read whole tables; a query that is given up after 2 s keeps running in the database.
