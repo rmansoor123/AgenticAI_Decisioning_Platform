@@ -93,6 +93,16 @@ const AGENT_PROMPT_MAP = {
   'FEATURE_ENGINEERING': 'feature-engineering'
 };
 
+/**
+ * A stored seller row can carry the honest assessment (seller-risk). It is recorded beside the decisions of the
+ * agents and must not enter them, so it is taken out of the input. Any other input is passed on untouched.
+ */
+function withoutHonestAssessment(value) {
+  if (value?.sellerData?.honestAssessment === undefined) return value;
+  const { honestAssessment: _honestAssessment, ...sellerData } = value.sellerData;
+  return { ...value, sellerData };
+}
+
 export class BaseAgent {
   constructor(config) {
     this.agentId = config.agentId || `AGENT-${uuidv4().slice(0, 8).toUpperCase()}`;
@@ -236,6 +246,9 @@ export class BaseAgent {
   // Core reasoning loop - "Think, Act, Observe"
   // Supports both linear TPAOR flow and graph-based routing.
   async reason(input, context = {}) {
+    input = withoutHonestAssessment(input);
+    if (context?.input?.sellerData?.honestAssessment !== undefined) context = { ...context, input: withoutHonestAssessment(context.input) };
+
     // Initialize factory-based services (memory, observability, temporal)
     await this._ensureServicesInit();
 

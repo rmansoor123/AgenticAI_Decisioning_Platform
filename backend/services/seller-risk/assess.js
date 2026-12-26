@@ -1,0 +1,126 @@
+// backend/services/seller-risk/assess.js — the honest assessment of one onboarding run (plan S1 Task 3): the evidence that the agent
+// gathered, read again as check results, one local sanctions screening of the person, and a look for other sellers with the same
+// contact data. The agent is not run again and nobody outside is asked. Stores codes and seller ids, never a name, number or answer.
+import { fromToolResult } from './checks/from-tool-result.js';
+import { CHECKS, unknownResult } from './checks/result.js';
+import { honestDecision } from './decision.js';
+
+export const LIMIT_MS = 5000;
+const CHECK_OF_TOOL = { verify_identity: 'identity', verify_business: 'business', verify_address: 'address', screen_watchlist: 'sanctions', check_fraud_databases: 'fraud_lists', verify_bank_account: 'bank', check_financial_history: 'credit', verify_email: 'email', check_ip_reputation: 'ip' };
+const PERSON_FORMS = ['SOLETRADER', 'SOLEPROPRIETOR', 'SOLEPROPRIETORSHIP', 'INDIVIDUAL'];
+const DUPLICATE_KINDS = ['email', 'phone', 'taxId', 'businessName'];
+const DUPLICATE_LIMIT = 100;
+const SHOWN_DUPLICATES = 20;
+
+const isText = (v) => typeof v === 'string' && v.trim() !== '';
+const asText = (v) => (isText(v) || Number.isFinite(v) ? String(v).trim() : null);
+const plain = (v) => asText(v)?.toLowerCase() ?? null;
+const bare = (v) => plain(v)?.replace(/[\s\p{P}]/gu, '') || null;
+
+/** The result of `run`, or an error after `ms`; a hanging dependency is given up, not waited for. */
+export async function withLimit(run, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'timeout' })), ms); });
+  try { return await Promise.race([run(), late]); } finally { clearTimeout(timer); }
+}
+
+function freeze(value) {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) Object.values(Object.freeze(value)).forEach(freeze);
+  return value;
+}
+
+/** A model may plan the calls and pick their parameters, so a result counts only when it is about this seller. */
+const ABOUT = {
+  identity: ['documentNumber', bare], bank: ['routingNumber', bare], email: ['email', plain], fraud_lists: ['email', plain], ip: ['ipAddress', plain], address: ['address', plain],
+};
+function isAbout(check, data, seller) {
+  if (check === 'sanctions') {
+    const known = [bare(personOf(seller)), bare(seller.businessName)];
+    return [data?.name, data?.businessName].every(v => !isText(v) || known.includes(bare(v)));
+  }
+  const [field, same] = ABOUT[check] ?? [];
+  const value = data?.[field];
+  return value === undefined || value === null || value === '' || (same(value) !== null && same(value) === same(seller[field]));
+}
+
+const personOf = (seller) => [seller.name, seller.accountHolderName].find(isText) ?? null;
+
+/** What the seller stated: listed, never a confirmation. isCompany is a claim too: only a stated sole trader is none. */
+function claimsOf(seller) {
+  const form = isText(seller.businessType) ? seller.businessType.toUpperCase().replace(/[^A-Z]/g, '') : '';
+  return { kycVerified: Boolean(seller.kycVerified), bankVerified: Boolean(seller.bankVerified), preQualified: Boolean(seller._preQualified), idVerification: seller.idVerification?.isValid === true, isCompany: !PERSON_FORMS.includes(form) };
+}
+
+/** Two names are asked about: the person (here, on the local list) and the business (by the agent). The onboarding forms send no person
+ *  to the agent; "no person screened" of its result is therefore answered by the screening here. */
+async function sanctionsOf(found, seller, context, screenPerson, limitMs) {
+  const person = personOf(seller);
+  const own = person ? await withLimit(() => screenPerson(person), limitMs).then(r => fromToolResult('sanctions', r, context), () => unknownResult('sanctions', 'unavailable')) : unknownResult('sanctions', 'not_provided');
+  // a null or odd answer names no source; for the reader that is the same as no answer
+  const results = [own.reason === 'not_supported' && own.source === null ? unknownResult('sanctions', 'unavailable') : own];
+  let businessScreened = false;
+  for (const { data, result } of found) {
+    const business = bare(seller.businessName);
+    if (['confirmed/not_listed', 'unknown/not_provided'].includes(`${result.outcome}/${result.reason}`)) businessScreened ||= business !== null && [bare(data?.businessName), bare(data?.name)].includes(business);
+    else results.push(result);
+  }
+  if (context.request.isCompany && !businessScreened && results.length === 1) results.push(unknownResult('sanctions', isText(seller.businessName) ? 'not_run' : 'not_provided'));
+  return results;
+}
+
+/** One entry per finding; a second round of the agent often repeats a call. */
+const once = (results) => results.filter((r, i) => results.findIndex(o => ['check', 'outcome', 'reason', 'source'].every(k => o[k] === r[k])) === i);
+
+const valuesOf = (seller) => Object.fromEntries(DUPLICATE_KINDS.map(k => [k, asText(seller[k])]).filter(([, v]) => v !== null));
+
+/** Looks up other sellers with an equal e-mail, phone, tax id or business name; reads these columns only, not whole rows. */
+export function duplicateFinder(db) {
+  return async (seller) => {
+    const values = valuesOf(seller);
+    const kinds = Object.keys(values);
+    if (kinds.length === 0) return [];
+    const columns = DUPLICATE_KINDS.map(k => `data->>'${k}' AS "${k}"`).join(', ');
+    return db.raw(`SELECT seller_id, ${columns} FROM sellers WHERE seller_id <> ? AND (${kinds.map(k => `data->>'${k}' = ?`).join(' OR ')}) LIMIT ?`,
+      [String(seller.sellerId ?? ''), ...kinds.map(k => values[k]), DUPLICATE_LIMIT + 1]);
+  };
+}
+
+/** A business name alone is weak: many firms share one. */
+function duplicatesOf(rows, seller) {
+  const values = valuesOf(seller);
+  const sellers = rows.filter(r => isText(r?.seller_id) && r.seller_id !== seller.sellerId)
+    .map(r => ({ sellerId: r.seller_id, kinds: Object.keys(values).filter(k => asText(r[k]) === values[k]) })).filter(d => d.kinds.length > 0)
+    .map(d => ({ ...d, weak: d.kinds.every(k => k === 'businessName') }));
+  const counted = sellers.slice(0, DUPLICATE_LIMIT);
+  return { status: 'done', count: counted.length, weakCount: counted.filter(d => d.weak).length, more: sellers.length > DUPLICATE_LIMIT, sellers: counted.slice(0, SHOWN_DUPLICATES) };
+}
+
+/**
+ * @param {object} input sellerData: as the agent saw it; evidence: `result.evidence` of the run, every call of every round
+ *   ({ source: tool, data, success, provenance? }); screenPerson(name): a local screening; findDuplicates(sellerData): rows of
+ *   other sellers; now: clock in ms.
+ */
+export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, limitMs = LIMIT_MS }) {
+  const seller = sellerData ?? {};
+  const claims = claimsOf(seller);
+  const context = { request: { registrationNumber: asText(seller.registrationNumber), country: asText(seller.country), businessName: asText(seller.businessName), isCompany: claims.isCompany } };
+
+  const found = Object.fromEntries(CHECKS.map(c => [c, []]));
+  for (const item of Array.isArray(evidence) ? evidence : []) {
+    const check = Object.hasOwn(CHECK_OF_TOOL, item?.source ?? '') ? CHECK_OF_TOOL[item.source] : null;
+    // a call without data (denied, withheld, failed) is about nobody in particular and counts as unavailable
+    if (check && isAbout(check, item.data, seller)) found[check].push({ data: item.data, result: fromToolResult(check, item, context) });
+  }
+
+  const [sanctions, duplicates] = await Promise.all([
+    sanctionsOf(found.sanctions, seller, context, screenPerson, limitMs),
+    withLimit(() => findDuplicates(seller), limitMs).then(rows => duplicatesOf(rows, seller)).catch(() => ({ status: 'unavailable', count: 0, weakCount: 0, more: false, sellers: [] })),
+  ]);
+  const checks = once(CHECKS.flatMap(c => {
+    if (c === 'sanctions') return sanctions;
+    return found[c].length > 0 ? found[c].map(f => f.result) : [unknownResult(c, 'not_run')];
+  }));
+
+  const { version, action, reasons, missing, contradicted, notes, simulated } = honestDecision({ checks, isCompany: claims.isCompany });
+  return freeze({ version, at: new Date(now()).toISOString(), action, reasons, missing, contradicted, notes, simulated, claims, checks, duplicates });
+}

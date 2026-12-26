@@ -6,6 +6,9 @@ import { createTestSellersWithConnections } from './test-connections.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
+import { recordHonestAssessment } from '../../seller-risk/record.js';
+import { duplicateFinder } from '../../seller-risk/assess.js';
+import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
 
@@ -63,6 +66,7 @@ router.post('/sellers', async (req, res) => {
     const sellerData = hasFormData ? { ...req.body } : generateSeller();
     const sellerId = sellerData.sellerId || `SLR-${Date.now().toString(36).toUpperCase()}`;
     sellerData.sellerId = sellerId;
+    delete sellerData.honestAssessment; // written by the platform only
 
     // Map underscore-prefixed pre-qualification flags from frontend
     if (sellerData._kycVerified) sellerData.kycVerified = true;
@@ -253,6 +257,12 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
+        // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
+        void recordHonestAssessment({
+          db: db_ops, sellerId, sellerData, evidence: agentResult.result?.evidence, evaluatedAt: riskAssessment.evaluatedAt,
+          screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now
+        });
+
         console.log(`[Onboarding Agent] Completed: ${sellerId} → ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);
       })
       .catch(async error => {
@@ -287,8 +297,9 @@ router.put('/sellers/:sellerId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
+    const { honestAssessment: _honestAssessment, ...edits } = req.body ?? {}; // written by the platform only
     // A body-merge edit cannot lift a document failure (only the explicit status PATCH is an override).
-    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...req.body, updatedAt: new Date().toISOString() });
+    const updated = preserveSafetyState('seller', existing.data, { ...existing.data, ...edits, updatedAt: new Date().toISOString() });
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });

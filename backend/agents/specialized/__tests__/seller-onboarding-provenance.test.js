@@ -71,3 +71,18 @@ describe('provenance of the onboarding tools', () => {
     for (const e of evidence) expect('provenance' in e).toBe(false);
   });
 });
+
+describe('a stored honest assessment', () => {
+  it('does not enter the run of an agent', async () => {
+    seen.length = 0;
+    const agent = new SellerOnboardingAgent();
+    agent.evalTracker = { evaluateDecision: async (...a) => note('eval')(...a) };
+    for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async (params) => ({ success: true, data: { params } }) });
+    const row = { businessName: 'Bluebird', honestAssessment: { action: MARK } };
+    const thought = await agent.evaluateSeller('SLR-1', row);
+    expect(thought.error).toBeUndefined();
+    expect(seen.some(([w, t]) => w === 'prompt' && t.includes('Bluebird'))).toBe(true);
+    expect(JSON.stringify([seen, thought])).not.toContain(MARK);
+    expect(row.honestAssessment).toEqual({ action: MARK });
+  });
+});

@@ -51,14 +51,15 @@ function listIsGood(list, screenedAt) {
   const age = Date.parse(screenedAt) - Date.parse(list.downloadedAt);
   return age >= 0 && age <= LIST_MAX_AGE_MS;
 }
-function ofac(d, { provenance: { list, latinTopScore } }) {
+function ofac(d, { provenance: { list, latinTopScore }, request }) {
   if (!Array.isArray(d.matches) || !isBool(d.sanctionsMatch) || d.sanctionsMatch !== d.matches.length > 0 || typeof latinTopScore !== 'number') return unavailable();
   const scores = [...d.matches.map(m => m?.score), latinTopScore];
   if (!scores.every(s => typeof s === 'number' && s >= 0 && s <= 1)) return unavailable();
   const topScore = Math.round(scores.reduce((a, b) => Math.max(a, b)) * 1000) / 1000;
   const person = toPlainLatin(d.name), business = toPlainLatin(d.businessName);
-  // a company name in the field for the person: nobody was screened
-  const personScreened = isText(d.name) && (person === null || bare(person) !== bare(business));
+  // the name of a company in the field for the person: nobody was screened. A sole trader may trade under their own name.
+  const company = request?.isCompany === false ? null : business ?? toPlainLatin(request?.businessName);
+  const personScreened = isText(d.name) && (person === null || bare(person) !== bare(company));
   const facts = { personScreened, listLoaded: listIsGood(list, d.screenedAt), topScore };
   // a strong match stays one on an old list too: the name is on it, and a person has to look
   if (topScore >= MATCH_SCORE) return contradicted('public_list', 'list_match', facts);
@@ -176,8 +177,9 @@ function failure(check, error) {
 /**
  * @param {string} check one of CHECKS
  * @param {object} toolResult what the tool returned: { success, data?, provenance?, error? }
- * @param {{ request?: { registrationNumber?: string, country?: string } }} [context] request: what the seller gave. Without it a
- *   business and an address stay unknown.
+ * @param {{ request?: { registrationNumber?: string, country?: string, businessName?: string, isCompany?: boolean } }} [context]
+ *   request: what the seller gave. Without number and country a business and an address stay unknown; isCompany: only false says
+ *   that a person may trade under their own name.
  */
 export function fromToolResult(check, toolResult, context) {
   if (!CHECKS.includes(check)) return unknownResult(check, 'not_supported'); // throws: no such check

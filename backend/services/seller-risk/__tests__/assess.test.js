@@ -1,0 +1,177 @@
+// seller plan S1 Task 3: the honest assessment of one agent run. The sanctions list is invented (the cache file is stubbed); the tools
+// and the adapter are the real ones, the database is a stub.
+import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { assessSeller, duplicateFinder } from '../assess.js';
+import { screenWatchlistFree, verifyBankAccountFree, verifyIdentityDeterministic } from '../../../agents/tools/free-apis.js';
+import { initOFACScreening } from '../../../agents/tools/ofac-screening.js';
+
+vi.mock('fs', async (original) => {
+  const fs = await original();
+  const isCache = (f) => String(f).endsWith('ofac-sdn-cache.json');
+  const entries = Array.from({ length: 12000 }, (_, i) => ({ name: `QX${i.toString(36).toUpperCase().padStart(4, 'Z')} VKJ`, sdnType: 'Entity', programs: [] }));
+  entries.push({ name: 'ZORAN MALDOVIC', sdnType: 'Individual', programs: ['X'] });
+  const text = JSON.stringify({ downloadedAt: new Date(Date.now() - 3600000).toISOString(), entryCount: entries.length, entries });
+  return { ...fs, existsSync: (f) => isCache(f) || fs.existsSync(f), readFileSync: (f, ...a) => (isCache(f) ? text : fs.readFileSync(f, ...a)), writeFileSync: () => {}, mkdirSync: () => {} };
+});
+beforeAll(async () => { vi.spyOn(console, 'log').mockImplementation(() => {}); await initOFACScreening(); });
+
+const NOW = Date.parse('2026-12-25T12:00:00.000Z');
+const AT = '2026-12-25T11:59:00.000Z';
+const SELLER = Object.freeze({ sellerId: 'SLR-1', businessName: 'Bluebird Trading Ltd', accountHolderName: 'Ann Example', email: 'ann@example.com', phone: '+15550100', taxId: '987654321', country: 'GB', registrationNumber: '00102498',
+  address: '1 High Street', documentNumber: 'A12345678', routingNumber: '021000021', accountNumber: '12345678', ipAddress: '203.0.113.7' });
+const screenPerson = (name) => screenWatchlistFree({ name });
+const none = async () => [];
+const assess = (over = {}) => assessSeller({ sellerData: SELLER, evidence: [], screenPerson, findDuplicates: none, now: () => NOW, ...over });
+const ev = (source, result) => ({ source, data: result?.data, success: result?.success !== false, ...(result?.provenance ? { provenance: result.provenance } : {}) });
+const screened = async (over = {}) => ev('screen_watchlist', await screenWatchlistFree({ businessName: SELLER.businessName, country: 'GB', ...over }));
+const of = (a, check) => a.checks.filter(c => c.check === check).map(c => `${c.outcome}/${c.reason}`);
+const register = (over = {}, data = {}) => ({ source: 'verify_business', success: true, data: { isRegistered: true, source: 'opencorporates', verifiedAt: AT, ...data }, provenance: { asAnswered: { companyNumber: '00102498', jurisdiction: 'gb', status: 'Active', inactive: false, ...over } } });
+
+describe('assessSeller', () => {
+  it('has the fields of the brief, frozen all the way down, and no name or number', async () => {
+    const evidence = [ev('verify_identity', await verifyIdentityDeterministic(SELLER)), ev('verify_bank_account', await verifyBankAccountFree({ ...SELLER, country: 'US' })), await screened(), register()];
+    const a = await assess({ evidence, findDuplicates: async () => [{ seller_id: 'SLR-2', email: SELLER.email, phone: SELLER.phone, taxId: SELLER.taxId }] });
+    expect(Object.keys(a)).toEqual(['version', 'at', 'action', 'reasons', 'missing', 'contradicted', 'notes', 'simulated', 'claims', 'checks', 'duplicates']);
+    const frozen = (v) => v === null || typeof v !== 'object' || (Object.isFrozen(v) && Object.values(v).every(frozen));
+    expect(frozen(a)).toBe(true);
+    expect(a).toMatchObject({ version: 'seller-honest-v1', at: '2026-12-25T12:00:00.000Z', action: 'REVIEW', simulated: false });
+    expect(JSON.stringify(a)).not.toMatch(/bluebird|ann|high street|00102498|12345678|987654321|021000021|15550100|203\.0|example/i);
+    expect(JSON.parse(JSON.stringify(a))).toEqual(a);
+    expect([of(a, 'identity'), of(a, 'bank'), of(a, 'business'), of(a, 'sanctions')]).toEqual([['unknown/format_only'], ['unknown/format_only'], ['confirmed/registered'], ['confirmed/not_listed']]);
+  });
+
+  it('without evidence every check is not run, except the screening of the person', async () => {
+    for (const evidence of [[], undefined, null, 'x', [null, {}, { source: 'check_duplicates', data: {} }]]) {
+      const a = await assess({ evidence });
+      for (const c of ['identity', 'business', 'address', 'fraud_lists', 'bank', 'credit', 'email', 'ip']) expect(of(a, c)).toEqual(['unknown/not_run']);
+      // the company itself was not screened by the agent
+      expect(of(a, 'sanctions')).toEqual(['confirmed/not_listed', 'unknown/not_run']);
+      expect(a.missing).toContainEqual({ check: 'sanctions', reason: 'not_run' });
+    }
+  });
+
+  it('a denied, withheld or failed tool call is unknown', async () => {
+    // observe() keeps no error text of a failed call: data undefined, success false; an unknown tool has success true and no data
+    for (const e of [{ success: false, data: undefined }, { success: false, data: { verified: true, source: 'opencorporates' } }, { success: true, data: undefined }]) {
+      expect(of(await assess({ evidence: [{ source: 'verify_business', ...e }] }), 'business')).toEqual(['unknown/unavailable']);
+    }
+  });
+
+  it('a second round repeats a tool: the worse result counts, equal ones are listed once', async () => {
+    const failed = { source: 'verify_business', success: false };
+    for (const evidence of [[register(), failed], [failed, register()]]) {
+      const a = await assess({ evidence });
+      expect(of(a, 'business').sort()).toEqual(['confirmed/registered', 'unknown/unavailable']);
+      expect(a.missing).toContainEqual({ check: 'business', reason: 'unavailable' });
+    }
+    expect(of(await assess({ evidence: [register(), register({}, { verifiedAt: '2026-12-25T11:59:30.000Z' })] }), 'business')).toEqual(['confirmed/registered']);
+  });
+
+  it('takes no result about somebody else: the model picks the parameters of a call', async () => {
+    const mail = (email) => ({ source: 'verify_email', success: true, data: { email, source: 'emailrep', verifiedAt: AT }, provenance: { asAnswered: { deliverable: true, disposable: false, suspicious: false, reputation: 'high' } } });
+    expect(of(await assess({ evidence: [mail('Ann@Example.com ')] }), 'email')).toEqual(['confirmed/deliverable']);
+    expect(of(await assess({ evidence: [mail('other@example.com')] }), 'email')).toEqual(['unknown/not_run']);
+    expect(of(await assess({ evidence: [mail('ann@example.com')], sellerData: { ...SELLER, email: undefined } }), 'email')).toEqual(['unknown/not_run']);
+    const place = (address) => ({ source: 'verify_address', success: true, data: { address, source: 'nominatim', verifiedAt: AT }, provenance: { asAnswered: { country: 'gb', road: 'x', houseNumber: '1', type: 'house' } } });
+    expect(of(await assess({ evidence: [place('1 High Street')] }), 'address')).toEqual(['confirmed/address_exists']);
+    for (const other of ['2 Low Street', { road: 'x' }]) expect(of(await assess({ evidence: [place(other)] }), 'address')).toEqual(['unknown/not_run']);
+    const id = ev('verify_identity', await verifyIdentityDeterministic({ documentNumber: 'X1', documentType: 'PASSPORT', country: 'US' }));
+    expect(of(await assess({ evidence: [id] }), 'identity')).toEqual(['unknown/not_run']);
+    const other = await screened({ name: 'Zoran Maldovic' });
+    expect(of(await assess({ evidence: [other] }), 'sanctions')).toEqual(['confirmed/not_listed', 'unknown/not_run']);
+  });
+});
+
+describe('sanctions of the person and the company', () => {
+  it('screens the person, by name or else by account holder', async () => {
+    const asked = vi.fn(screenPerson);
+    await assess({ screenPerson: asked });
+    await assess({ screenPerson: asked, sellerData: { ...SELLER, name: 'Bea Example' } });
+    expect(asked.mock.calls).toEqual([['Ann Example'], ['Bea Example']]);
+    const hit = await assess({ evidence: [await screened()], sellerData: { ...SELLER, accountHolderName: 'Zoran Maldovic' } });
+    expect(hit).toMatchObject({ action: 'REVIEW', reasons: expect.arrayContaining(['sanctions_contradicted']) });
+    const missing = await assess({ evidence: [await screened()], sellerData: { ...SELLER, accountHolderName: ' ' }, screenPerson: asked });
+    expect(of(missing, 'sanctions')).toEqual(['unknown/not_provided']);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+  it('a company under a listed name is found by the screening of the agent', async () => {
+    const seller = { ...SELLER, businessName: 'Zoran Maldovic' };
+    const a = await assess({ sellerData: seller, evidence: [await screened({ businessName: 'Zoran Maldovic' })] });
+    expect(of(a, 'sanctions')).toContain('contradicted/list_match');
+  });
+  it('the name of the business in place of a person counts for a sole trader only', async () => {
+    const own = { ...SELLER, businessName: 'Ann Example' };
+    const evidence = [await screened({ businessName: 'Ann Example' })];
+    expect(of(await assess({ sellerData: own, evidence }), 'sanctions')).toEqual(['unknown/not_provided']);
+    for (const businessType of ['Sole Proprietor', 'SOLE_TRADER', 'individual', 'sole proprietorship']) {
+      const a = await assess({ sellerData: { ...own, businessType }, evidence });
+      expect(of(a, 'sanctions')).toEqual(['confirmed/not_listed']);
+      expect(a.claims.isCompany).toBe(false);
+      expect(a.missing.map(m => m.check)).toEqual(['identity', 'bank']);
+    }
+    // a run that named the person too
+    const named = [await screened({ businessName: 'Ann Example', name: 'Ann Example' })];
+    expect(of(await assess({ sellerData: { ...own, businessType: 'individual' }, evidence: named }), 'sanctions')).toEqual(['confirmed/not_listed']);
+    expect(of(await assess({ sellerData: own, evidence: named }), 'sanctions')).toEqual(['unknown/not_provided']);
+  });
+  it('anything else or nothing is a company', async () => {
+    for (const businessType of [undefined, null, '', 'LLC', 'individuals united', 7, {}]) expect((await assess({ sellerData: { ...SELLER, businessType } })).claims.isCompany).toBe(true);
+  });
+});
+
+describe('claims', () => {
+  it('are listed and confirm nothing', async () => {
+    const sellerData = { ...SELLER, kycVerified: true, bankVerified: 'yes', _preQualified: true, idVerification: { isValid: true, extractedData: { firstName: 'John' } } };
+    const evidence = ['verify_identity', 'verify_business', 'verify_bank_account'].map(source => ({ source, success: true, data: { verified: true, isRegistered: true, ownershipMatch: true, source: 'pre-qualified', verifiedAt: AT } }));
+    const a = await assess({ sellerData, evidence });
+    expect(a.claims).toEqual({ kycVerified: true, bankVerified: true, preQualified: true, idVerification: true, isCompany: true });
+    for (const c of ['identity', 'business', 'bank']) expect(of(a, c)).toEqual(['unknown/claim_only']);
+    expect((await assess()).claims).toEqual({ kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true });
+  });
+});
+
+describe('duplicates', () => {
+  const row = (seller_id, over) => ({ seller_id, email: null, phone: null, taxId: null, businessName: null, ...over });
+  it('names other sellers and the kinds, never the values, and decides nothing', async () => {
+    const rows = [row('SLR-1', { email: SELLER.email }), row('SLR-2', { email: SELLER.email, phone: SELLER.phone }), row('SLR-3', { businessName: SELLER.businessName }), row('SLR-4', { email: 'other@example.com' }), row('SLR-5', { taxId: SELLER.taxId, businessName: SELLER.businessName })];
+    const before = await assess();
+    const a = await assess({ findDuplicates: async () => rows });
+    expect(a.duplicates).toEqual({ status: 'done', count: 3, weakCount: 1, more: false, sellers: [{ sellerId: 'SLR-2', kinds: ['email', 'phone'], weak: false }, { sellerId: 'SLR-3', kinds: ['businessName'], weak: true }, { sellerId: 'SLR-5', kinds: ['taxId', 'businessName'], weak: false }] });
+    for (const k of ['action', 'reasons', 'missing', 'contradicted', 'notes']) expect(a[k]).toEqual(before[k]);
+  });
+  it('empty values are no match', async () => {
+    const sellerData = { sellerId: 'SLR-1', email: '', phone: ' ', taxId: null };
+    const ask = vi.fn(async () => [row('SLR-2', { email: '', phone: ' ', taxId: null })]);
+    expect((await assess({ sellerData, findDuplicates: ask })).duplicates.count).toBe(0);
+  });
+  it('the finder asks for equal values of other sellers only, with parameters, and not for whole rows', async () => {
+    const raw = vi.fn(async () => []);
+    const find = duplicateFinder({ raw });
+    await find({ sellerId: 'SLR-1', email: "a'b@example.com", phone: '', taxId: undefined, businessName: 'B' });
+    const [sql, params] = raw.mock.calls[0];
+    expect(sql).toMatch(/data->>'email' = \? OR data->>'businessName' = \?/);
+    expect(sql).toMatch(/seller_id <> \?/);
+    expect(sql).not.toMatch(/\*|SELECT data,|a'b/);
+    expect(params.slice(0, 3)).toEqual(['SLR-1', "a'b@example.com", 'B']);
+    expect(await find({ sellerId: 'SLR-1', email: ' ' })).toEqual([]);
+    expect(raw).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the list short', async () => {
+    const rows = Array.from({ length: 101 }, (_, i) => row(`SLR-X${i}`, { email: SELLER.email }));
+    const { duplicates } = await assess({ findDuplicates: async () => rows });
+    expect(duplicates).toMatchObject({ count: 100, more: true });
+    expect(duplicates.sellers).toHaveLength(20);
+  });
+});
+
+describe('failing dependencies', () => {
+  it('are unknown, whether they throw, reject, hang or answer nonsense', async () => {
+    const bad = [() => { throw new Error('secret Ann'); }, async () => { throw new Error('secret Ann'); }, () => new Promise(() => {}), async () => null, async () => 7, undefined];
+    for (const fn of bad) {
+      const a = await assess({ evidence: [await screened()], screenPerson: fn, findDuplicates: fn, limitMs: 20 });
+      expect(of(a, 'sanctions')).toEqual(['unknown/unavailable']);
+      expect(a.duplicates).toEqual({ status: 'unavailable', count: 0, weakCount: 0, more: false, sellers: [] });
+      expect(JSON.stringify(a)).not.toMatch(/secret/);
+    }
+  });
+});
