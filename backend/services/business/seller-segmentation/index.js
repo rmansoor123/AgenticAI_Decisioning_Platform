@@ -1,3 +1,4 @@
+import { countsAgainstSeller } from '../../trust-safety/review-queue/case-findings.js';
 import express from 'express';
 import { getDbOps } from '../../../shared/common/database-factory.js';
 
@@ -644,7 +645,7 @@ async function fetchAllSegmentation() {
   const sellers = sellersRaw.map(s => s.data);
   const transactions = transactionsRaw.map(t => t.data);
   const returns = returnsRaw.map(r => r.data);
-  const cases = casesRaw.map(c => c.data);
+  const cases = casesRaw.map(c => c.data).filter(countsAgainstSeller);
   const clustered = computeSegmentation(sellers, transactions, returns, cases);
   return enrichSellers(clustered);
 }
@@ -861,7 +862,7 @@ router.get('/sellers/:sellerId', async (req, res) => {
     ]);
     const sellerTx = transactionsRaw.map(t => t.data).filter(tx => tx.sellerId === sellerId);
     const sellerReturns = returnsRaw.map(r => r.data).filter(r => r.sellerId === sellerId);
-    const sellerCases = casesRaw.map(c => c.data).filter(c => c.sellerId === sellerId);
+    const sellerCases = casesRaw.map(c => c.data).filter(c => c.sellerId === sellerId && countsAgainstSeller(c));
     const result = computeSellerSegmentation(seller, sellerTx, sellerReturns, sellerCases);
     const [clustered] = clusterSellers([result]);
     const [enriched] = await enrichSellers([clustered]);

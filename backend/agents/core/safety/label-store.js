@@ -20,7 +20,7 @@ export class LabelStore {
     this.idFn = idFn;
   }
 
-  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '', supersededReviewers = [], runId = null, simulated = null }) {
+  async add({ verdictId = null, caseId = null, policyId, policyVersion = null, label, predicted = null, checkpoint = null, reviewer, source = 'review_queue', note = '', supersededReviewers = [], runId = null, simulated = null, uncalibrated = false }) {
     if (typeof policyId !== 'string' || !policyId) throw new Error('policyId is required');
     if (!LABELS.includes(label)) throw new Error(`label must be one of ${LABELS.join(', ')}`);
     if (typeof reviewer !== 'string' || !reviewer) throw new Error('reviewer is required');
@@ -33,6 +33,8 @@ export class LabelStore {
     // nothing, so their records keep their exact shape.
     if (runId !== null && runId !== undefined) record.runId = String(runId);
     if (simulated !== null && simulated !== undefined) record.simulated = simulated === true;
+    // The verdict came from a local model without calibration: rollingMetrics leaves such labels out.
+    if (uncalibrated === true) record.uncalibrated = true;
     await this.getDb().insert('safety_labels', 'label_id', record.labelId, record);
     return record;
   }

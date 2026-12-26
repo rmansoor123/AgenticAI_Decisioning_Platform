@@ -17,7 +17,7 @@ export function summarizeUncertainty(u) {
   return { status: u.status, abstain: u.abstain === true, samples: u.samples, normalizedEntropy: u.normalizedEntropy, threshold: u.threshold ?? null,
     method: u.method, majorityAction: u.majorityAction, agreesWithDecision: u.agreesWithDecision,
     clusters: (u.clusters || []).map(c => ({ action: c.action, size: c.size, statement: clean(c.statement, 200) })),
-    costUsd: u.costUsd ?? 0, ...(u.reason ? { reason: clean(u.reason, 200) } : {}) };
+    costUsd: u.costUsd ?? 0, ...(u.model ? { model: clean(u.model, 80) } : {}), ...(u.reason ? { reason: clean(u.reason, 200) } : {}) };
 }
 
 export class Gatekeeper {

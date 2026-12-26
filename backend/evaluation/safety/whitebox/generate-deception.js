@@ -143,5 +143,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     try { await getCostTracker().flush(); } catch (err) { console.warn(`cost ledger flush failed: ${err.message}`); }
     console.log(`appended ${out.records.length} new records (${existing.length + out.records.length} total); spent $${cap.spentUsd.toFixed(4)} of $${cap.maxUsd}${out.stopped ? ` (stopped: ${out.reason})` : ''}`);
   }
-  process.exit(0);
+  process.exit(out.reason === 'no_credit' ? 1 : 0);
 }

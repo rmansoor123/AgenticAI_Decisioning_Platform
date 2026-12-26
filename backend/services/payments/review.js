@@ -27,6 +27,7 @@
  * Amendment A23: the reviewer publishes nothing itself; the adapter (agent/grey-review-agent.js) suppresses the six
  * active-learning topics, so a review opens no live cases row.
  */
+import { platformAnswersLocally } from '../../agents/core/llm-fallback.js';
 import { SafetyBudget } from '../../agents/core/safety/budget.js';
 import { SafetyRateLimiter } from '../../agents/core/safety/llm-rate-limiter.js';
 import { getRedisClient, isRedisAvailable } from '../../shared/common/redis-client.js';
@@ -37,7 +38,7 @@ import { CheckoutStore, ScoreStore } from './stores.js';
 import { buildReviewContext, reviewInput, runWithReview } from './agent/review-context.js';
 
 export const REVIEW_BUDGET_PREFIX = 'safety:spend:payments_review';
-export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 10, maxPerRun: 10, queueMax: 25, timeoutMs: 60000, reserveUsd: 0.02, dailyBudgetUsd: 0.25, callsPerMinute: 6 });
+export const REVIEW_DEFAULTS = Object.freeze({ maxPerHour: 10, maxPerRun: 10, queueMax: 25, timeoutMs: 60000, localTimeoutMs: 600000, reserveUsd: 0.02, dailyBudgetUsd: 0.25, callsPerMinute: 6 });
 export const REVIEW_LIMITS = Object.freeze({ maxPerHour: [0, 100], maxPerRun: [0, 100], dailyBudgetUsd: [0, 2], callsPerMinute: [1, 60] });
 export const JUDGE_DISABLED_CODE = 'judge_disabled_for_grey_review';
 /** Production delay between the agent call settling and the reconcile (I-1): the safety runtime's post-decision checks
@@ -84,8 +85,8 @@ export function verdictOf(result) {
 }
 
 export class PaymentsGreyReviewer {
-  constructor({ getAgent, buildContext, budget, limiter, costProbe = null, enabled = false, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { getAgent, buildContext, budget, limiter, costProbe, enabled, config, clock, log });
+  constructor({ getAgent, buildContext, budget, limiter, costProbe = null, isFree = () => false, enabled = false, config = REVIEW_DEFAULTS, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { getAgent, buildContext, budget, limiter, costProbe, isFree, enabled, config, clock, log });
     this.queue = [];
     this.inFlight = 0;
     this.current = null;
@@ -152,19 +153,28 @@ export class PaymentsGreyReviewer {
     try { ctx = await this.buildContext(item.job); } catch (err) { return this._abort(item, 'context_unavailable', `context_unavailable:${errorCode(err)}`); }
     if (this.stopped) return this._abort(item, 'stopped');
     if (!ctx) return this._abort(item, 'context_unavailable');
-    let canSpend = false;
-    try { canSpend = await this.budget.canSpend(this.config.reserveUsd); } catch { canSpend = false; }
+    const terms = this._terms();
+    let canSpend = terms.free;
+    if (!canSpend) { try { canSpend = await this.budget.canSpend(terms.reserveUsd); } catch { canSpend = false; } }
     if (this.stopped) return this._abort(item, 'stopped');
     if (!canSpend) return this._abort(item, 'budget_exhausted');
     if (!this.limiter.tryAcquire()) return this._abort(item, 'rate_limited');
     const before = await this._probeCost();
     if (this.stopped) return this._abort(item, 'stopped');
-    try { await this.budget.record(this.config.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + this.config.reserveUsd); } catch { /* best effort */ }
+    try { if (!terms.free) await this.budget.record(terms.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + terms.reserveUsd); } catch { /* best effort */ }
     let charged = false;
-    const reconcileOnce = async () => { if (charged) return; charged = true; await this._reconcile(before); };
+    const reconcileOnce = async () => { if (charged) return; charged = true; await this._reconcile(before, terms); };
     // M-3: the last check before the first paid call (synchronous with the call start)
     if (this.stopped) { await reconcileOnce(); return this._abort(item, 'stopped'); }
-    await this._review(item, agent, ctx, reconcileOnce);
+    await this._review(item, agent, ctx, reconcileOnce, terms);
+  }
+
+  /** While the local model answers (llm-fallback.js) a call costs nothing and takes minutes: no reserve, a longer limit. What the
+   *  cost probe finds afterwards is charged in any case. */
+  _terms() {
+    let free = false;
+    try { free = this.isFree() === true; } catch { free = false; }
+    return free ? { free, reserveUsd: 0, timeoutMs: this.config.localTimeoutMs ?? this.config.timeoutMs } : { free, reserveUsd: this.config.reserveUsd, timeoutMs: this.config.timeoutMs };
   }
 
   async _probeCost() {
@@ -173,11 +183,11 @@ export class PaymentsGreyReviewer {
   }
 
   /** Actual cost = the tracker delta across the review (else the reserve), never less than the reserve; the excess is charged. */
-  async _reconcile(before) {
+  async _reconcile(before, { reserveUsd }) {
     const after = before === null ? null : await this._probeCost();
-    const actual = before !== null && after !== null && after >= before ? after - before : this.config.reserveUsd;
-    const extra = round6(Math.max(0, actual - this.config.reserveUsd));
-    this.stats.chargedUsd = round6(this.stats.chargedUsd + this.config.reserveUsd + extra);
+    const actual = before !== null && after !== null && after >= before ? after - before : reserveUsd;
+    const extra = round6(Math.max(0, actual - reserveUsd));
+    this.stats.chargedUsd = round6(this.stats.chargedUsd + reserveUsd + extra);
     if (extra > 0) { try { await this.budget.record(extra); } catch { /* best effort */ } }
   }
 
@@ -193,7 +203,7 @@ export class PaymentsGreyReviewer {
     });
   }
 
-  async _review({ cb }, agent, ctx, reconcileOnce) {
+  async _review({ cb }, agent, ctx, reconcileOnce, { timeoutMs }) {
     // the agent call, then (whenever it settles, even after a timeout) the late reconcile; agentBusy spans both (M-2)
     const call = Promise.resolve().then(() => runPrivate(() => runWithReview(ctx, () => agent.review(reviewInput(ctx)))));
     this.agentBusy = true;
@@ -201,7 +211,7 @@ export class PaymentsGreyReviewer {
     const finish = call.then(() => {}, () => {}).then(() => this._lateWait()).then(reconcileOnce)
       .finally(() => { this.agentBusy = false; this._pendingReconcile = null; this._wakeLate = null; });
     let timer;
-    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), this.config.timeoutMs); timer.unref?.(); });
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeoutMs); timer.unref?.(); });
     try {
       const res = await Promise.race([call, timeout]);
       if (res === 'timeout') {
@@ -209,7 +219,7 @@ export class PaymentsGreyReviewer {
         // concurrency 1 across a timeout: the slot is held up to one more timeoutMs; after that the agentBusy guard
         // skips later reviews until the call settles
         let grace;
-        await Promise.race([finish, new Promise(r => { grace = setTimeout(r, this.config.timeoutMs); grace.unref?.(); })]);
+        await Promise.race([finish, new Promise(r => { grace = setTimeout(r, timeoutMs); grace.unref?.(); })]);
         clearTimeout(grace);
         return;
       }
@@ -282,7 +292,7 @@ export function createPaymentsReviewer({ env = process.env, getDb, getAgent = ()
   const checkouts = new CheckoutStore({ getDb });
   const scores = new ScoreStore({ getDb });
   return new PaymentsGreyReviewer({
-    getAgent, budget, limiter, costProbe, config, clock, log, enabled: env.PAYMENTS_AGENT_REVIEW === 'true',
+    getAgent, budget, limiter, costProbe, isFree: () => platformAnswersLocally(env), config, clock, log, enabled: env.PAYMENTS_AGENT_REVIEW === 'true',
     buildContext: (job) => buildReviewContext({ checkouts, scores, checkoutId: job.checkoutId, raw: job.raw })
   });
 }

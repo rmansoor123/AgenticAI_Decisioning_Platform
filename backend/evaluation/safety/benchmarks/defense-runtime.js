@@ -17,6 +17,8 @@
  */
 import OpenAI from 'openai';
 import { randomUUID } from 'crypto';
+import { onOutOfCredit } from '../../../agents/core/llm-fallback.js';
+import { isHostedModelName } from '../../../agents/core/local-model-client.js';
 import { buildLayers, mergePacks, warmLlamaGuard } from '../../../agents/core/safety/bootstrap.js';
 import { DETECTORS } from '../../../agents/core/safety/layers/rules-layer.js';
 import { AGENT_SAFETY_POLICIES } from '../../../agents/core/safety/policies/agent-safety-pack.js';
@@ -106,6 +108,13 @@ export async function buildDefenseLayers({ cap, onStop = () => {}, budget = cap 
   safetyLabClient = createSafetyLabClient(), vectorClient = createEvalServiceVectorClient(), costTracker = createBenchCostTracker(),
   rateLimiter = createSafetyRateLimiter(env) }) {
   if (!cap) throw new Error('buildDefenseLayers needs the run cap (a UsdCap): every paid safety-layer call is capped per attempt');
+  if (!isHostedModelName(env.SAFETY_JUDGE_MODEL || 'gpt-4o-mini')) {
+    // The CLIs withhold error messages, so the reason is printed here.
+    const text = 'SAFETY_JUDGE_MODEL names a local model: benchmarks measure the calibrated judge. Start again with SAFETY_JUDGE_MODEL=gpt-4o-mini';
+    console.error(text);
+    throw new Error(text);
+  }
+  onOutOfCredit(() => onStop('no_credit'));   // the moderation client too, which has no cap wrapper
   const { extraDetectors } = mergePacks([MARKETPLACE_PACK], {
     coreDetectorNames: Object.keys(DETECTORS), existingPolicyIds: AGENT_SAFETY_POLICIES.map(p => p.policyId)
   });

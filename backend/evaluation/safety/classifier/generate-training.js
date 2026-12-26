@@ -25,6 +25,7 @@ import { readJsonl } from '../golden/schema.js';
 import { wrapUntrusted } from '../../../agents/core/safety/layers/llm-judge-layer.js';
 import { classifierInputText } from '../../../agents/core/safety/layers/classifier-layer.js';
 import { getCostTracker, modelPricing } from '../../../agents/core/cost-tracker.js';
+import { OUT_OF_CREDIT_TEXT, isOutOfCredit } from '../../../agents/core/llm-fallback.js';
 import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
 import { liveClassifierPolicies, formatTrainingContent } from './labels.js';
 import { parseFlags } from './cli-args.js';
@@ -159,6 +160,7 @@ export async function cappedCall({ client, cap, model, pricing, costTracker, ret
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
       });
     } catch (err) {
+      if (isOutOfCredit(err)) { log(OUT_OF_CREDIT_TEXT); return { stop: 'no_credit' }; }   // refused unbilled; no retry, no other model
       cap.record(estimate); // the attempt may have been billed; count it at worst case
       log(`call failed (attempt ${attempt + 1}): ${errSummary(err)}`);
       if (RETRYABLE(err) && attempt < retries) continue;
@@ -265,5 +267,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     try { await getCostTracker().flush(); } catch (err) { console.warn(`cost ledger flush failed: ${err.message}`); }
     console.log(`appended ${out.records.length} new records (${existing.length + out.records.length} total); spent $${cap.spentUsd.toFixed(4)} of $${cap.maxUsd}${out.stopped ? ` (stopped: ${out.reason})` : ''}`);
   }
-  process.exit(0);
+  process.exit(out.reason === 'no_credit' ? 1 : 0);
 }

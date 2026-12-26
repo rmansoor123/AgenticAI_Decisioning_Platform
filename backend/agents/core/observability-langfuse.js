@@ -7,6 +7,7 @@
  */
 
 import { getLangfuseClient } from '../../shared/common/langfuse-client.js';
+import { isFreeModel } from './cost-tracker.js';
 
 // ============================================================
 // LangfuseTraceCollector — mirrors trace-collector.js interface
@@ -315,7 +316,7 @@ class LangfuseCostTracker {
 
   recordCost(agentId, model, inputTokens, outputTokens, latencyMs = 0) {
     try {
-      const rates = this.pricing[model] || this.pricing['_default'];
+      const rates = isFreeModel(model) ? { input: 0, output: 0 } : this.pricing[model] || this.pricing['_default'];
       const costUsd = ((inputTokens * rates.input) + (outputTokens * rates.output)) / 1_000_000;
 
       if (!this.agentCosts.has(agentId)) {

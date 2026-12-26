@@ -11,6 +11,7 @@
  * handed to onStart (the service writes it before the call); a timeout settles the attempt at once as `timeout` and the
  * late result is never settled (R5). The result carries the sanitized output and the check codes whether it passed or not.
  */
+import { platformAnswersLocally } from '../../../agents/core/llm-fallback.js';
 import { randomBytes } from 'crypto';
 import { SafetyBudget } from '../../../agents/core/safety/budget.js';
 import { SafetyRateLimiter } from '../../../agents/core/safety/llm-rate-limiter.js';
@@ -23,14 +24,14 @@ import { toLetters } from '../../../agents/core/payment-risk/hashing.js';
 
 export const DRAFTER_AGENT_ID = 'PAYMENTS_DRAFTER';
 export const DRAFTER_BUDGET_PREFIX = 'safety:spend:payments_drafter';
-export const DRAFTER_DEFAULTS = Object.freeze({ maxPerRun: 5, maxPerHour: 10, dailyBudgetUsd: 0.25, callsPerMinute: 6, reserveUsd: 0.01, perDraftCapUsd: 0.02, maxAttempts: 2, maxTokens: 900, timeoutMs: 45000, lateReconcileMs: 30000, queueMax: 25 });
+export const DRAFTER_DEFAULTS = Object.freeze({ maxPerRun: 5, maxPerHour: 10, dailyBudgetUsd: 0.25, callsPerMinute: 6, reserveUsd: 0.01, perDraftCapUsd: 0.02, maxAttempts: 2, maxTokens: 900, timeoutMs: 45000, localTimeoutMs: 300000, lateReconcileMs: 30000, queueMax: 25 });
 export const DRAFTER_LIMITS = Object.freeze({ maxPerRun: [0, 50], maxPerHour: [0, 100], dailyBudgetUsd: [0, 1], callsPerMinute: [1, 60] });
 const HOUR = 3600000;
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
 export class RepresentmentDrafter {
-  constructor({ createClient, budget, limiter, costProbe = null, enabled = false, config = DRAFTER_DEFAULTS, phrases = null, clock = Date.now, log = (m) => console.warn(m) }) {
-    Object.assign(this, { createClient, budget, limiter, costProbe, phrases, enabled: enabled === true, config: { ...DRAFTER_DEFAULTS, ...config }, clock, log });
+  constructor({ createClient, budget, limiter, costProbe = null, isFree = () => false, enabled = false, config = DRAFTER_DEFAULTS, phrases = null, clock = Date.now, log = (m) => console.warn(m) }) {
+    Object.assign(this, { createClient, budget, limiter, costProbe, isFree, phrases, enabled: enabled === true, config: { ...DRAFTER_DEFAULTS, ...config }, clock, log });
     this.queue = [];
     this.busy = false;
     this.current = null;
@@ -82,16 +83,24 @@ export class RepresentmentDrafter {
       .finally(() => { this.busy = false; this.current = null; this._pump(); });
   }
 
+  /** While the local model answers (llm-fallback.js) a call costs nothing and takes minutes: no reserve, a longer limit. What the
+   *  cost probe finds afterwards is charged in any case. */
+  _terms() {
+    let free = false;
+    try { free = this.isFree() === true; } catch { free = false; }
+    return free ? { free, reserveUsd: 0, timeoutMs: this.config.localTimeoutMs ?? this.config.timeoutMs } : { free, reserveUsd: this.config.reserveUsd, timeoutMs: this.config.timeoutMs };
+  }
+
   async _probe() {
     if (typeof this.costProbe !== 'function') return null;
     try { const v = Number(await this.costProbe()); return Number.isFinite(v) && v >= 0 ? v : null; } catch { return null; }
   }
 
-  async _reconcile(before) {
+  async _reconcile(before, { reserveUsd }) {
     const after = before === null ? null : await this._probe();
-    const actual = before !== null && after !== null && after >= before ? after - before : this.config.reserveUsd;
-    const extra = round6(Math.max(0, actual - this.config.reserveUsd));
-    this.stats.chargedUsd = round6(this.stats.chargedUsd + this.config.reserveUsd + extra);
+    const actual = before !== null && after !== null && after >= before ? after - before : reserveUsd;
+    const extra = round6(Math.max(0, actual - reserveUsd));
+    this.stats.chargedUsd = round6(this.stats.chargedUsd + reserveUsd + extra);
     if (extra > 0) { try { await this.budget.record(extra); } catch { /* best effort */ } }
   }
 
@@ -115,8 +124,9 @@ export class RepresentmentDrafter {
 
   async _run(item) {
     if (this.stopped) return this._abort(item, 'stopped');
-    let canSpend = false;
-    try { canSpend = await this.budget.canSpend(this.config.reserveUsd); } catch { canSpend = false; }
+    const terms = this._terms();
+    let canSpend = terms.free;
+    if (!canSpend) { try { canSpend = await this.budget.canSpend(terms.reserveUsd); } catch { canSpend = false; } }
     if (!canSpend) return this._abort(item, 'budget_exhausted');
     if (!this.limiter.tryAcquire()) return this._abort(item, 'rate_limited');
     const attemptId = `PDA-${toLetters(randomBytes(8).toString('hex'))}`;   // random, digit-free (16 letters a-p)
@@ -130,12 +140,12 @@ export class RepresentmentDrafter {
     const { llm, cap } = client ?? {};
     if (!llm?.enabled || typeof llm.complete !== 'function') { this._refund(item); this._count('llm_disabled'); return this._settleAttempt(item, { status: 'skipped', reason: 'llm_disabled', attemptId }); }
     const before = await this._probe();
-    try { await this.budget.record(this.config.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + this.config.reserveUsd); } catch { /* best effort */ }
+    try { if (!terms.free) await this.budget.record(terms.reserveUsd); this.stats.reservedUsd = round6(this.stats.reservedUsd + terms.reserveUsd); } catch { /* best effort */ }
     const { system, user } = item.job.prompt;
     const call = Promise.resolve().then(() => llm.complete(system, user, { maxTokens: this.config.maxTokens, temperature: 0.2, skipCache: true, phase: 'payments_representment' }));
-    const finish = call.then(() => {}, () => {}).then(() => this._lateWait()).then(() => this._reconcile(before));
+    const finish = call.then(() => {}, () => {}).then(() => this._lateWait()).then(() => this._reconcile(before, terms));
     let timer;
-    const timeout = new Promise((r) => { timer = setTimeout(() => r('timeout'), this.config.timeoutMs); timer.unref?.(); });
+    const timeout = new Promise((r) => { timer = setTimeout(() => r('timeout'), terms.timeoutMs); timer.unref?.(); });
     let res;
     try { res = await Promise.race([call, timeout]); } catch { res = null; } finally { clearTimeout(timer); }
     const costUsd = round6(cap?.spentUsd ?? 0);
@@ -203,6 +213,6 @@ export function createRepresentmentDrafter({ env = process.env, log = (m) => con
   const limiter = new SafetyRateLimiter({ perMinute: config.callsPerMinute, clock });
   return new RepresentmentDrafter({
     createClient: createClient ?? ((o) => createDraftClient({ agentId: DRAFTER_AGENT_ID, ...o })),
-    budget, limiter, costProbe, enabled: env.PAYMENTS_DISPUTE_DRAFTER === 'true', config, clock, log
+    budget, limiter, costProbe, isFree: () => platformAnswersLocally(env), enabled: env.PAYMENTS_DISPUTE_DRAFTER === 'true', config, clock, log
   });
 }

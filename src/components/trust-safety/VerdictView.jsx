@@ -23,8 +23,8 @@ function LayerTimeline({ layers }) {
             <div className={`h-3 rounded ${l.degraded ? 'bg-red-500/60' : 'bg-sky-500/60'}`} style={{ width: `${Math.max(2, ((l.latencyMs || 0) / max) * 100)}%` }} />
           </div>
           <span className="w-20 shrink-0 text-right tabular-nums text-gray-400">{Math.round(l.latencyMs || 0)} ms</span>
-          <span className="w-44 shrink-0 truncate text-gray-500" title={l.reason || ''}>
-            {l.degraded ? `degraded: ${l.reason || 'unknown'}` : `${(l.policies || []).length} policies${l.costUsd ? ` · $${l.costUsd.toFixed(5)}` : ''}`}
+          <span className="w-44 shrink-0 truncate text-gray-500" title={l.reason || (l.model ? `${l.model}${l.uncalibrated ? ' (local, not calibrated)' : ''}` : '')}>
+            {l.degraded ? `degraded: ${l.reason || 'unknown'}` : `${(l.policies || []).length} policies${l.uncalibrated ? ' · local model' : ''}${l.costUsd ? ` · $${l.costUsd.toFixed(5)}` : ''}`}
           </span>
         </div>
       ))}

@@ -45,6 +45,14 @@ export function modelPricing(model) {
   return { input, output };
 }
 
+// Models that run on this machine (local-model-client.js registers them): their calls cost nothing. They stay out of PRICING_TABLE and
+// of modelPricing(), so a benchmark that needs published prices still refuses them.
+const freeModels = new Set();
+export function registerFreeModel(model) {
+  if (typeof model === 'string' && model && !Object.hasOwn(PRICING_TABLE, model)) freeModels.add(model);
+}
+export const isFreeModel = (model) => freeModels.has(model);
+
 // Models already warned about falling back to _default pricing (one warning each).
 const warnedDefaultPricing = new Set();
 
@@ -75,7 +83,7 @@ class CostTracker {
    * @returns {{ costUsd: number, agentTotalUsd: number, budgetRemaining: number|null }}
    */
   recordCost(agentId, model, inputTokens, outputTokens, latencyMs = 0) {
-    let pricing = PRICING_TABLE[model];
+    let pricing = freeModels.has(model) ? { input: 0, output: 0 } : PRICING_TABLE[model];
     if (!pricing) {
       pricing = PRICING_TABLE['_default'];
       if (!warnedDefaultPricing.has(model)) {
