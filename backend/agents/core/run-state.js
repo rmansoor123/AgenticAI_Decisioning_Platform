@@ -7,7 +7,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const als = new AsyncLocalStorage();
-const blank = () => ({ chain: null, replanCount: 0, investigationRound: 0, correlationId: null });
+const blank = () => ({ chain: null, input: null, replanCount: 0, investigationRound: 0, correlationId: null });
 
 export class AgentRuns {
   constructor() {
@@ -31,7 +31,7 @@ export class AgentRuns {
     return this.task ?? [...this.active].at(-1)?.task ?? null;
   }
 
-  /** Runs fn as a new run. Afterwards nothing keeps its chain, and a run started by leftover work is not chained to it. */
+  /** Runs fn as a new run. Afterwards nothing keeps its chain and input, and a run started by leftover work is not chained to it. */
   start(fn) {
     let parent = als.getStore();
     while (parent?.done) parent = parent.parent;
@@ -44,6 +44,7 @@ export class AgentRuns {
         this.active.delete(run);
         run.done = true;
         run.chain = null;
+        run.input = null;
       }
     });
   }

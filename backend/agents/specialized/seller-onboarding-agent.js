@@ -40,6 +40,8 @@ import { createSelfCorrection } from '../core/self-correction.js';
 import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
+import { changeDecision } from '../core/decision-shape.js';
+import { aboutSeller, hasName, isTooLong, NOT_SCREENED, openScreening, screeningFactor } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -237,8 +239,10 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Tool: Screen against watchlists
     this.registerTool('screen_watchlist', 'Screen against sanctions, PEP, and watchlists', async (params) => {
       const { name, country, businessName } = params;
+      if (isTooLong(params)) return { success: false, error: 'Name too long to screen' };
 
-      if (API_MODE === 'real') {
+      // without a name the provider would screen nobody and answer "clear"; the local list says that there was none
+      if (API_MODE === 'real' && hasName(params)) {
         try {
           return await screenWatchlistReal(params);
         } catch (e) {
@@ -841,7 +845,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     // Try LLM-enhanced planning
     const llmPlan = await super.plan(analysis, context);
     if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) {
-      return llmPlan;
+      // the rules below always screen; the parameters are filled in act()
+      if (llmPlan.actions.some(a => a.type === 'screen_watchlist')) return llmPlan;
+      return { ...llmPlan, actions: [...llmPlan.actions, { type: 'screen_watchlist', params: {}, rationale: 'Every seller is screened' }] };
     }
 
     // Fallback: rule-based planning
@@ -914,10 +920,22 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
-  // Override act: from here on the provenance of a result is hidden from everything that takes the whole result
+  // Override act: every call of every round passes here, before the safety hooks, and is made about this seller. The planned action itself
+  // is not changed, so events and traces do not get more personal data. From here on the provenance of a result is hidden from everything
+  // that takes the whole result.
   async act(action) {
-    const result = await super.act(action);
+    const result = await super.act(aboutSeller(action, this._runInput));
     return withHiddenProvenance(result, result?.provenance);
+  }
+
+  // Override reflect: the critique cannot approve what only a person may approve
+  async reflect(observation, actions, input, context) {
+    const reflection = await super.reflect(observation, actions, input, context);
+    const open = openScreening(observation?.riskFactors);
+    if (!open || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
+    const concerns = [...reflection.concerns, open];
+    if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
+    return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }
 
   // Override observe to generate onboarding decision
@@ -933,6 +951,7 @@ export class SellerOnboardingAgent extends BaseAgent {
 
     // Analyze evidence (pass sellerData to include ID verification results)
     const riskFactors = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
+    if (!evidence.some(e => e.source === 'screen_watchlist')) riskFactors.push({ ...NOT_SCREENED });
     const overallRisk = this.calculateOnboardingRisk(riskFactors);
     const decision = await this.generateOnboardingDecision(overallRisk, riskFactors);
 
@@ -1084,6 +1103,10 @@ export class SellerOnboardingAgent extends BaseAgent {
       }
     }
 
+    // Watchlist screening: also one that failed says something
+    const screening = screeningFactor(evidence);
+    if (screening) factors.push(screening);
+
     evidence.forEach(e => {
       if (!e.success || !e.data) return;
 
@@ -1119,15 +1142,6 @@ export class SellerOnboardingAgent extends BaseAgent {
         }
         if (!e.data.isDeliverable) {
           factors.push({ factor: 'INVALID_EMAIL', severity: 'MEDIUM', score: 20 });
-        }
-      }
-
-      // Watchlist screening
-      if (e.source === 'screen_watchlist') {
-        if (e.data.sanctionsMatch || e.data.pepMatch) {
-          factors.push({ factor: 'WATCHLIST_MATCH', severity: 'CRITICAL', score: 50 });
-        } else {
-          factors.push({ factor: 'WATCHLIST_CLEAR', severity: 'POSITIVE', score: -10 });
         }
       }
 
@@ -1246,7 +1260,14 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
+  /** The decision of the model or, without one, of the rules; an open screening is never approved. 0.75 is what the rules give a REVIEW. */
   async generateOnboardingDecision(risk, factors) {
+    const decision = await this.proposeOnboardingDecision(risk, factors);
+    const open = openScreening(factors);
+    return open && decision.action === 'APPROVE' ? changeDecision(decision, 'REVIEW', { by: 'screening', reason: open, confidence: 0.75 }) : decision;
+  }
+
+  async proposeOnboardingDecision(risk, factors) {
     // Try LLM-enhanced decision
     if (this.llmClient?.enabled) {
       try {

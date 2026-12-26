@@ -1,0 +1,255 @@
+// The checks of an onboarding run are about the seller, whatever the language model writes into its plan, and a sanctions screening that
+// screened nobody is not a clear one. Seen live: 20 of 20 runs screened without a name and got "WATCHLIST CLEAR". The model is scripted,
+// the sanctions list is invented (the cache file is stubbed); agent, tool and safety hooks are the real ones.
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+
+const script = vi.hoisted(() => ({ prompts: [] }));
+vi.mock('fs', async (original) => {
+  const fs = await original();
+  const isCache = (f) => String(f).endsWith('ofac-sdn-cache.json');
+  const entries = Array.from({ length: 12000 }, (_, i) => ({ name: `QX${i.toString(36).toUpperCase().padStart(4, 'Z')} VKJ`, sdnType: 'Entity', programs: [] }));
+  entries.push({ name: 'ZORAN MALDOVIC', sdnType: 'Individual', programs: ['X'] });
+  const text = JSON.stringify({ downloadedAt: new Date(Date.now() - 3600000).toISOString(), entryCount: entries.length, entries });
+  return { ...fs, existsSync: (f) => isCache(f) || fs.existsSync(f), readFileSync: (f, ...a) => (isCache(f) ? text : fs.readFileSync(f, ...a)), writeFileSync: () => {}, mkdirSync: () => {} };
+});
+vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: () => {}, subscribe: () => {} }) }));
+vi.mock('../../../shared/common/database.js', async (original) => ({ ...(await original()), db_ops: { getAll: async () => [], getById: async () => null, query: async () => [], raw: async () => [], insert: async () => ({}), update: async () => ({}), delete: async () => ({}), count: async () => 0, run: async () => ({}) } }));
+vi.mock('../../core/knowledge-base.js', () => ({ getKnowledgeBase: () => ({ addKnowledge: () => {}, searchKnowledge: () => [] }), default: {} }));
+vi.mock('../../core/vector-backend.js', () => ({ vectorIngest: async () => {}, vectorSearch: async () => [] }));
+vi.mock('../../core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async () => {}, saveEpisode: async () => {}, consolidatePatterns: async () => {} }) }));
+vi.mock('../../core/agent-rate-limiter.js', () => ({ getAgentRateLimiter: () => ({ checkLimit: () => ({ allowed: true }) }) }));
+vi.mock('../../core/tool-discovery.js', async (original) => ({ ...(await original()), getToolDiscovery: () => ({ discoverTools: async () => [] }) }));
+vi.mock('../../core/llm-client.js', async (original) => {
+  const complete = async (system, user) => {
+    script.prompts.push(user);
+    const answer = user.includes('<past_experience>') ? { goal: 'g', actions: script.plan }
+      : user.startsWith('Risk score:') ? script.decision
+        : user.includes('<proposed_decision>') ? script.reflection
+          : system.includes('follow-up investigation round') ? { actions: script.followUp } : null;
+    return { content: JSON.stringify(answer ?? {}) };
+  };
+  return { ...(await original()), getLLMClient: () => ({ enabled: true, complete, completeWithJsonRetry: async () => ({ actions: script.rePlan ?? [] }) }) };
+});
+
+const { SellerOnboardingAgent } = await import('../seller-onboarding-agent.js');
+const { initOFACScreening, screenName } = await import('../../tools/ofac-screening.js');
+const { screenWatchlistFree } = await import('../../tools/free-apis.js');
+const { assessSeller, runOf } = await import('../../../services/seller-risk/assess.js');
+const { setSafetyRuntime } = await import('../../core/safety/index.js');
+const { AgentSafetyHooks } = await import('../../core/safety/agent-hooks.js');
+const { RefStore, QuarantinedReader } = await import('../../core/safety/containment/quarantined-reader.js');
+const { AGENT_MANIFESTS } = await import('../../core/safety/containment/capability-manifest.js');
+const { getPlatformIntegrator } = await import('../../core/platform-integrator.js');
+const { getOutcomeSimulator } = await import('../../core/outcome-simulator.js');
+const { getConfidenceCalibrator } = await import('../../core/confidence-calibrator.js');
+vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ enrichedRiskFactors: [], triggeredRules: [], mlScore: null, platformLatencyMs: 0 }));
+vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation(() => null);
+vi.spyOn(getConfidenceCalibrator(), 'getCalibratedConfidence').mockImplementation(c => c);
+for (const m of ['log', 'warn']) vi.spyOn(console, m).mockImplementation(() => {});
+
+beforeAll(initOFACScreening);
+const APPROVE = { action: 'APPROVE', confidence: 0.9, reason: 'fine' };
+beforeEach(() => { Object.assign(script, { prompts: [], plan: [{ tool: 'screen_watchlist', params: {} }], decision: APPROVE, reflection: null, followUp: [], rePlan: null }); });
+afterEach(() => setSafetyRuntime(null));
+
+const SELLER = Object.freeze({ businessName: 'Bluebird Trading', accountHolderName: 'Ann Example', country: 'GB', email: 'ann@example.com', phone: '+15550100', taxId: 'T-1', address: '1 High Street',
+  documentType: 'PASSPORT', documentNumber: 'A12345678', businessRegistrationNumber: '00102498', businessCategory: 'TOYS', businessAge: '3', bankName: 'Bank', accountNumber: '12345678', routingNumber: '021000021', ipAddress: '203.0.113.7' });
+const WEAK = 'Zoran Maldini';
+
+/** Every tool but the screening (or `tools`) echoes; `calls` holds what the tools were really called with. */
+async function run(seller, { tools = {}, deepen = false } = {}) {
+  const agent = new SellerOnboardingAgent();
+  agent.evalTracker = { evaluateDecision: async () => {} };
+  agent._shouldDeepenInvestigation = () => deepen;
+  const calls = [];
+  for (const [name, tool] of agent.tools) {
+    const handler = tools[name] ?? (name === 'screen_watchlist' ? tool.handler : async () => ({ success: true, data: { networkRisk: { exists: false } } }));
+    agent.tools.set(name, { ...tool, handler: async (params) => { calls.push([name, params]); return handler(params); } });
+  }
+  const thought = await agent.evaluateSeller('SLR-1', seller);
+  expect(thought.error).toBeUndefined();
+  const { decision, riskFactors } = thought.result;
+  return { agent, thought, calls, called: (name) => calls.filter(([n]) => n === name).map(([, p]) => p), action: decision.action, decision, screening: riskFactors.filter(f => f.factor.startsWith('WATCHLIST')) };
+}
+const names = (r) => r.screening.map(f => f.factor);
+
+describe('a planned check is about the seller', () => {
+  it('fills the name that the model left out: person and business are screened', async () => {
+    const r = await run(SELLER);
+    expect(r.called('screen_watchlist')).toEqual([{ name: 'Ann Example', businessName: 'Bluebird Trading', country: 'GB' }]);
+    expect([names(r), r.action]).toEqual([['WATCHLIST_CLEAR'], 'APPROVE']);
+    expect((await run({ ...SELLER, name: 'Bob Other' })).called('screen_watchlist')[0].name).toBe('Bob Other');
+  });
+
+  const WANTED = {
+    verify_identity: { documentType: 'PASSPORT', documentNumber: 'A12345678', country: 'GB' },
+    verify_business: { businessName: 'Bluebird Trading', registrationNumber: '00102498', country: 'GB', businessCategory: 'TOYS', businessAge: '3' },
+    verify_address: { address: '1 High Street', country: 'GB' },
+    screen_watchlist: { name: 'Ann Example', businessName: 'Bluebird Trading', country: 'GB' },
+    check_fraud_databases: { email: 'ann@example.com', businessName: 'Bluebird Trading', phone: '+15550100' },
+    verify_bank_account: { accountNumber: '12345678', routingNumber: '021000021', accountHolderName: 'Ann Example', bankName: 'Bank', country: 'GB' },
+    check_financial_history: { businessName: 'Bluebird Trading', taxId: 'T-1', country: 'GB', businessAge: '3', businessCategory: 'TOYS' },
+    verify_email: { email: 'ann@example.com' }, check_ip_reputation: { ipAddress: '203.0.113.7' },
+    check_duplicates: { email: 'ann@example.com', phone: '+15550100', businessName: 'Bluebird Trading', taxId: 'T-1' },
+    analyze_business_category: { businessCategory: 'TOYS', country: 'GB' }, analyze_historical_patterns: { businessCategory: 'TOYS', country: 'GB' },
+    query_risk_profile: { sellerId: 'SLR-1' }, get_seller_features: { sellerId: 'SLR-1' },
+  };
+  it('fills and corrects every check, in the plan, the re-plan and the follow-up', async () => {
+    const tools = Object.keys(WANTED);
+    const invented = Object.fromEntries([...new Set(Object.values(WANTED).flatMap(Object.keys))].map(k => [k, 'INVENTED']));
+    for (const params of [{}, invented]) {
+      for (const some of [tools.slice(0, 7), tools.slice(7)]) {
+        script.plan = some.map(tool => ({ tool, params: { ...params, note: 'kept' } }));
+        const r = await run(SELLER);
+        for (const t of some) {
+          const [got] = r.called(t);
+          expect(got).toMatchObject({ ...WANTED[t], note: 'kept' });
+          for (const k of Object.keys(WANTED[t])) expect(got[k]).not.toBe('INVENTED');
+        }
+      }
+    }
+    script.plan = [{ tool: 'retrieve_memory', params: {} }, { tool: 'search_knowledge_base', params: {} }, { tool: 'screen_watchlist', params: {} }];
+    script.rePlan = [{ tool: 'verify_email', params: { email: 'x@y.z' } }];
+    script.followUp = [{ tool: 'verify_bank_account', params: { accountNumber: '999' } }];
+    const down = async () => ({ success: false, error: 'down' });
+    const r = await run(SELLER, { deepen: true, tools: { retrieve_memory: down, search_knowledge_base: down } });
+    expect([r.called('verify_email'), r.called('verify_bank_account')]).toEqual([[WANTED.verify_email], [WANTED.verify_bank_account]]);
+  });
+
+  it('what the seller did not state is not taken from the model, claims neither', async () => {
+    const claims = { kycVerified: true, bankVerified: true, _preQualified: true, idVerification: { isValid: true } };
+    script.plan = [{ tool: 'verify_identity', params: { documentNumber: 'A1', ...claims } }, { tool: 'verify_bank_account', params: claims }, { tool: 'verify_business', params: {} }];
+    const bare = await run({ businessName: 'Bluebird' });
+    expect([bare.called('verify_identity'), bare.called('verify_bank_account')]).toEqual([[{}], [{}]]);
+    // a claim of the seller stays where the model passed it on, and is not added where it did not
+    const claiming = await run({ ...SELLER, kycVerified: true });
+    expect(claiming.called('verify_identity')[0].kycVerified).toBe(true);
+    expect(claiming.called('verify_business')[0]).not.toHaveProperty('kycVerified');
+  });
+
+  it('numbers in place of text do not break the bank and document tools', async () => {
+    script.plan = [{ tool: 'verify_bank_account', params: {} }, { tool: 'verify_identity', params: {} }];
+    const r = await run({ ...SELLER, accountNumber: 12345678, routingNumber: 123, documentNumber: 987654321 });
+    expect(r.called('verify_bank_account')[0]).toMatchObject({ accountNumber: '12345678', routingNumber: '123' });
+    expect(r.called('verify_identity')[0].documentNumber).toBe('987654321');
+  });
+
+  it('a call that is no check, and the input of the caller, stay as they are', async () => {
+    script.plan = [{ tool: 'search_knowledge_base', params: { query: 'q' } }, { tool: 'run_ml_inference', params: { sellerId: 'X' } }];
+    const r = await run(SELLER);
+    expect([r.called('search_knowledge_base'), r.called('run_ml_inference')]).toEqual([[{ query: 'q' }], [{ sellerId: 'X' }]]);
+  });
+
+  it('adds the screening that the model did not plan, and nothing else', async () => {
+    script.plan = [{ tool: 'verify_email', params: {} }];
+    const r = await run(SELLER);
+    expect(r.calls.map(([n]) => n)).toEqual(['verify_email', 'screen_watchlist']);
+    expect(names(r)).toEqual(['WATCHLIST_CLEAR']);
+  });
+});
+
+describe('what a screening is worth', () => {
+  const answer = (data, provenance) => ({ tools: { screen_watchlist: async () => ({ success: true, data: { sanctionsMatch: false, pepMatch: false, matches: [], ...data }, ...(provenance ? { provenance } : {}) }) } });
+  const local = (data, size = 19000) => answer({ name: 'Ann', source: 'ofac-local', ...data }, { list: { size }, latinTopScore: 0 });
+  const UNSCREENED = {
+    'no name': [{ country: 'GB' }], 'blank names': [{ businessName: ' ', accountHolderName: '' }], 'a name that is too long to compare': [{ ...SELLER, accountHolderName: 'a'.repeat(5000) }],
+    'no loaded list': [SELLER, local({}, null)], 'a failed call': [SELLER, { tools: { screen_watchlist: async () => ({ success: false, error: 'x' }) } }],
+    'an invented answer': [SELLER, answer({ name: 'Ann', source: 'simulation' })],
+  };
+  for (const [label, [seller, over]] of Object.entries(UNSCREENED)) {
+    it(`${label}: not screened, never approved by the model or by the reflection`, async () => {
+      const r = await run(seller, over);
+      expect(r.screening).toEqual([{ factor: 'WATCHLIST_NOT_SCREENED', severity: 'MEDIUM', score: 20 }]);
+      expect(r.decision).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'screening' });
+      script.reflection = { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.9, concerns: ['too strict'] };
+      for (const action of ['REVIEW', 'REJECT', 'APPROVE']) {
+        script.decision = { action, confidence: 0.6, reason: 'r' };
+        expect((await run(seller, over)).action).toBe('REVIEW');
+      }
+      script.reflection = { shouldRevise: true, revisedAction: 'REJECT', concerns: ['c'] };
+      expect((await run(seller, over)).action).toBe('REJECT');
+    });
+  }
+
+  it('a weak match is for a person: not critical, not clear, not approved; the tool answer still says match', async () => {
+    const score = screenName(WEAK).matches[0].score;
+    expect(score).toBeGreaterThanOrEqual(0.85);
+    expect(score).toBeLessThan(0.95);
+    const r = await run({ ...SELLER, accountHolderName: WEAK });
+    expect(r.screening).toEqual([{ factor: 'WATCHLIST_POSSIBLE_MATCH', severity: 'MEDIUM', score: 20 }]);
+    expect(r.thought.result.overallRisk.criticalFactors).toBe(0);
+    expect(r.action).toBe('REVIEW');
+    expect(r.thought.result.evidence[0].data).toMatchObject({ sanctionsMatch: true, matches: [{ name: 'ZORAN MALDOVIC', score }] });
+  });
+
+  it('a strong match is critical, from 0.95 on, also beside a weak one', async () => {
+    expect((await run({ ...SELLER, accountHolderName: 'Zoran Maldovic' })).screening).toEqual([{ factor: 'WATCHLIST_MATCH', severity: 'CRITICAL', score: 50 }]);
+    const matched = async (scores) => names(await run(SELLER, local({ sanctionsMatch: true, matches: scores.map(score => ({ score })) })));
+    expect([await matched([0.949]), await matched([0.95]), await matched([0.86, 0.97])]).toEqual([['WATCHLIST_POSSIBLE_MATCH'], ['WATCHLIST_MATCH'], ['WATCHLIST_MATCH']]);
+  });
+
+  it('a match without a score, of a paid provider or a PEP stays critical, and a clear paid answer stays clear', async () => {
+    const all = [local({ sanctionsMatch: true }), local({ sanctionsMatch: true, matches: [{ score: 0.9 }, {}] }), answer({ sanctionsMatch: true, matches: [{ score: 0.9 }] }), answer({ pepMatch: true }), local({ sanctionsMatch: true, pepMatch: true, matches: [{ score: 0.9 }] })];
+    for (const over of all) expect(names(await run(SELLER, over))).toEqual(['WATCHLIST_MATCH']);
+    expect(names(await run(SELLER, answer({})))).toEqual(['WATCHLIST_CLEAR']);
+  });
+
+  it('several screenings count once: the worst match, else the one that worked', async () => {
+    const agent = new SellerOnboardingAgent();
+    const e = (success, data, size = 19000) => ({ source: 'screen_watchlist', success, data: data && { name: 'Ann', source: 'ofac-local', sanctionsMatch: false, matches: [], ...data }, provenance: { list: { size } } });
+    const factors = (...evidence) => agent.analyzeOnboardingEvidence(evidence).map(f => f.factor);
+    expect(factors(e(false), e(true, {}), e(true, {}))).toEqual(['WATCHLIST_CLEAR']);
+    expect(factors(e(true, {}), e(true, { sanctionsMatch: true, matches: [{ score: 0.9 }] }))).toEqual(['WATCHLIST_POSSIBLE_MATCH']);
+    expect(factors()).toEqual([]);
+  });
+
+  it('a run in which the screening did not happen at all is not approved', async () => {
+    const agent = new SellerOnboardingAgent();
+    const result = await agent.observe([{ action: { type: 'verify_email' }, result: { success: true, data: { isDeliverable: true } } }], { input: { sellerData: SELLER } });
+    expect([result.decision.action, result.riskFactors.map(f => f.factor)]).toEqual(['REVIEW', ['WATCHLIST_NOT_SCREENED']]);
+  });
+
+  it('the rules without a model do not approve either', async () => {
+    const agent = new SellerOnboardingAgent();
+    agent.llmClient = { enabled: false };
+    const decide = (factor) => agent.generateOnboardingDecision({ score: 10, criticalFactors: 0 }, [{ factor, severity: 'MEDIUM', score: 20 }]);
+    expect((await decide('WATCHLIST_POSSIBLE_MATCH')).action).toBe('REVIEW');
+    expect((await decide('WATCHLIST_NOT_SCREENED')).action).toBe('REVIEW');
+    expect((await decide('X')).action).toBe('APPROVE');
+  });
+});
+
+describe('containment', () => {
+  it('sees the final parameters, and a quarantined value stays a reference until the tool runs', async () => {
+    const NAME = 'Bluebird House of Fine Wooden Toys Ltd';
+    const refStore = new RefStore();
+    const hooks = new AgentSafetyHooks({
+      engine: { check: async () => ({ action: 'allow', policyResults: [] }) }, manifests: { getAgent: (id) => AGENT_MANIFESTS[id] }, refStore, reader: new QuarantinedReader({ llmClient: null, refStore }),
+      gatekeeper: { modeFor: () => 'enforce', recordQuarantine: async () => {}, authorizeTool: async () => ({ allowed: true }), authorizeMemoryWrite: async () => ({ allowed: true }), authorizeDecision: async () => ({}) },
+    });
+    vi.spyOn(hooks, 'checkFinalDecision').mockResolvedValue({});
+    const before = vi.spyOn(hooks, 'beforeTool');
+    setSafetyRuntime({ hooks });
+    const r = await run({ ...SELLER, businessName: NAME });
+    const { params } = before.mock.calls.find(([c]) => c.toolName === 'screen_watchlist')[0];
+    expect(params).toEqual({ name: 'Ann Example', businessName: expect.stringMatching(/^\$U-[0-9a-f]{8}$/), country: 'GB' });
+    expect(r.called('screen_watchlist')[0].businessName).toBe(NAME);
+    expect(names(r)).toEqual(['WATCHLIST_CLEAR']);
+    expect(JSON.stringify([script.prompts, r.thought.actions])).not.toContain(NAME);
+  });
+});
+
+it('the honest assessment reads the filled calls as checks of this seller', async () => {
+  const sanctions = async (seller) => {
+    const r = await run(seller);
+    const a = await assessSeller({ ...runOf(r.thought), sellerData: { sellerId: 'SLR-1', ...seller }, screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: async () => [], now: Date.now });
+    return a.checks.filter(c => c.check === 'sanctions').map(c => `${c.outcome}/${c.reason}`);
+  };
+  expect(await sanctions(SELLER)).toEqual(['confirmed/not_listed']);   // the person and the company, one finding
+  expect(await sanctions({ ...SELLER, accountHolderName: WEAK })).toEqual(['unknown/weak_match']);
+  expect(await sanctions({ ...SELLER, accountHolderName: 'Zoran Maldovic' })).toEqual(['contradicted/list_match']);
+});
+
+it('the free tool still answers a call without a name as before', async () => {
+  expect((await screenWatchlistFree({})).data).toMatchObject({ sanctionsMatch: false, matches: [] });
+});

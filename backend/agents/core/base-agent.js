@@ -177,6 +177,9 @@ export class BaseAgent {
   // Parallel runs share the agent object, so these read and write the state of the surrounding run (run-state.js).
   get currentChain() { return this._runs.current.chain; }
   set currentChain(v) { this._runs.current.chain = v; }
+  /** The input of the run as the tools and prompts may see it: with references where the safety hooks put some. */
+  get _runInput() { return this._runs.current.input; }
+  set _runInput(v) { this._runs.current.input = v; }
   get _replanCount() { return this._runs.current.replanCount; }
   set _replanCount(v) { this._runs.current.replanCount = v; }
   get _investigationRound() { return this._runs.current.investigationRound; }
@@ -276,6 +279,7 @@ export class BaseAgent {
     const cleanContextInput = context?.input === input ? cleanInput : withCleanSeller(context?.input);
     if (cleanContextInput !== context?.input) context = { ...context, input: cleanContextInput };
     input = cleanInput;
+    this._runInput = input;
 
     // Initialize factory-based services (memory, observability, temporal)
     await this._ensureServicesInit();
@@ -346,6 +350,7 @@ export class BaseAgent {
         }
         const prepared = await safety.prepareInput({ agentId: this.agentId, input, context });
         input = prepared.input;
+        this._runInput = input;
         context = prepared.context;
         if (prepared.quarantined.length) thought._quarantine = { applied: prepared.applied, paths: prepared.quarantined.map(q => q.path) };
       } else {
