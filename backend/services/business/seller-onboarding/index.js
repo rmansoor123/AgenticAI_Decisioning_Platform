@@ -4,6 +4,7 @@ import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
+import { decisionToStore, reasoningToStore, STATUS_OF } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
@@ -172,13 +173,13 @@ router.post('/sellers', async (req, res) => {
     console.log(`[Onboarding Agent] Evaluating seller: ${sellerId} (correlation: ${correlationId})`);
     sellerOnboarding.evaluateSeller(sellerId, sellerData, { _correlationId: correlationId })
       .then(async agentResult => {
-        const decision = agentResult.result?.decision || { action: 'REVIEW', confidence: 0.5 };
+        const decision = decisionToStore(agentResult);
         const riskAssessment = {
           riskScore: agentResult.result?.overallRisk?.score || 50,
           signals: agentResult.result?.riskFactors || [],
           decision: decision.action,
           confidence: decision.confidence,
-          reasoning: agentResult.result?.reasoning,
+          reasoning: reasoningToStore(agentResult, decision),
           evaluatedAt: new Date().toISOString(),
           agentEvaluation: {
             agentId: sellerOnboarding.agentId,
@@ -193,11 +194,7 @@ router.post('/sellers', async (req, res) => {
         };
 
         // Update seller with final decision
-        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment };
-        if (decision.action === 'REJECT') updatedData.status = 'BLOCKED';
-        else if (decision.action === 'REVIEW') updatedData.status = 'UNDER_REVIEW';
-        else if (decision.action === 'APPROVE') updatedData.status = 'ACTIVE';
-        else updatedData.status = 'UNDER_REVIEW';
+        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action] };
 
         // A document failure applied meanwhile is kept.
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;

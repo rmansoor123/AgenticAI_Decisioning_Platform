@@ -40,6 +40,7 @@ import { getPolicyEngine } from './policy-engine.js';
 import { getEvalTracker } from './eval-tracker.js';
 import { inPrivateScope } from './private-scope.js';
 import { AgentRuns } from './run-state.js';
+import { actionOf, changeDecision } from './decision-shape.js';
 import { withoutHonestAssessment } from '../../shared/common/seller-view.js';
 import { getPromptRegistry } from './prompt-registry.js';
 import { getConfidenceCalibrator } from './confidence-calibrator.js';
@@ -641,13 +642,13 @@ export class BaseAgent {
               thought.result._citationValidation = validation;
             }
             if (validation.shouldDowngrade) {
-              const originalDecision = decision;
+              const originalDecision = actionOf(decision);
               if (thought.result.recommendation) {
                 thought.result.recommendation.action = 'REVIEW';
                 thought.result.recommendation.originalAction = originalDecision;
                 thought.result.recommendation.citationDowngrade = true;
               }
-              thought.result.decision = 'REVIEW';
+              thought.result.decision = changeDecision(thought.result.decision, 'REVIEW', { by: 'citations', reason: `Too little cited evidence for ${originalDecision}` });
               thought.result._citationDowngrade = true;
               thought.result._citationIssues = validation.issues;
               this.emitEvent('agent:citation:downgrade', {
@@ -696,7 +697,7 @@ export class BaseAgent {
       }
 
       if (reflection.shouldRevise && reflection.revisedAction) {
-        const originalAction = thought.result?.recommendation?.action || thought.result?.decision;
+        const originalAction = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
         thought.result.recommendation = {
           ...thought.result.recommendation,
           action: reflection.revisedAction,
@@ -704,8 +705,8 @@ export class BaseAgent {
           revisedByReflection: true,
           reflectionConcerns: reflection.concerns
         };
-        thought.result.decision = reflection.revisedAction;
         thought.result.confidence = reflection.revisedConfidence || (thought.result.confidence || 0.8) * 0.8;
+        thought.result.decision = changeDecision(thought.result.decision, reflection.revisedAction, { by: 'reflection', reason: reflection.concerns.join('; '), confidence: thought.result.confidence });
         this.emitEvent('agent:reflection:revision', {
           agentId: this.agentId,
           originalAction,
@@ -876,7 +877,7 @@ export class BaseAgent {
         // Apply policy enforcement
         if (!policyResult.allowed) {
           thought.result.recommendation = policyResult.enforcedDecision;
-          thought.result.decision = policyResult.enforcedDecision.action;
+          thought.result.decision = changeDecision(thought.result.decision, policyResult.enforcedDecision.action, { by: 'policy', reason: policyResult.violations.map(v => v.message).join('; ') });
           thought.result.policyOverride = true;
           thought.result.policyViolations = policyResult.violations;
           this.emitEvent('agent:policy:override', {
@@ -933,7 +934,7 @@ export class BaseAgent {
               thought.result.recommendation.originalAction = originalAction;
               thought.result.recommendation.judgeOverturned = true;
             }
-            thought.result.decision = 'REVIEW';
+            thought.result.decision = changeDecision(thought.result.decision, 'REVIEW', { by: 'judge', reason: review.reasoning || review.issues?.join('; ') });
             thought.result._judgeOverturned = true;
             this.emitEvent('agent:judge:overturn', {
               agentId: this.agentId,

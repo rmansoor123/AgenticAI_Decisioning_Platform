@@ -5,6 +5,7 @@
 
 import { db_ops } from '../../../shared/common/database.js';
 import { sellerOnboarding } from '../../../agents/index.js';
+import { decisionToStore, STATUS_OF } from './decision-to-store.js';
 
 // Test seller groups with connections
 const TEST_SELLER_GROUPS = [
@@ -239,7 +240,7 @@ export async function createTestSellersWithConnections() {
       // Evaluate with agent
       try {
         const agentResult = await sellerOnboarding.evaluateSeller(sellerId, fullSellerData);
-        const decision = agentResult.result?.decision || { action: 'APPROVE', confidence: 0.85 };
+        const decision = decisionToStore(agentResult);
         
         fullSellerData.onboardingRiskAssessment = {
           riskScore: agentResult.result?.overallRisk?.score || 25,
@@ -254,8 +255,7 @@ export async function createTestSellersWithConnections() {
           }
         };
 
-        fullSellerData.status = decision.action === 'REJECT' ? 'BLOCKED' :
-                                decision.action === 'REVIEW' ? 'UNDER_REVIEW' : 'ACTIVE';
+        fullSellerData.status = STATUS_OF[decision.action];
       } catch (error) {
         console.error(`Error evaluating seller ${sellerId}:`, error);
       }
