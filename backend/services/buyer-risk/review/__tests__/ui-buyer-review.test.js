@@ -145,7 +145,7 @@ describe.each(KINDS.map(k => [k.table, k]))('%s: the page', (_name, k) => {
     const id = await open(k, 'known'); await write('My reason');
     world.put(k.table, k.about.idField, id, { ...rowOf(id), status: k.about.approve, updatedAt: new Date().toISOString(), decisions: [{ at: new Date().toISOString(), reviewer: 'Ben', reason: 'First', statusBefore: 'X', status: k.about.approve, proposal: null }] });
     await page.click(k.refuse); await settle();
-    expect(words(page.find('alert')[0])).toContain('Not saved');
+    expect(words(page.find('alert')[0])).toContain('was changed after you opened it, by another person or by the agent');
     expect(section('Decisions so far')).toContain('Ben');
     expect(rowOf(id).status).toBe(k.about.approve);
     await page.click(k.refuse); await settle();   // on the new state it can be decided again

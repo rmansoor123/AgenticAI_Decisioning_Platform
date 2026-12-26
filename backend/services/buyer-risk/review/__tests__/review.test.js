@@ -105,15 +105,16 @@ describe('several pages at once', () => {
     expect(seen).toEqual(['in 1', 'out 1', 'in 2', 'out 2', 'in 3', 'out 3']);
   });
   it('who is too many gets null at once, who waits too long gets null and lets nobody jump the queue', async () => {
-    const take = createQueue({ waitingMax: 1, waitMs: 30, free: () => true });
+    const take = createQueue({ waitingMax: 1, waitMs: 60, free: () => true });
     let end; let started = false;
     const first = take(() => { started = true; return new Promise((r) => { end = r; }); });
     await until(() => started);
     const work = vi.fn(async () => 'read');
     const second = take(work);
-    expect(await take(work)).toBeNull();
+    expect(await Promise.race([take(work), new Promise(r => setTimeout(() => r('still waiting'), 20))])).toBeNull();
     expect(await second).toBeNull();
     const third = take(work);
+    await new Promise(r => setTimeout(r, 10));
     expect(work).not.toHaveBeenCalled();
     end('first');
     expect([await first, await third]).toEqual(['first', 'read']);
