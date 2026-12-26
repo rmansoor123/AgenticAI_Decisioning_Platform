@@ -2540,3 +2540,40 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - Design docs: `docs/plans/YYYY-MM-DD-<topic>-{design|plan}.md`
 - Rules: `docs/RISK_DECISION_RULES_REPOSITORY.md` (106 rules, 18 services)
 - Skills: `.claude/skills/` (wire-agent, new-agent, add-rule, run-eval, debug-agent)
+
+## Seller risk — honest signals (S1)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-25-seller-1-honest-signals-design.md` · `docs/superpowers/plans/2026-12-25-seller-1-honest-signals.md`. Task briefs, reports and the ledger in `.superpowers/sdd/2026-12-25-seller-1-honest-signals/`.
+- **Read this first: it is recorded beside the onboarding decision and changes nothing.** Without a paid identity and bank provider no check can confirm either, so the honest decision sends every seller to a person. Letting it take effect needs the user's decision.
+- **What it does:** each check of a new seller becomes confirmed, contradicted or unknown, with a reason, a basis, a source and a time (`services/seller-risk/checks/`). Invented and formula results are unknown (`simulated_source`), a valid format is not a confirmation (`format_only`), and what the seller states (`kycVerified`, `bankVerified`, `idVerification`) is listed as a claim only.
+- **Decision** (`decision.js`, version `seller-honest-v1`): APPROVE only when identity, sanctions, bank and, for companies, the business register are confirmed and nothing is contradicted; otherwise REVIEW. It never rejects, and it never uses the country as evidence. Changed rules need a new version, and v1 must stay for old rows, because the page recomputes the decision.
+- **Recording** (`assess.js`, `record.js`): after the decision is stored, one conditional statement sets only `data.honestAssessment`, and only while `evaluatedAt` is that of the same run. Postgres only; any other backend records nothing. `POST` and `PUT /sellers` ignore the field, and `shared/common/seller-view.js` keeps it out of prompts and agent tools.
+- **`not_provided` means that the seller did not state the value.** The language model plans the calls and may leave parameters out; that is `not_run`.
+- **Provenance:** tools put where an answer came from into `result.provenance`, never into `result.data`, because the first characters of `data` reach prompts.
+- **Page:** `/risk-profiles?seller=<id>`, route `GET /api/onboarding/sellers/:id/honest-assessment` (allow-list in `view.js`).
+- **Baseline** (`npm run seller:baseline`; report `evaluation/seller-risk/reports/seller-baseline-v1-5101-5106.json`, 1,200 simulated sellers, rules without the language model). Approved:
+
+  | | fraudsters (224) | honest sellers (976) |
+  |---|---|---|
+  | present, seller states nothing | 7.1 % | 8.0 % |
+  | present, states `bankVerified` | 80.4 % | 83.1 % |
+  | present, states both flags and an ID scan | 99.6 % | 99.6 % |
+  | honest, no provider | 0 % | 0 % |
+  | honest, simulated provider | 50.4 % | 76.7 % |
+  | honest, simulated provider, optimistic | 37.0 % | 75.9 % |
+
+  The present rules do not separate the two groups; without claims, almost only sellers with a US bank code are approved. The provider's error rates are assumptions, not findings. The report was measured on `953da9e`; `2d376fe` changed `assess.js` and a comment in `from-tool-result.js` afterwards, so those two hashes differ. A comparison on eight other seeds showed no changed figure.
+- **Live run `S5071_20261226`** (20 invented sellers `SLR-S5071-01` to `-20`, marked `simulated`, kept in Postgres; 19 on `953da9e`, one on `2d376fe`; gpt-4o-mini, one seller at a time):
+  - Every seller got an assessment, all REVIEW. The planted duplicate was found, a forged `honestAssessment` in the request was ignored, no personal value is in an assessment, and the 114 older sellers are unchanged.
+  - The answer to `POST /sellers` took 3 to 41 ms, an evaluation 32 to 47 s.
+  - **The model called `screen_watchlist` without any name for all 20 sellers, and the present process counted each as `WATCHLIST CLEAR` (10 points less).** The honest assessment marks that call as not completed and screens the account holder itself: 12 clear, 8 weak matches, all of them false alarms on invented names.
+  - No seller got a stored present decision (the `decision.action` bug below).
+  - The first 19 rows were recorded before `2d376fe`, so 10 of them say "lacks information from the seller" for the bank check although the seller gave the details.
+- **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, **5201–5206 are held out for S3 and must not be looked at.**
+- **Known bugs outside S1, not changed because a fix changes the present process:**
+  - The present sanctions screening accepts a call without a name and reports it as clear (see the live run).
+  - Parallel onboarding runs share one agent; the end of one run sets `currentChain` to null and can abort another, which is then stored as `UNDER_REVIEW` without evidence.
+  - `base-agent.js` stores a revised or downgraded decision as a text, while the onboarding service reads `decision.action`: the row then has no decision and the status is always `UNDER_REVIEW`.
+  - Claims in `POST /sellers` count as verified; only US-style bank codes pass the bank check; the country adds risk points.
+  - `executeSafeSQL` does not await `db_ops.raw`, so SQL tools give the model no rows on Postgres. `verifyBusinessFree` passes the country as the register's jurisdiction.
+- **Known limits:** an address sent as an object (`SellerJourney.jsx`) is recorded as not run; no form asks for the legal form, so every form seller counts as a company; the duplicate search has no index; a model that writes SQL naming the field can still read it.
