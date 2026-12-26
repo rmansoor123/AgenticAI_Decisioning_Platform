@@ -50,9 +50,11 @@ const LATE = Symbol('late');
 
 export function createSources({ db, now, isPostgres = () => getDbBackendType() === 'postgres', timeoutMs = TIMEOUT_MS, totalMs = TOTAL_MS }) {
   const end = performance.now() + totalMs;
+  let over = false;   // a timer can end a moment before the clock says so
   async function inTime(ask) {
+    const left = end - performance.now();
     let timer;
-    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), Math.min(timeoutMs, end - performance.now())); });
+    const late = new Promise((resolve) => { timer = setTimeout(() => { over ||= left <= timeoutMs; resolve(LATE); }, Math.min(timeoutMs, left)); });
     open++;
     const asked = Promise.resolve().then(ask).finally(() => { open--; });
     try { return await Promise.race([asked, late]); } finally { clearTimeout(timer); }
@@ -70,7 +72,7 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
     const fail = (reason) => missing('unavailable', reason, table);
     if (!ids.length) return { ok: true, rows: [], otherSpelling: [], cutOff: false, source: table };
     if (!isPostgres()) return fail('not_postgres');
-    if (end - performance.now() < 1) return fail('out_of_time');
+    if (over || performance.now() >= end) return fail('out_of_time');
     if (open >= MAX_OPEN) return fail('busy');
     try {
       const values = spelled ? [...new Set(ids.flatMap(spellingsOf))] : ids;
