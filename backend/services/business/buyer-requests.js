@@ -202,10 +202,14 @@ export async function settle(db, { table, idField, id, outcome, status, review, 
   if (!failed && (outcome.approved || decidedByPerson)) return;
   const forPerson = failed ? { ...outcome, decision: outcome.approved ? review : outcome.decision, reasoning: `The result could not be stored (${failed.message}): a person has to look at it. The agent said: ${outcome.reasoning}` } : outcome;
   try { await openCaseSurely(db, { ...about, outcome: forPerson }); } catch (error) {
-    if (failed) await changeIfSame(db, where, row => ({ ...row, caseMissing: true })).catch(() => {});
+    if (failed) await changeIfSame(db, where, row => (row.status === 'EVALUATING' ? { ...row, caseMissing: true } : row)).catch(() => {});
     throw new Error([failed?.message, `no case could be opened: ${error.message}`].filter(Boolean).join('; '));
   }
-  if (failed) throw failed;
+  if (failed) {
+    // the new updatedAt makes the late write do nothing: the row stays open beside its case
+    await changeIfSame(db, where, withoutMark).catch(() => {});
+    throw failed;
+  }
   await changeIfSame(db, where, withoutMark).catch(error => console.error(`[BuyerRequests] ${id} has a case, but is still marked as without one:`, error.message));
 }
 /** A person sets the status. */

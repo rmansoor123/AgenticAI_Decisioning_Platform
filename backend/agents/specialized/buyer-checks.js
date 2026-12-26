@@ -38,8 +38,10 @@ export const answering = (handler) => async (params) => {
 const NOT_A_PURCHASE = ['REFUND', 'PAYOUT', 'ADJUSTMENT'];
 export const isPurchase = (t) => !NOT_A_PURCHASE.includes(wordOf(t.type));
 const statusOf = (t) => wordOf(t.status ?? t.decision);
-export const isChargeback = (t) => statusOf(t) === 'CHARGEBACK' || wordOf(t.type) === 'CHARGEBACK' || Boolean(t.chargedBack);
-export const isDisputed = (t) => statusOf(t) === 'DISPUTED' || Boolean(t.disputed);
+/** A mark can be stored as text: 'false' is none. The same list as in services/buyer-risk/facts/read.js. */
+const isMarked = (v) => (typeof v === 'string' ? !['', 'FALSE', 'NO', '0', 'NULL', 'UNDEFINED'].includes(wordOf(v)) : Boolean(v));
+export const isChargeback = (t) => statusOf(t) === 'CHARGEBACK' || wordOf(t.type) === 'CHARGEBACK' || isMarked(t.chargedBack);
+export const isDisputed = (t) => statusOf(t) === 'DISPUTED' || isMarked(t.disputed);
 /** The buyer got the money back or asked the bank for it. */
 export const isContested = (t) => isChargeback(t) || isDisputed(t);
 const PAID = ['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED'];
@@ -90,8 +92,9 @@ export function basisOf(actions, buyerId) {
 }
 
 export const RETURN_CHECKS = Object.freeze({ check_refund_amount_validity: 'the comparison of the refund with the order', get_buyer_return_profile: "the check of the buyer's returns" });
-/** A first refund that is higher by at most 20, or by a tenth of the order: shipping costs are not in the transaction. */
-const slightlyAbove = (r) => r.refundedBefore === 0 && Number.isFinite(r.excess) && r.excess <= Math.max(20, r.amountPaid / 10);
+/** A first refund that is higher by at most 20, and by no more than was paid: shipping costs are not in the transaction. */
+const slightlyAbove = (r) => r.refundedBefore === 0 && Number.isFinite(r.excess) && r.excess <= Math.min(20, r.amountPaid);
+const bothAmounts = ({ amountPaid, excess }) => `(${(amountPaid + excess).toFixed(2)} against ${amountPaid.toFixed(2)})`;
 /** What the records of the platform say against this return; only those with `refusal` support one. Claims of the caller and a number of returns are not among them. */
 export function returnFindings(actions, returnId) {
   const about = evidenceOf(actions, 'check_refund_amount_validity').map(d => d.thisReturn).filter(r => isObject(r) && sameId(r.returnId, returnId));
@@ -100,8 +103,9 @@ export function returnFindings(actions, returnId) {
   if (about.some(r => r.sameBuyer === false)) add('ORDER_OF_ANOTHER_BUYER', false, 'the order on record belongs to another buyer (it can be a gift or an order of the family)');
   if (about.some(r => r.sameSeller === false)) add('ORDER_OF_ANOTHER_SELLER', true, 'the order on record belongs to another seller');
   const above = about.filter(r => r.withinAmountPaid === false);
-  if (above.some(r => !slightlyAbove(r))) add('REFUND_ABOVE_AMOUNT_PAID', true, 'the refund, with earlier ones, is higher than the approved transaction');
-  else if (above.length > 0) add('REFUND_SLIGHTLY_ABOVE', false, 'the refund is a little higher than the approved transaction (it can contain shipping costs)');
+  const far = above.find(r => !slightlyAbove(r));
+  if (far) add('REFUND_ABOVE_AMOUNT_PAID', true, `the refund, with earlier ones, is higher than the approved transaction ${bothAmounts(far)}`);
+  else if (above.length > 0) add('REFUND_SLIGHTLY_ABOVE', false, `the refund is a little higher than the approved transaction ${bothAmounts(above[0])}; it can contain shipping costs`);
   return found;
 }
 /** Why this return must not be approved without a person; null when order, amount, seller and buyer agree with the records. */

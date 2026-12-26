@@ -38,6 +38,20 @@ describe('the conditional update (R-1)', () => {
     await settle(other, result);
     expect(read('R')).toMatchObject({ status: 'REJECTED', riskScore: 5 });
   });
+  it('a late PATCH does nothing although the status is again the one it read (N-5)', async () => {
+    const { ops, read } = sqlite();
+    await ops.insert('returns', 'return_id', 'R', { status: 'UNDER_REVIEW' });
+    let go; const gate = new Promise(r => { go = r; });
+    process.env.BUYER_DB_TIMEOUT_MS = '30';
+    try {
+      const slow = { ...ops, run: async (...a) => { await gate; return ops.run(...a); } };
+      await expect(setStatus(slow, { ...about, status: 'DENIED' })).rejects.toThrow(/did not answer in time/);
+      await setStatus(ops, { ...about, status: 'APPROVED' });
+      await setStatus(ops, { ...about, status: 'UNDER_REVIEW' });
+      go(); await new Promise(r => setTimeout(r, 20));
+      expect(read('R').status).toBe('UNDER_REVIEW');
+    } finally { delete process.env.BUYER_DB_TIMEOUT_MS; }
+  });
 });
 
 describe('queue and limits (F-5)', () => {

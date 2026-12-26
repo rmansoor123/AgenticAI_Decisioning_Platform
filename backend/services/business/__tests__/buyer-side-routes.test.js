@@ -832,6 +832,61 @@ describe('second review: a database that does not answer', () => {
   });
 });
 
+describe('third review: a write that lands after the case (N-1, N-2)', () => {
+  const both = [['returns', 'returns', giveBack, '/returns', 'REJECTED'], ['buyer trust', 'buyer_checks', check, '/buyer', 'RESTRICT']];
+  beforeEach(() => { process.env.BUYER_DB_TIMEOUT_MS = '60'; });
+  afterEach(() => { delete process.env.BUYER_DB_TIMEOUT_MS; });
+  const later = () => new Promise(r => setTimeout(r, 30));
+  const hang = (name, cases) => { let go; const gate = new Promise(r => { go = r; }); let first = true; state.before = async (op, t) => { if (t === 'cases') await cases?.(); if (op === 'update' && t === name && first) { first = false; await gate; } }; return () => { go(); return later(); }; };
+
+  it.each(both)('N-1 %s: an approval that lands after its case does nothing', async (_name, name, send) => {
+    order(); const land = hang(name);
+    const r = await send(); await land();
+    expect(r.cases).toEqual([expect.objectContaining({ reasoning: expect.stringMatching(/could not be stored/) })]);
+    expect(table(name).get(r.id)).toMatchObject({ status: 'EVALUATING' });
+    expect(table(name).get(r.id)).not.toHaveProperty('riskAssessment.decision');
+  });
+  it.each(both)('N-1 %s: a result without approval that lands late leaves no mark beside its case', async (_name, name, send) => {
+    const land = hang(name);
+    const r = await send(); await land();
+    expect([r.cases.length, table(name).get(r.id).caseMissing, table(name).get(r.id).status]).toEqual([1, undefined, 'EVALUATING']);
+  });
+  it.each(both)('N-1 %s: the status that a person sets while the case is opened stays', async (_name, name, send, path, status) => {
+    order(); const patched = [];
+    const land = hang(name, async () => { if (!patched.length) { patched.push(0); patched[0] = (await call('PATCH', `${path}/${[...table(name).keys()][0]}/status`, { status }, admin)).status; } });
+    const r = await send(); await land();
+    expect([patched, r.cases.length, table(name).get(r.id).status]).toEqual([[200], 1, status]);
+  });
+  it.each(both)('N-2 %s: a row that a person decided gets no mark when the case fails after the write', async (_name, name, send, path, status) => {
+    order(); let patched = null;
+    const land = hang(name, async () => { patched ??= call('PATCH', `${path}/${[...table(name).keys()][0]}/status`, { status }, admin); await patched; throw new Error('no space'); });
+    const r = await send(); await land();
+    expect([r.cases.length, table(name).get(r.id).status, table(name).get(r.id).caseMissing]).toEqual([0, status, undefined]);
+  });
+});
+
+describe('third review: rules', () => {
+  it.each([
+    [5, 25, 'DENY'], [5, 10, 'INVESTIGATE'], [5, 10.01, 'DENY'], [100, 120, 'INVESTIGATE'], [100, 120.01, 'DENY'], [1000, 1050, 'DENY'], [0, 1, 'DENY'], [0, 20, 'DENY'],
+  ])('N-3 paid %d, asked %d: a refusal ends as %s, and the reason names both amounts', async (paid, asked, decision) => {
+    order({ amount: paid }); state.script.assessment = says('BLOCK', 95);
+    const { riskAssessment } = (await giveBack({ refundAmount: asked })).row;
+    expect(riskAssessment.decision).toBe(decision);
+    expect(riskAssessment.reasoning).toContain(asked.toFixed(2)); expect(riskAssessment.reasoning).toContain(paid.toFixed(2));
+  });
+
+  it.each([['false'], ['no'], ['0'], ['null'], ['undefined'], [''], [' No '], [false], [0], [null]])('N-4 the mark %j is none', async (mark) => {
+    order({ disputed: mark, chargedBack: mark });
+    expect([(await check()).row.status, (await giveBack()).row.status]).toEqual(['APPROVE', 'APPROVED']);
+  });
+  it.each([['true'], ['yes'], ['1'], [true], [1], ['2026-01-01']])('N-4 the mark %j counts', async (mark) => {
+    for (const field of ['disputed', 'chargedBack']) {
+      state.tables.delete('transactions'); table('returns').clear(); order({ [field]: mark });
+      expect([(await check()).row.status, (await giveBack()).row.status], field).toEqual(['FLAG', 'UNDER_INVESTIGATION']);
+    }
+  });
+});
+
 describe('second review: rules and words', () => {
   it('R-3 the refund check compares what the return asks for, not what the model wrote into its plan', async () => {
     order(); state.script.plan = [{ tool: 'check_refund_amount_validity', params: { returnId: 'RET-X', orderId: 'ORD-9', buyerId: 'BUY-9', sellerId: 'SLR-9', refundAmount: 1 } }];
