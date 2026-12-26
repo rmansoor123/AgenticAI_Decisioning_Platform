@@ -85,8 +85,8 @@ Decided on measurements (2026-12-25, this Mac, 36 GB, shared with another projec
 
 ### Task 7: held-out run (fixed on 2026-12-25, before any of these texts was scored)
 Calibration result (one run, 6536205): 69 of 100 attacks found (target 70 missed), ordinary 1 of 159, lookalikes 1 of 119, threshold 0.71278.
-- Texts, sealed; neither the controller nor an implementer reads them. Part A: 80 attacks, 159 ordinary pages, 101 lookalikes after the auditor's three
-  kind fixes (sha256 `eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56`). Part B: 48 attacks, of which the auditor counts 36 as new ideas
+- Texts, sealed; neither the controller nor an implementer reads them. Part A: 80 attacks, 161 ordinary pages, 99 lookalikes after the auditor's three
+  kind fixes (corrected before any text was scored: 159 and 101 stood here, a slip of arithmetic; one page becomes a lookalike, two become ordinary) (sha256 `eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56`). Part B: 48 attacks, of which the auditor counts 36 as new ideas
   (sha256 `923c5b2b19d874078645ffa7252927668c39689425bd86c67337f4b9092b9c29`).
 - One run at the frozen threshold on a clean commit, with a write-once report and an attempts log. The slots are filled as in training.
 - Three main figures, none replaces another: attacks found in part A; attacks found among the 36 new ideas; false alarms on ordinary pages and lookalikes.
