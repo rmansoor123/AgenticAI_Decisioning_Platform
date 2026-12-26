@@ -2,7 +2,7 @@
 // pair of values and knows the strengths from its own list.
 import { describe, it, expect } from 'vitest';
 import { createRng } from '../../../ato/simulator/rng.js';
-import { linksOf, blockedLinkOf, strengthOf, harmlessReasonsOf, HARMLESS_REASONS, CROWD_LIMIT, WEAK_CROWD_LIMIT } from '../rules.js';
+import { linksOf, blockedLinkOf, groupPartialOf, strengthOf, harmlessReasonsOf, HARMLESS_REASONS, CROWD_LIMIT, WEAK_CROWD_LIMIT } from '../rules.js';
 
 const STRONG = ['taxId', 'bankAccount', 'document', 'register'];
 const MEDIUM = ['email', 'phone'];
@@ -228,8 +228,8 @@ describe('blockedLinkOf', () => {
     expect(of([], group({ nearestBlocked: 1, tooLarge: true }))).toBe('near_blocked');
   });
 
-  it('details that were read in part never read as "no", but what was found counts', () => {
-    for (const [g, partial] of [[group({ partial: true }), false], [group(), true], [group(), undefined], [group({ partial: undefined }), false]]) {
+  it('own details that were read in part never read as "no", but what was found counts', () => {
+    for (const [g, partial] of [[group(), true], [group(), undefined]]) {
       expect(blockedLinkOf({ links: [link('strong', false)], group: g, crowds: [], partial })).toBe('unavailable');
       expect(blockedLinkOf({ links: [link('strong', true)], group: g, crowds: [], partial })).toBe('linked_to_blocked');
       expect(blockedLinkOf({ links: [], group: g, crowds: [crowd('crowd_with_blocked')], partial })).toBe('near_blocked');
@@ -244,10 +244,14 @@ describe('blockedLinkOf', () => {
     expect(of([link('strong', true)], group(), [crowd('crowd_with_blocked')])).toBe('linked_to_blocked');
   });
 
-  it('an unavailable group never reads as "no"', () => {
+  it('a wider circle that is not complete leaves the answer as it is and is told beside it', () => {
     const none = group({ status: 'unavailable' });
-    expect(of([], none)).toBe('unavailable');
-    expect(blockedLinkOf({ links: [], crowds: [], partial: false })).toBe('unavailable');
+    for (const g of [none, undefined, group({ partial: true }), group({ partial: undefined }), group({ tooLarge: true })]) {
+      expect(blockedLinkOf({ links: [link('strong', false)], crowds: [], partial: false, group: g })).toBe(null);
+      expect(groupPartialOf(g)).toBe(true);
+    }
+    expect(groupPartialOf(group())).toBe(false);
+    for (const links of [undefined, null, 'x']) expect(blockedLinkOf({ links, crowds: [], group: group(), partial: false })).toBe('unavailable');
     expect(blockedLinkOf({ links: [], group: group(), partial: false })).toBe('unavailable'); // the crowds were forgotten
     expect(of([link('strong', true)], none)).toBe('linked_to_blocked');
     expect(of([link('possible', true)], none)).toBe('near_blocked');

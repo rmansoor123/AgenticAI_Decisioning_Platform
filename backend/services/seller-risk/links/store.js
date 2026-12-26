@@ -66,8 +66,9 @@ const SQL = {
       last_seen_at = GREATEST(${TABLE}.last_seen_at, EXCLUDED.last_seen_at),
       ended_at = CASE WHEN EXCLUDED.last_seen_at > ${TABLE}.ended_at THEN NULL ELSE ${TABLE}.ended_at END
     WHERE ${TABLE}.simulated = EXCLUDED.simulated`,
-  // details of a newer save stay open
-  end: `UPDATE ${TABLE} SET ended_at = ? WHERE seller_id = ? AND simulated = ? AND ended_at IS NULL AND last_seen_at <= ?`,
+  // Details of a newer save stay open, and of several ends the latest counts. Known gap: a seller without any row leaves no trace of its
+  // empty save, so an older save that arrives after it reads as current.
+  end: `UPDATE ${TABLE} SET ended_at = GREATEST(ended_at, ?) WHERE seller_id = ? AND simulated = ? AND last_seen_at <= ?`,
   remove: `DELETE FROM ${TABLE} WHERE seller_id = ?`,
   own: own(1),
   ownOfMany: (n) => own(n, `, ${HOLDERS}, ${MISSING(n)}`),
@@ -222,6 +223,20 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     };
   }
 
+  /** The first details of everybody, as many as can have `maxRows` holders in all: a few sellers with very many details then take
+   *  nothing from the others and no answer is cut off. */
+  function affordable(rows) {
+    const taken = new Set();
+    let holders = 0;
+    for (const r of rows.toSorted((a, b) => a.place - b.place || byText(a.seller_id, b.seller_id))) {
+      if (taken.has(keyOf(r))) continue;
+      if (holders + r.holders > maxRows) break;
+      holders += r.holders;
+      taken.add(keyOf(r));
+    }
+    return rows.filter(r => taken.has(keyOf(r)));
+  }
+
   /** The links of many sellers of one world in two statements, as groupOf asks for them. The more sellers, the fewer details of each are
    *  read; `partial` says when that left some out. */
   async function neighbours(ids) {
@@ -237,7 +252,8 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
     if (rows.length === 0) return { links: [], missing, partial: false };
     const simulated = worldOf(rows);
     // crowd values make no link, so they are left out here
-    const useful = rows.filter(r => !isCrowd(r.kind, r.holders));
+    const telling = rows.filter(r => !isCrowd(r.kind, r.holders));
+    const useful = affordable(telling);
     const holders = Map.groupBy(await holdersOf([...new Map(useful.map(r => [keyOf(r), r])).values()].sort(byKey), simulated), keyOf);
     const links = [...Map.groupBy(useful, r => r.seller_id)].flatMap(([from, own]) => linksOf({
       sellerId: from, simulated, own: own.map(printOf),
@@ -245,7 +261,7 @@ export function createLinkStore({ db, isPostgres = onPostgres, limits: { maxOwn 
       // blocked is only for the notes on crowds, which are not used here
       counts: own.map(r => ({ kind: r.kind, fingerprint: r.fingerprint, count: r.holders, blocked: false })),
     }).links.map(link => ({ from, ...link })));
-    return { links, missing, partial: rows.length < known.length };
+    return { links, missing, partial: rows.length < known.length || useful.length < telling.length };
   }
 
   return { saveFingerprints, deleteFingerprints, ownOf, countsOf, othersSharing, neighbours };

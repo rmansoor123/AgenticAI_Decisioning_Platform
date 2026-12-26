@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRng } from '../../../ato/simulator/rng.js';
 import { groupOf, MAX_STEPS, MAX_SELLERS } from '../groups.js';
-import { blockedLinkOf } from '../rules.js';
+import { blockedLinkOf, groupPartialOf } from '../rules.js';
 
 const row = (from, sellerId, over = {}) => ({ from, sellerId, strength: 'strong', kinds: ['taxId'], blocked: false, simulated: false, current: true, ...over });
 const answerOf = (links, over = {}) => ({ links, missing: 0, partial: false, ...over });
@@ -131,13 +131,35 @@ describe('an answer that cannot be read is unavailable, never "no links"', () =>
   it('the row that these are made from is good', async () => {
     for (const answer of [[row('S0', 'S1')], possible()]) expect((await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf(answer) : answerOf([])) })).status).toBe('done');
   });
-  it('also when it throws, or fails at a later step', async () => {
+  it('also when it throws at the first step', async () => {
     expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: () => { throw new Error('x'); } })).toEqual(UNAVAILABLE);
-    expect(await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answerOf([row('S0', 'S1')]) : Promise.reject(new Error('x'))) })).toEqual(UNAVAILABLE);
   });
   it('also without a seller, its world or a function', async () => {
     const neighbours = async () => answerOf([]);
     for (const input of [undefined, { simulated: false, neighbours }, { sellerId: 'S0', neighbours }, { sellerId: 'S0', simulated: false }]) expect(await groupOf(input)).toEqual(UNAVAILABLE);
+  });
+});
+
+describe('what was found stays when a later step fails', () => {
+  const chain = { S0: 'S1', S1: 'S2', S2: 'S3' };
+  const failures = {
+    'throws': () => { throw new Error('x'); }, 'is cut off': () => { throw Object.assign(new Error('x'), { code: 'cut_off' }); },
+    'cannot be read': () => ({ links: 'x' }), 'has a bad row': () => answerOf([row('S1', 'S2', { blocked: undefined })]),
+  };
+  for (const [name, fail] of Object.entries(failures)) {
+    it(`a step that ${name}`, async () => {
+      const walk = (failing, blocked) => groupOf({ sellerId: 'S0', simulated: false, neighbours: async ([id]) => (id === failing ? fail() : answerOf([row(id, chain[id], { blocked: chain[id] === blocked })])) });
+      const second = await walk('S1', 'S1');
+      expect(second).toMatchObject({ status: 'done', steps: 1, nearestBlocked: 1, partial: true });
+      expect([steps(second), blockedLinkOf({ links: [], crowds: [], partial: false, group: second }), groupPartialOf(second)]).toEqual([{ S1: 1 }, 'linked_to_blocked', true]);
+      const third = await walk('S2', 'S2');
+      expect(third).toMatchObject({ status: 'done', steps: 2, nearestBlocked: 2, partial: true });
+      expect([steps(third), blockedLinkOf({ links: [], crowds: [], partial: false, group: third }), groupPartialOf(third)]).toEqual([{ S1: 1, S2: 2 }, 'near_blocked', true]);
+    });
+  }
+  it('an answer that was cut off at the first step is a group read in part, without members', async () => {
+    const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: failures['is cut off'] });
+    expect(r).toEqual({ ...UNAVAILABLE, status: 'done', partial: true });
   });
 });
 

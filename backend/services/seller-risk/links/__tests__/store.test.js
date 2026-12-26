@@ -6,10 +6,10 @@ import Database from 'better-sqlite3';
 import { createRng } from '../../../ato/simulator/rng.js';
 import migration from '../../../../shared/common/migrations/034-seller-fingerprints.js';
 import { createLinkStore, MAX_OWN, MAX_SAVED } from '../store.js';
-import { linksOf, blockedLinkOf } from '../rules.js';
+import { linksOf, blockedLinkOf, groupPartialOf } from '../rules.js';
 import { groupOf } from '../groups.js';
 
-const T1 = '2026-12-01T00:00:00.000Z', T2 = '2026-12-02T00:00:00.000Z', T3 = '2026-12-03T00:00:00.000Z';
+const T1 = '2026-12-01T00:00:00.000Z', T2 = '2026-12-02T00:00:00.000Z', T3 = '2026-12-03T00:00:00.000Z', T4 = '2026-12-04T00:00:00.000Z';
 const REAL = { simulated: false };
 /** 'taxId:7' -> a value in the form of a real fingerprint. */
 function print(text) {
@@ -97,10 +97,10 @@ describe('saveFingerprints', () => {
     expect(await put('SLR1', [], { at: T2 })).toEqual({ saved: 0, ended: 2 });
     expect(await current('SLR1')).toEqual([false, false]);
     expect((await linksFor('SLR2')).links).toMatchObject([{ sellerId: 'SLR1', strength: 'strong', current: false }]);
-    expect(await put('SLR1', [], { at: T3 })).toEqual({ saved: 0, ended: 0 });
-    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => r.ended_at)).toEqual([T2, T2]);
-    await put('SLR1', ['taxId:1'], { at: T3 });
-    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => [r.kind, r.ended_at])).toEqual([['email', T2], ['taxId', null]]);
+    expect(await put('SLR1', [], { at: T3 })).toEqual({ saved: 0, ended: 2 });
+    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => r.ended_at)).toEqual([T3, T3]);
+    await put('SLR1', ['taxId:1'], { at: T4 });
+    expect(stored().filter(r => r.seller_id === 'SLR1').map(r => [r.kind, r.ended_at])).toEqual([['email', T3], ['taxId', null]]);
     expect(await current('SLR1')).toEqual([false, true]);
     expect(await current('SLR2')).toEqual([true]);
   });
@@ -115,6 +115,14 @@ describe('saveFingerprints', () => {
     await put('SLR1', ['email:1']); await put('SLR1', ['phone:1'], { at: T3 });
     expect(await put('SLR1', [], { at: T2 })).toEqual({ saved: 0, ended: 1 });
     expect(stored().map(r => [r.kind, r.ended_at])).toEqual([['email', T2], ['phone', null]]);
+  });
+  it('of several ends the latest counts, in whatever order they and a late save arrive', async () => {
+    const saves = { save: [['email:1'], T1], end2: [[], T2], end4: [[], T4], late: [['email:1'], T3] };
+    for (const order of [['save', 'end2', 'end4', 'late'], ['save', 'end4', 'end2', 'late'], ['save', 'end2', 'late', 'end4'], ['late', 'end4', 'save', 'end2']]) {
+      sqlite.exec('DELETE FROM seller_fingerprints');
+      for (const name of order) await put('SLR1', saves[name][0], { at: saves[name][1] });
+      expect([order, await current('SLR1'), stored()[0].ended_at]).toEqual([order, [false], T4]);
+    }
   });
   it('an empty list ends the details of its own world only', async () => {
     await put('SLR1', ['email:1']);
@@ -356,6 +364,56 @@ describe('a seller with very many details', () => {
   });
 });
 
+describe('junk sellers cannot spoil the answer for others', () => {
+  /** n tax ids, each shared by junk sellers only, for many sellers at once; much faster than saving. */
+  const junk = (id, n, from, extra = []) => {
+    seller(id);
+    const insert = sqlite.prepare('INSERT OR IGNORE INTO seller_fingerprints (seller_id, kind, fingerprint, first_seen_at, last_seen_at, simulated) VALUES (?, ?, ?, ?, ?, 0)');
+    sqlite.transaction(() => { for (const p of [...Array.from({ length: n }, (_, i) => print(`taxId:${from + i}`)), ...prints(...extra)]) insert.run(id, p.kind, p.fingerprint, T1, T1); })();
+  };
+  async function answer(id, s = store) {
+    const { partial } = await s.ownOf(id);
+    const group = await groupOf({ sellerId: id, ...REAL, neighbours: s.neighbours });
+    return [blockedLinkOf({ ...await linksFor(id), group, partial }), groupPartialOf(group), group];
+  }
+  it('(a) one who copies e-mail and phone and is linked to one with 1,002 details', async () => {
+    await put('VICTIM', ['email:1', 'phone:1', 'taxId:1']);
+    await put('JUNK1', ['email:1', 'phone:1', 'document:1']);
+    junk('JUNK2', 1002, 1000, ['document:1']);
+    const [found, groupPartial, group] = await answer('VICTIM');
+    expect([found, groupPartial, steps(group)]).toEqual([null, true, { JUNK1: 1, JUNK2: 2 }]);
+  });
+  it('one with 1,002 details that is linked directly', async () => {
+    await put('VICTIM', ['email:1', 'phone:1', 'taxId:1']);
+    junk('JUNK1', 1002, 1000, ['email:1', 'phone:1']);
+    expect((await answer('VICTIM')).slice(0, 2)).toEqual([null, true]);
+    // and hides no blocked seller
+    await put('SLR9', ['taxId:1'], { status: 'BLOCKED' });
+    expect((await answer('VICTIM')).slice(0, 2)).toEqual(['linked_to_blocked', true]);
+  });
+  it('the first details of everybody are read before the second ones of anybody', async () => {
+    for (let i = 0; i < 10; i++) await put(`A${i}`, ['taxId:1', 'taxId:2', 'taxId:3']);
+    await put('SLR1', ['document:1']); await put('SLR2', ['document:1']);
+    const small = createLinkStore({ db, isPostgres: () => true, limits: { maxRows: 20 } });
+    const { links, partial } = await small.neighbours(['A0', 'SLR1']);
+    expect([links.some(l => l.from === 'SLR1' && l.sellerId === 'SLR2'), partial]).toEqual([true, true]);
+  });
+  it('(b) 27 with 1,000 details each do not erase the blocked seller of the second step', async () => {
+    await put('VICTIM', ['taxId:1']); await put('SLR2', ['taxId:1', 'document:2', 'document:11', 'document:12', 'document:13']);
+    await put('SLR3', ['document:2'], { status: 'BLOCKED' });
+    // nine for each of three documents of SLR2, each nine with a thousand values in common
+    for (let i = 0; i < 27; i++) junk(`JUNK${String(i).padStart(2, '0')}`, 999, 1000 * (1 + Math.floor(i / 9)), [`document:${11 + Math.floor(i / 9)}`]);
+    const [found, groupPartial, group] = await answer('VICTIM');
+    expect([found, group.status, group.nearestBlocked, steps(group)]).toMatchObject(['near_blocked', 'done', 2, { SLR2: 1, SLR3: 2, JUNK00: 2, JUNK26: 2 }]);
+    expect(groupPartial).toBe(true);
+    // the step from the junk sellers on has more rows than may be read: it is read in part, the first details of everybody first
+    const near = await store.neighbours(Object.keys(steps(group)));
+    expect(near.partial).toBe(true);
+    expect(near.links.some(l => l.from === 'SLR3' && l.sellerId === 'SLR2')).toBe(true);
+  }, 20000);
+});
+const steps = (group) => Object.fromEntries(group.members.map(m => [m.sellerId, m.step]));
+
 describe('answers that are no answer', () => {
   const calls = {
     save: (s) => s.saveFingerprints('SLR1', prints('email:1'), { ...REAL, at: T1 }),
@@ -407,7 +465,8 @@ describe('answers that are no answer', () => {
     const upTo = (maxRows) => createLinkStore({ db, isPostgres: () => true, limits: { maxRows } });
     expect((await upTo(6).othersSharing('SLR1', { ...REAL, own, counts })).others).toHaveLength(2);
     expect(await codeOf(upTo(5).othersSharing('SLR1', { ...REAL, own, counts }))).toBe('cut_off');
-    expect((await upTo(6).neighbours(['SLR1'])).links).toHaveLength(2);
-    expect(await codeOf(upTo(5).neighbours(['SLR1']))).toBe('cut_off');
+    // a group is read as far as the limit goes, strong kinds first, and says so
+    expect(await upTo(6).neighbours(['SLR1'])).toMatchObject({ links: [{ kinds: ['taxId', 'email'] }, { kinds: ['taxId', 'email'] }], partial: false });
+    expect(await upTo(5).neighbours(['SLR1'])).toMatchObject({ links: [{ kinds: ['taxId'] }, { kinds: ['taxId'] }], partial: true });
   });
 });

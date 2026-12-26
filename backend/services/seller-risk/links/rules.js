@@ -120,15 +120,20 @@ export function linksOf(input) {
 /**
  * Whether the seller is linked to a blocked one: 'linked_to_blocked' over one strong link with a shared strong kind. Else 'near_blocked',
  * a note only: over e-mail and phone (relatives, accountants, agencies), a possible link, two strong steps, or a strong crowd value that a
- * blocked seller has too. Else null, or 'unavailable' when the group or the crowds could not be read, or details were read in part only.
+ * blocked seller has too. Else null, or 'unavailable' when the own details, the direct links or the crowds could not be read whole.
+ * A wider circle that was not read whole never makes it 'unavailable', because every junk seller who copies a detail could then spoil
+ * the answer: tell groupPartialOf(group) beside it. What was found always counts.
  * @param {{ links: object[], crowds: object[], group: object, partial: boolean }} input the results of linksOf and groupOf; partial: of ownOf
  */
 export function blockedLinkOf({ links, crowds, group, partial }) {
   const known = group?.status === 'done';
   const first = known ? group.members.filter(m => m.step === 1 && m.blocked).map(m => m.via) : [];
-  const direct = links.filter(l => l.blocked);
+  const direct = Array.isArray(links) ? links.filter(l => l.blocked) : [];
   if ([...direct, ...first].some(l => l.kinds.some(isStrongKind))) return 'linked_to_blocked';
   const near = direct.length > 0 || (known && [1, 2].includes(group.nearestBlocked)) || crowds?.some(c => c.reason === CROWD_WITH_BLOCKED);
   if (near) return 'near_blocked';
-  return known && Array.isArray(crowds) && partial === false && group.partial === false ? null : 'unavailable';
+  return Array.isArray(links) && Array.isArray(crowds) && partial === false ? null : 'unavailable';
 }
+
+/** Whether the wider circle was not read completely: "nothing found there" must not be said then. */
+export const groupPartialOf = (group) => !(group?.status === 'done' && group.partial === false && group.tooLarge === false);

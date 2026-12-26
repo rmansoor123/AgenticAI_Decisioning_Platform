@@ -16,6 +16,18 @@ function isLink(row, asked) {
     && (row.strength !== 'strong' || strengthOf(row.kinds) === 'strong');
 }
 
+const CUT_OFF = Symbol('cut_off');
+/** The answer of neighbours(ids), CUT_OFF when it was too long, null when it failed or cannot be read. */
+async function answerFor(ids, neighbours) {
+  try {
+    const answer = await neighbours([...ids]);
+    const asked = new Set(ids);
+    const whole = Array.isArray(answer?.links) && Array.from(answer.links).every(r => isLink(r, asked))
+      && Number.isSafeInteger(answer.missing) && answer.missing >= 0 && typeof answer.partial === 'boolean';
+    return whole ? answer : null;
+  } catch (error) { return error?.code === 'cut_off' ? CUT_OFF : null; }
+}
+
 /** The new sellers of one step. Of several ways to a seller the one from the smallest id is told. */
 function stepOf(rows, step, visited, simulated) {
   const found = new Map();
@@ -38,7 +50,8 @@ function stepOf(rows, step, visited, simulated) {
  *   tooLarge: boolean, nearestBlocked: number|null, missing: number, partial: boolean }>} members without the seller itself; steps: the furthest step with a member, and at
  *   MAX_STEPS the group may go on; tooLarge: members holds only the whole steps before the limit was passed; nearestBlocked: the step
  *   of the nearest blocked seller, also in the step that was too large; missing: at least so many sellers with these details exist no more; partial:
- *   somebody has more details than were read, so links may be missing. Never rejects.
+ *   somebody has more details than were read, or a later step failed, so links may be missing. What was found before stays: junk sellers further
+ *   out must not take it away. 'unavailable' only when the first step failed. Never rejects.
  */
 export async function groupOf(input) {
   const { sellerId, simulated, neighbours } = input ?? {};
@@ -46,25 +59,21 @@ export async function groupOf(input) {
   const visited = new Set([sellerId]);
   const members = [];
   let ids = [sellerId], steps = 0, tooLarge = false, nearestBlocked = null, missing = 0, partial = false;
-  try {
-    while (ids.length > 0 && steps < MAX_STEPS) {
-      const answer = await neighbours([...ids]);
-      const asked = new Set(ids);
-      const links = answer?.links;
-      if (!Array.isArray(links) || !Array.from(links).every(r => isLink(r, asked))) return unavailable();
-      if (!Number.isSafeInteger(answer.missing) || answer.missing < 0 || typeof answer.partial !== 'boolean') return unavailable();
-      // two steps may have met the same missing seller
-      missing = Math.max(missing, answer.missing);
-      partial ||= answer.partial;
-      const next = stepOf(links, steps + 1, visited, simulated);
-      if (next.some(m => m.blocked)) nearestBlocked ??= steps + 1;
-      tooLarge = visited.size + next.length > MAX_SELLERS;
-      if (tooLarge || next.length === 0) break;
-      steps++;
-      members.push(...next);
-      ids = next.map(m => m.sellerId);
-      ids.forEach(id => visited.add(id));
-    }
-  } catch { return unavailable(); }
+  while (ids.length > 0 && steps < MAX_STEPS) {
+    const answer = await answerFor(ids, neighbours);
+    if (answer === null && steps === 0) return unavailable();
+    if (answer === null || answer === CUT_OFF) { partial = true; break; }
+    // two steps may have met the same missing seller
+    missing = Math.max(missing, answer.missing);
+    partial ||= answer.partial;
+    const next = stepOf(answer.links, steps + 1, visited, simulated);
+    if (next.some(m => m.blocked)) nearestBlocked ??= steps + 1;
+    tooLarge = visited.size + next.length > MAX_SELLERS;
+    if (tooLarge || next.length === 0) break;
+    steps++;
+    members.push(...next);
+    ids = next.map(m => m.sellerId);
+    ids.forEach(id => visited.add(id));
+  }
   return { status: 'done', members, steps, tooLarge, nearestBlocked, missing, partial };
 }
