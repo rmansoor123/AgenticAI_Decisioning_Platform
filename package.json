@@ -58,6 +58,7 @@
     "kya:evaluate-friendly-fraud": "node backend/evaluation/kya/friendly-fraud/cli.js",
     "seller:baseline": "node backend/evaluation/seller-risk/cli.js",
     "seller:links-measure": "node backend/evaluation/seller-risk/links/cli.js",
+    "seller:link-backfill": "node backend/services/seller-risk/links/backfill-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
