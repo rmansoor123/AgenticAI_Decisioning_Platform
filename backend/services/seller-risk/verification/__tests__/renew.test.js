@@ -166,8 +166,8 @@ describe('an answer that was set aside', () => {
     const s = await setup({ results: [against('identity'), notRun('bank')] });
     await s.renew();
     const { honest } = honestAssessmentView(s.row(), { key: 'cd'.repeat(32) });
-    expect(honest.verificationDropped).toBe(true);
-    expect(honest.sentences.some(t => /outside check is not counted/.test(t))).toBe(true);
+    expect(honest.verificationDropped).toEqual([{ check: 'identity', finding: 'contradicted' }]);
+    expect(honest.sentences.filter(t => /The outside identity check spoke against the seller, but it is not counted/.test(t))).toHaveLength(1);
     expect(s.view().honest.sentences.some(t => /not counted/.test(t))).toBe(false);
   });
 });

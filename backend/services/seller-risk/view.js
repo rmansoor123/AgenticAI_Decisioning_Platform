@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { checkResult } from './checks/result.js';
 import { LINKS_BEFORE, VERSION, VERSION_2, describeDecision, honestDecision, honestDecisionV2 } from './decision.js';
-import { DROPPED, setAsideView, stillAbout, withAnswers } from './verification/outside.js';
+import { droppedText, setAsideView, stillAbout, withAnswers } from './verification/outside.js';
 
 export const SELLER_STATUSES = Object.freeze(['PENDING', 'EVALUATING', 'EVALUATION_FAILED', 'ACTIVE', 'UNDER_REVIEW', 'SUSPENDED', 'BLOCKED']);
 const DECISIONS = ['APPROVE', 'REVIEW', 'REJECT'];
@@ -82,29 +82,29 @@ function currentOf(a, checks, seller, key) {
   const left = stillAbout(seller, { ...a.verification, results }, key);
   if (left.length === results.length) return { a, checks };
   const current = withAnswers(before, left);
-  return { a: { ...a, ...decide(a, current, a.claims.isCompany) }, checks: current, isDropped: true };
+  return { a: { ...a, ...decide(a, current, a.claims.isCompany) }, checks: current, dropped: results.filter(r => !left.includes(r)).map(({ check, outcome }) => ({ check, finding: outcome })) };
 }
 
 function honestView(stored, seller, key) {
-  const { a, checks, isDropped } = currentOf(stored, checksOf(stored), seller, key);
-  if (isDropped) decisionView(stored, checksOf(stored), claimsView(stored.claims).isCompany);   // what is stored has to be right all the same
+  const { a, checks, dropped = [] } = currentOf(stored, checksOf(stored), seller, key);
+  if (dropped.length > 0) decisionView(stored, checksOf(stored), claimsView(stored.claims).isCompany);   // what is stored has to be right all the same
   must(isIsoTs(a.at) && (a.renewedAt === undefined || isIsoTs(a.renewedAt)));
   const claims = claimsView(a.claims);
   const { action, simulated, reasons, missing, contradicted, notes, links } = decisionView(a, checks, claims.isCompany);
   const setAside = a.verificationSetAside === undefined ? [] : setAsideView(a.verificationSetAside);
   return {
     action, at: a.at, version: a.version, simulated, reasons, missing, contradicted, notes,
-    sentences: [...describeDecision({ reasons, missing, contradicted, notes }), ...setAside.map(s => s.sentence), ...(isDropped ? [DROPPED] : [])],
+    sentences: [...describeDecision({ reasons, missing, contradicted, notes }), ...setAside.map(s => s.sentence), ...dropped.map(droppedText)],
     checks: checks.map(({ check, outcome, reason, basis, source, simulated: s, checkedAt }) => ({ check, outcome, reason, basis, source, simulated: s, checkedAt })),
     claims, duplicates: duplicatesView(a.duplicates), ...(links && { links }),
-    ...(a.renewedAt && { renewedAt: a.renewedAt }), ...(isDropped && { verificationDropped: true }),
+    ...(a.renewedAt && { renewedAt: a.renewedAt }), ...(dropped.length > 0 && { verificationDropped: dropped }),
     ...(setAside.length > 0 && { verificationSetAside: setAside.map(s => s.entry) }),
   };
 }
 
 /** @param {object} seller the stored data of one seller
  *  @param {{ key?: string|null }} options key: `secret` of resolvePaymentsHashKey; without it no answer of an outside check counts
- *  @returns {object} honest.renewedAt: made again after an outside answer; honest.verificationDropped: an answer was left out, because it is not
+ *  @returns {object} honest.renewedAt: made again after an outside answer; honest.verificationDropped: { check, finding } of answers left out, because they are not
  *    known to be about the details stated now; honest.verificationSetAside: { check, reason, finding } of stored answers that cannot be used */
 export function honestAssessmentView(seller, { key = null } = {}) {
   const status = SELLER_STATUSES.includes(seller?.status) ? seller.status : 'unknown';

@@ -68,7 +68,7 @@ describe('an answer counts on the page only for the details stated now', () => {
   it('another account: the bank answer is gone, the identity stays, and the decision is made again', async () => {
     const v = view(await both(), { ...SELLER, accountNumber: '9999222233' });
     expect([shown(v, 'identity'), shown(v, 'bank')]).toEqual([['confirmed/verified'], ['unknown/not_run']]);
-    expect(v.honest).toMatchObject({ action: 'REVIEW', verificationDropped: true });
+    expect(v.honest).toMatchObject({ action: 'REVIEW', verificationDropped: [{ check: 'bank', finding: 'confirmed' }] });
     expect(v.honest.missing).toContainEqual({ check: 'bank', reason: 'not_run' });
   });
   it('a contradiction about other details is gone too', async () => {
@@ -80,10 +80,10 @@ describe('an answer counts on the page only for the details stated now', () => {
     ['no key', SELLER, null], ['another key', SELLER, 'cd'.repeat(32)],
   ])('%s: none counts', async (_name, seller, key) => {
     const v = view(await both(), seller, key);
-    expect([shown(v, 'identity'), shown(v, 'bank'), v.honest.verificationDropped]).toEqual([['unknown/not_run'], ['unknown/not_run'], true]);
+    expect([shown(v, 'identity'), shown(v, 'bank'), v.honest.verificationDropped?.map(d => d.check)]).toEqual([['unknown/not_run'], ['unknown/not_run'], ['identity', 'bank']]);
   });
   it('made without a key it never counts', async () => {
-    expect(view(await assess({ verified: [provider('bank')] })).honest.verificationDropped).toBe(true);
+    expect(view(await assess({ verified: [provider('bank')] })).honest.verificationDropped).toEqual([{ check: 'bank', finding: 'confirmed' }]);
   });
   it('a stored row whose parts do not fit each other is unreadable', async () => {
     const a = stored(await both());

@@ -6,7 +6,8 @@ import { bindingOf } from './binding.js';
 import { isKey, keyedHash } from './token-box.js';
 
 const ANSWERED_OUTSIDE = ['identity', 'bank'];
-const SET_ASIDE = ['other_key', 'unreadable'], FINDINGS = ['confirmed', 'contradicted'];
+/** Why an answer is set aside, and what it can have found. */
+const SET_ASIDE = { other_key: ['confirmed', 'contradicted'], other_details: ['contradicted'], unreadable: [null] };
 const isReal = (seller) => [undefined, null, false].includes(seller?.simulated);
 
 /** What a real provider confirmed or contradicted; everything else says nothing new and is left out. */
@@ -43,18 +44,21 @@ export function assessedWith(seller, checksBefore, answers, key) {
 }
 
 const NAMES = { identity: 'identity', bank: 'bank account' }, SAID = { confirmed: 'confirmed the seller', contradicted: 'spoke against the seller' };
+const ASIDE_TEXT = {
+  other_key: (name, said) => `An earlier outside ${name} check ${said}, but it was stored with another key, so it cannot be compared with the details stated now and does not count; a person should know of it.`,
+  other_details: (name, said) => `An earlier outside ${name} check ${said}, but it was about other details than those stated when this assessment was made, so it does not count; a person should know of it.`,
+  unreadable: (name) => `The stored answer of an outside ${name} check cannot be read and does not count.`,
+};
 /** The stored list of answers set aside, checked, with a sentence for each; throws when it is not such a list. */
 export function setAsideView(list) {
   if (!Array.isArray(list)) throw new Error('unreadable');
   return list.map(({ check, reason, finding }) => {
-    const isKnown = ANSWERED_OUTSIDE.includes(check) && SET_ASIDE.includes(reason) && (reason === 'other_key' ? FINDINGS.includes(finding) : finding === null);
-    if (!isKnown) throw new Error('unreadable');
-    const sentence = reason === 'other_key' ? `An earlier outside ${NAMES[check]} check ${SAID[finding]}, but it was stored with another key, so it cannot be compared with the details stated now and does not count; a person should know of it.`
-      : `The stored answer of an outside ${NAMES[check]} check cannot be read and does not count.`;
-    return { entry: { check, reason, finding }, sentence };
+    if (!ANSWERED_OUTSIDE.includes(check) || !Object.hasOwn(SET_ASIDE, reason) || !SET_ASIDE[reason].includes(finding)) throw new Error('unreadable');
+    return { entry: { check, reason, finding }, sentence: ASIDE_TEXT[reason](NAMES[check], SAID[finding]) };
   });
 }
-export const DROPPED = 'The answer of an outside check is not counted, because it is not known to be about the details stated now.';
+/** About a stored answer that the page leaves out. */
+export const droppedText = ({ check, finding }) => `The outside ${NAMES[check]} check ${SAID[finding]}, but it is not counted, because it is not known to be about the details stated now${finding === 'contradicted' ? '; a person should know of it' : ''}.`;
 
 /** The answers that are about the details which the seller states now; without the key none can be told to be. */
 export const stillAbout = (seller, { results, about }, key) => results.filter((r) => {

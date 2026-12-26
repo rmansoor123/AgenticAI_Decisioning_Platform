@@ -308,21 +308,26 @@ export function createVerificationService({ store, adapters, config, readSeller,
   }
 
   /** For one check: the newest finding about the details stated now; without any, the newest answer of a live provider, then that of a test. So a
-   *  second check that is given up or finds nothing does not take a finding away. What may be newer and cannot be used is set aside by name. */
+   *  second check that is given up or finds nothing does not take a finding away. What may be newer and cannot be used is set aside by name, and so
+   *  is a newer word against the seller about other details: a full stop in a name must not hide it. */
   function answerTo(check, rows, bound) {
-    const mine = rows.filter(r => r.check === check).map(row => ({ at: row.startedAt, result: resultOf(row), fits: isSameBinding(row.bound, bound), isOther: !isSameKey(row.bound, key) }));
+    const mine = rows.filter(r => r.check === check).map(row => ({ at: row.startedAt, result: resultOf(row), bound: row.bound, fits: isSameBinding(row.bound, bound), isOther: !isSameKey(row.bound, key) }));
     const isFinding = ({ result }) => result !== null && result.outcome !== 'unknown';
     const fitting = mine.filter(m => m.fits), counted = fitting.find(isFinding);
     const isNewer = (m) => !counted || m.at > counted.at;
     // made with another key: whether it is about these details cannot be told
     const other = mine.find(m => m.isOther && isFinding(m) && isNewer(m)), isBroken = mine.some(m => m.result === null && (m.fits || m.isOther) && isNewer(m));
+    // unless a newer finding was about those same details
+    const isLast = (m) => !mine.some(n => isFinding(n) && n.at > m.at && isSameBinding(n.bound, m.bound));
+    const against = mine.some(m => !m.fits && !m.isOther && m.result?.outcome === 'contradicted' && isNewer(m) && isLast(m));
     return {
       result: (counted ?? fitting[0])?.result ?? unknownResult(check, fitting.length > 0 || mine.some(m => m.isOther) ? 'unavailable' : 'not_run'),
-      setAside: [...(other ? [{ check, reason: 'other_key', finding: other.result.outcome }] : []), ...(isBroken ? [{ check, reason: 'unreadable', finding: null }] : [])],
+      setAside: [...(other ? [{ check, reason: 'other_key', finding: other.result.outcome }] : []), ...(against ? [{ check, reason: 'other_details', finding: 'contradicted' }] : []),
+        ...(isBroken ? [{ check, reason: 'unreadable', finding: null }] : [])],
     };
   }
 
-  /** What counts for a seller now. @returns {Promise<{ results: object[], setAside: { check, reason: 'other_key'|'unreadable', finding }[] }>} results: one
+  /** What counts for a seller now. @returns {Promise<{ results: object[], setAside: { check, reason: 'other_key'|'other_details'|'unreadable', finding }[] }>} results: one
    *  check result per check. Rejects when it could not be read: without a key and when the database fails */
   async function answersFor(seller) {
     needKey();

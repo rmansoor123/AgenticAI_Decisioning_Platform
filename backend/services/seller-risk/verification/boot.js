@@ -9,7 +9,7 @@ import { verificationConfig, verificationSecrets } from './config.js';
 import { coded } from './http.js';
 import { createPlaidBank } from './plaid-bank.js';
 import { createVerificationService } from './service.js';
-import { CHECK_NAMES, createVerificationStore } from './store.js';
+import { CHECK_NAMES, MAX_OPEN, createVerificationStore } from './store.js';
 import { createStripeIdentity } from './stripe-identity.js';
 
 const isAnyOn = (config) => CHECK_NAMES.some(c => config[c].status === 'on');
@@ -34,7 +34,7 @@ function sellerReader(db, isPostgres) {
   };
 }
 
-/** @returns {{ config: object, keyReason: string|null, store: object, service: object }} keyReason: why there is no usable hash key. Reads nothing yet */
+/** @returns {{ config: object, keyReason: string|null, store: object, service: object, lacking: () => Promise<string[]> }} keyReason: why there is no usable hash key. Reads nothing yet */
 export function createVerificationRuntime({ env = process.env, getDb = getDbOps, fetch = (...args) => globalThis.fetch(...args), now = Date.now, isPostgres = onPostgres } = {}) {
   const config = verificationConfig(env), { secret: key = null, reason: keyReason = null } = resolvePaymentsHashKey(env);
   // the database is looked up at each call: it may not be there yet
@@ -47,7 +47,16 @@ export function createVerificationRuntime({ env = process.env, getDb = getDbOps,
     onAnswered: (sellerId) => renew(sellerId),
     onMissing: async (sellerId) => await renew(sellerId, { onlyMissing: true }) === 'renewed',
   });
-  return { config, keyReason, store, service };
+  /** The sellers whose assessment lacks an answer that was told, or of whom that cannot be seen; what refresh() would put in. Writes nothing. */
+  async function lacking() {
+    const found = [];
+    for (let after = '', page; (page = await store.lacking(after)).length > 0; after = page.at(-1)) {
+      for (const sellerId of page) if (await renew(sellerId, { onlyMissing: true, isLook: true }).catch(() => 'lacking') === 'lacking') found.push(sellerId);
+      if (page.length < MAX_OPEN) break;
+    }
+    return found;
+  }
+  return { config, keyReason, store, service, lacking };
 }
 
 /** What the gateway asks. The switches are looked at each time, the parts are made once. */

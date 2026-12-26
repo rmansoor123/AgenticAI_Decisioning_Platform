@@ -1,5 +1,5 @@
 // backend/services/seller-risk/verification/cli.js — the command of the operator for outside verification (seller verification Task 3). Only
-// here a check is started, because each one costs money. Prints codes and numbers, never a key, a detail or a reference; the link for the
+// here a check is started, because each one costs money. Prints codes, numbers and seller ids, never a key, a detail or a reference; the link for the
 // seller is printed once and is stored nowhere, so it has to be passed on by hand.
 import 'dotenv/config';
 import path from 'path';
@@ -11,7 +11,8 @@ import { createVerificationRuntime } from './boot.js';
 import { CHECK_NAMES, MAX_OPEN } from './store.js';
 
 export const USAGE = `Usage: npm run seller:verify -- --status | --start <seller> --check identity|bank [--yes] [--print-link] | --refresh
-  --status      what is switched on, with test or live keys, and which requests wait
+  --status      what is switched on, with test or live keys, and which requests wait, and the ids of the sellers
+                whose answer is not in the assessment
   --start       says what would be sent, to whom, and that it costs money; starts nothing
     --yes         starts the check and prints the link for the seller, once and on the terminal only
     --print-link  prints the link also when the output is no terminal (it is then in that file or pipe)
@@ -37,7 +38,15 @@ const TYPED = { identity: 'a picture of the document and a selfie', bank: 'the s
 const list = (codes) => codes.map(c => SENT[c] ?? c).join(', ') || 'nothing';
 const amount = (rows) => (rows.length >= MAX_OPEN ? `${MAX_OPEN} or more` : rows.length);
 
-async function status({ config, keyReason, store }, { log, now }) {
+const MAX_SHOWN = 50;
+/** Ids come from the applications: one that is not plain is quoted, so that it cannot write to the terminal. */
+export function idLines(ids) {
+  const all = [...new Set(ids)];
+  const plain = (id) => (/^[\w.:@-]+$/.test(id) ? id : JSON.stringify(id).replace(/[^\x20-\x7e]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+  return [...all.slice(0, MAX_SHOWN).map(id => `  ${plain(id)}`), ...(all.length > MAX_SHOWN ? [`  and ${all.length - MAX_SHOWN} more`] : [])];
+}
+
+async function status({ config, keyReason, store, lacking }, { log, now }) {
   for (const check of CHECK_NAMES) {
     const c = config[check];
     log(`${check}: ${c.status === 'on' ? `on, ${c.provider}, ${keysOf(c)}` : `off (${c.reason})`}`);
@@ -51,7 +60,12 @@ async function status({ config, keyReason, store }, { log, now }) {
   log(`open: ${amount(open)}, of these over: ${over.length}`);
   log(`left to remove at a provider: ${amount(cleanups)}`);
   log(`answered, not yet in the assessment: ${amount(untold)}`);
-  if (over.length + cleanups.length + untold.length > 0) log('due: run --refresh');
+  idLines(untold.map(r => r.sellerId)).forEach(line => log(line));
+  // without the key no answer can be compared with an assessment
+  const missing = keyReason === null ? await lacking() : [];
+  log(`told, but missing in the assessment: ${keyReason === null ? missing.length : 'not known without the key'}`);
+  idLines(missing).forEach(line => log(line));
+  if (over.length + cleanups.length + untold.length + missing.length > 0) log('due: run --refresh');
   return isSetupWrong ? 1 : 0;
 }
 

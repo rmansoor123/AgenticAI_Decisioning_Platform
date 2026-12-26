@@ -1,7 +1,7 @@
 // seller verification Task 3: the command of the operator. No provider and no database: SQLite and invented answers.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { runVerifyCli, USAGE } from '../cli.js';
+import { idLines, runVerifyCli, USAGE } from '../cli.js';
 import { sellerDb } from './helpers/seller-db.js';
 
 const KEY = 'ab'.repeat(32), LINK = 'https://verify.stripe.com/start/invented';
@@ -61,6 +61,43 @@ describe('--status', () => {
     expect(text()).toMatch(/migration_035_missing/);
     expect(await run(['--status'], { isPostgres: () => false })).toBe(1);
     expect(text()).toMatch(/not_postgres/);
+  });
+});
+
+describe('--status names the sellers whose answer is not in the assessment', () => {
+  const HONEST = { version: 'seller-honest-v1', at: '2026-12-25T12:00:00.000Z', claims: { isCompany: true }, checks: [], duplicates: {} };
+  const SELLER = { name: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', honestAssessment: HONEST };
+  const verified = () => fetch.mockImplementation(async (_u, { method, body }) => new Response(JSON.stringify({ id: 'vs_invented0001', livemode: true, url: LINK, status: 'verified', verified_outputs: { first_name: 'Ann', last_name: 'Invented' }, ...(method === 'POST' && { client_reference_id: new URLSearchParams(body).get('client_reference_id') }) })));
+  it('not told, overwritten since, and nobody when all is well', async () => {
+    t.put('SLR-1', SELLER); verified();
+    await run([...START, '--yes']);
+    t.hooks.onRenew = () => { throw new Error('x'); };
+    await run(['--refresh']);
+    await run(['--status']);
+    expect(text()).toMatch(/answered, not yet in the assessment: 1\n {2}SLR-1/);
+    t.hooks.onRenew = null;
+    await run(['--refresh']); await run(['--status']);
+    expect(text()).not.toMatch(/SLR-1|due/);
+    t.put('SLR-1', SELLER);
+    const before = structuredClone(t.sellers.get('SLR-1'));
+    await run(['--status']);
+    expect(text()).toMatch(/told, but missing in the assessment: 1\n {2}SLR-1/);
+    expect(text()).toMatch(/due: run --refresh/);
+    expect(t.sellers.get('SLR-1')).toEqual(before);
+    // one that cannot be looked at is named as well
+    t.hooks.sellersDown = true;
+    await run(['--status']);
+    expect(text()).toMatch(/told, but missing in the assessment: 1\n {2}SLR-1/);
+  });
+  it('without a key it cannot be told', async () => {
+    await run(['--status'], { env: { ...LIVE, PAYMENTS_HASH_KEY: '' } });
+    expect(text()).toMatch(/told, but missing in the assessment: not known without the key/);
+  });
+  it('an id cannot write to the terminal, and a long list is cut', async () => {
+    const shown = idLines([`A\u001b[2J`, ...Array.from({ length: 60 }, (_, i) => `SLR-${i}`)]);
+    expect(shown[0]).toBe('  "A\\u001b[2J"');
+    expect([shown.length, shown.at(-1)]).toEqual([51, '  and 11 more']);
+    expect(idLines(['A', 'A'])).toEqual(['  A']);
   });
 });
 

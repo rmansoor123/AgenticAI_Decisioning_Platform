@@ -1,5 +1,6 @@
 // seller verification Task 3: the parts put together from the environment, and nothing at all while everything is off.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { honestAssessmentView } from '../../view.js';
 import { bindingOf } from '../binding.js';
 import { createGatewayPart, createVerificationRuntime } from '../boot.js';
 import { sellerDb } from './helpers/seller-db.js';
@@ -94,9 +95,9 @@ describe('a stored answer reaches the assessment', () => {
   const honestOf = (s) => s.sellers.get('SLR-1').honestAssessment;
   const outcomes = (s) => honestOf(s).checks.map(c => `${c.check}/${c.outcome}`);
   /** A finished request under the key, as the store keeps it. */
-  async function put(s, { check, outcome, key = KEY, minute, told = null, raw }) {
+  async function put(s, { check, outcome, key = KEY, minute, told = null, raw, about = WITH_ACCOUNT }) {
     const id = `11111111-2222-4333-8444-0000000000${minute}`, at = (m) => `2026-12-26T11:${m}:00.000Z`;
-    await s.store.reserve({ id, sellerId: 'SLR-1', check, provider: check === 'bank' ? 'plaid' : 'stripe', at: at(minute), endsAt: at(59), bound: bindingOf({ ...WITH_ACCOUNT, sellerId: 'SLR-1' }, check, key), live: true, dailyLimit: 20 });
+    await s.store.reserve({ id, sellerId: 'SLR-1', check, provider: check === 'bank' ? 'plaid' : 'stripe', at: at(minute), endsAt: at(59), bound: bindingOf({ ...about, sellerId: 'SLR-1' }, check, key), live: true, dailyLimit: 20 });
     await s.store.setStarted(id, { ref: `ref${minute}`, box: null, expiresAt: at(59) });
     await s.store.claim(id, { claimId: 'c', at: at(minute), until: at(59), state: 'open' });
     await s.store.saveAnswer(id, 'c', { at: at(minute), result: raw ?? result(check, outcome), live: true });
@@ -129,6 +130,56 @@ describe('a stored answer reaches the assessment', () => {
     expect((await s.service.answersFor({ ...WITH_ACCOUNT, sellerId: 'SLR-1' })).setAside).toEqual([]);
     await put(s, { check: 'bank', outcome: 'contradicted', key: 'cd'.repeat(32), minute: 30 });
     expect((await s.service.answersFor({ ...WITH_ACCOUNT, sellerId: 'SLR-1' })).setAside).toEqual([{ check: 'bank', reason: 'other_key', finding: 'contradicted' }]);
+  });
+  describe('a contradiction about other details', () => {
+    const DOT = { ...WITH_ACCOUNT, businessName: 'Invented Crates Ltd.' };
+    const NAMED = [{ check: 'bank', reason: 'other_details', finding: 'contradicted' }];
+    const asideOf = async (s, seller = DOT) => (await s.service.answersFor({ ...seller, sellerId: 'SLR-1' })).setAside;
+    it('is not hidden by a full stop: the next answer names it, outside the decision', async () => {
+      const s = start();
+      // whole, so that the page can read it
+      Object.assign(honestOf(s), { claims: { kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true }, duplicates: { status: 'done', count: 0, more: false, sellers: [] } });
+      await put(s, { check: 'bank', outcome: 'contradicted', minute: 10 });
+      await s.service.refresh();
+      s.put('SLR-1', { ...DOT, honestAssessment: honestOf(s) });
+      await put(s, { check: 'identity', outcome: 'confirmed', minute: 20, about: DOT });
+      expect(await s.service.refresh()).toMatchObject({ told: 1 });
+      expect(outcomes(s)).toEqual(['identity/confirmed']);
+      expect(honestOf(s)).toMatchObject({ contradicted: [], verificationSetAside: NAMED });
+      const { honest } = honestAssessmentView(s.sellers.get('SLR-1'), { key: KEY });
+      expect(honest.verificationSetAside).toEqual(NAMED);
+      expect(honest.sentences.filter(t => /bank account check spoke against the seller, but it was about other details/.test(t))).toHaveLength(1);
+    });
+    it('a new sign-up names it too, and so does a refresh after one that could not', async () => {
+      const s = start();
+      await put(s, { check: 'bank', outcome: 'contradicted', minute: 10, told: '2026-12-26T11:11:00.000Z' });
+      const part = createGatewayPart({ env: ON, getDb: () => s.db, fetch: vi.fn(), isPostgres: () => true });
+      expect((await part.forAssessment({ ...DOT, sellerId: 'SLR-1' }).verified).setAside).toEqual(NAMED);
+      s.put('SLR-1', DOT);
+      expect(await s.service.refresh()).toMatchObject({ restored: 1 });
+      expect(honestOf(s).verificationSetAside).toEqual(NAMED);
+      expect(await s.service.refresh()).toMatchObject({ restored: 0, unrestored: 0 });
+    });
+    it('not when a newer finding is about the present details, or a newer one about the same old details confirmed them', async () => {
+      const s = start();
+      await put(s, { check: 'bank', outcome: 'contradicted', minute: 10 });
+      expect(await asideOf(s, WITH_ACCOUNT)).toEqual([]);
+      expect(await asideOf(s)).toEqual(NAMED);
+      await put(s, { check: 'bank', outcome: 'contradicted', minute: 20, about: DOT });
+      expect(await asideOf(s)).toEqual([]);
+      // back at the old spelling the older one counts again, and the newer one is named
+      expect(await asideOf(s, WITH_ACCOUNT)).toEqual(NAMED);
+      await put(s, { check: 'bank', outcome: 'confirmed', minute: 30, about: DOT });
+      expect(await asideOf(s, WITH_ACCOUNT)).toEqual([]);
+      expect(await asideOf(s, { ...DOT, accountNumber: '9999888877' })).toEqual(NAMED);   // the one of minute 10
+    });
+    it('a confirmation of other details needs no word, and a simulated seller has none', async () => {
+      const s = start();
+      await put(s, { check: 'bank', outcome: 'confirmed', minute: 10 });
+      expect(await asideOf(s)).toEqual([]);
+      await put(s, { check: 'bank', outcome: 'contradicted', minute: 20 });
+      expect(await asideOf(s, { ...DOT, simulated: true })).toEqual([]);
+    });
   });
   it('could not be read now is an error, not an answer', async () => {
     const s = start();

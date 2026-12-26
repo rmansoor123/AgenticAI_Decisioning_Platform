@@ -70,10 +70,10 @@ function hasMore(next, held) {
  * Makes the stored honest decision again, with the results of the outside checks and the links as they are now. `at` stays: it is the time
  * of the other checks. Nothing but this field is written. May be called twice, also at the same moment.
  * @param {object} run db: db_ops of the factory; answersFor: of the verification service, rejects when it could not read them; onlyMissing: writes only when
- *   the stored assessment lacks an answer; key: `secret` of resolvePaymentsHashKey
- * @returns {Promise<'renewed'|'unchanged'|'no_assessment'|'seller_missing'>} rejects with a code when it has to be tried again
+ *   the stored assessment lacks an answer; isLook: writes nothing and says 'lacking' instead of 'renewed'; key: `secret` of resolvePaymentsHashKey
+ * @returns {Promise<'renewed'|'lacking'|'unchanged'|'no_assessment'|'seller_missing'>} rejects with a code when it has to be tried again
  */
-export async function renewHonestAssessment({ db, sellerId, answersFor, key, onlyMissing = false, now = Date.now, isPostgres = onPostgres }) {
+export async function renewHonestAssessment({ db, sellerId, answersFor, key, onlyMissing = false, isLook = false, now = Date.now, isPostgres = onPostgres }) {
   if (!isPostgres()) throw coded('not_postgres');
   for (let turn = 0; turn < RENEW_TRIES; turn++) {
     const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
@@ -87,6 +87,7 @@ export async function renewHonestAssessment({ db, sellerId, answersFor, key, onl
     const next = madeAgain(seller, stored, await answersFor({ ...seller, sellerId }), key);
     const { renewedAt, ...held } = stored;
     if (onlyMissing ? !hasMore(next, held) : isIsoTs(renewedAt) && isDeepStrictEqual(next, held)) return 'unchanged';
+    if (isLook) return 'lacking';
     const said = await db.run(RENEW, [JSON.stringify({ ...next, renewedAt: new Date(now()).toISOString() }), sellerId, JSON.stringify(stored)]);
     if (said?.changes === 1) return 'renewed';
   }
