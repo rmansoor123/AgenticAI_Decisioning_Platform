@@ -43,8 +43,8 @@ export async function getTableSchemas() {
 
 const MAX_ROWS = 500;
 
-/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the two fields. */
-const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the three fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment|reviewpriority/;
 const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
 const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
 /** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
@@ -55,7 +55,7 @@ function isForbiddenFor(sql, params) {
   return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)));
 }
 /** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
-const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|seller-links-v|seller-honest-v|slk_[a-p]{32}/i;
+const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|reviewPriority|seller-links-v|seller-honest-v|seller-priority-v|slk_[a-p]{32}/i;
 const isCarrying = (row) => { try { return IN_ROW.test(JSON.stringify(row)); } catch { return false; } };
 const REFUSED = 'This query asks for data that is not available to agents';
 

@@ -6,7 +6,7 @@
 // finished one writes nothing. Left are: sellers whose details are not those of their last save (never read, a failed write, a change by
 // hand), sellers without a finished assessment, and those whose assessment is outdated: their own details were saved after it, somebody
 // came with the same detail after it, not all sellers had been read then, or a linked seller was marked as simulated (or real) since.
-// The stored honest decisions are not made again: they say when their links were read (decision.js).
+// The stored honest decisions are not made again: they say when their links were read (decision.js). A stored review priority is.
 // A new PAYMENTS_HASH_KEY makes all fingerprints differ, so everything is done again; the old ones stay as worthless old details.
 import 'dotenv/config';
 import path from 'path';
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 import { initializeDb, getDbOps, getDbBackendType } from '../../../shared/common/database-factory.js';
 import { resolvePaymentsHashKey } from '../../payments/hash-key.js';
 import { withLimit, LIMIT_MS } from '../assess.js';
+import { recordReviewPriority } from '../detection/record.js';
 import { assessLinks, codeOf, VERSION } from './assess.js';
 import { fingerprintsOf } from './fingerprint.js';
 import { unreadableKinds } from './kinds.js';
@@ -110,12 +111,14 @@ async function dryRun({ db, store, key, batch, limitMs, log }) {
   return Object.keys(first.failures).length > 0 ? 1 : 0;
 }
 
-async function apply({ db, store, key, batch, limitMs, storeOf, log }) {
+async function apply({ db, store, key, batch, limitMs, storeOf, isPostgres, log }) {
   const answers = {};
   let sellersSaved = 0, details = 0, partial = 0, open = 0;
   const assess = async ({ sellerId, data, at, db: own, unread }) => {
     const a = await assessLinks({ sellerId, seller: data, prints: fingerprintsOf(data, { key }), at, store: storeOf(own), groupUntil: performance.now() + limitMs * 0.65, unread });
     await storeAssessment(own, sellerId, a);
+    // best effort; what it misses, and who has none yet, is for npm run seller:priority-backfill
+    if (data.reviewPriority) await recordReviewPriority({ db: own, sellerId, isPostgres });
     return a.status === 'done' ? a : { code: a.reason };
   };
   const countAnswer = (a) => {
@@ -159,7 +162,7 @@ export async function runBackfillCli({ argv = process.argv.slice(2), env = proce
   const store = storeOf(db);
   // any read of the table tells whether it is there
   await store.ownOf('-').catch(error => refuse(`refused: ${codeOf(error)}`));
-  return (argv[0] === '--apply' ? apply : dryRun)({ db, store, storeOf, key: resolved.secret, batch, limitMs, log });
+  return (argv[0] === '--apply' ? apply : dryRun)({ db, store, storeOf, isPostgres, key: resolved.secret, batch, limitMs, log });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

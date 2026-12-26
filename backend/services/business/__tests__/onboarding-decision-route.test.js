@@ -431,7 +431,7 @@ describe('a changed decision of the onboarding agent', () => {
       });
 
       it('no other field of the platform is taken from POST or PUT; claims are', async () => {
-        const forged = { honestAssessment: 'F', linkAssessment: 'F', simulated: true, simulationRun: 'F', blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
+        const forged = { honestAssessment: 'F', linkAssessment: 'F', reviewPriority: 'F', simulated: true, simulationRun: 'F', blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
         let seen;
         await during(() => { seen = structuredClone(row()); }, { decision: APPROVE }, { ...forged, kycVerified: true });
         for (const f of Object.keys(forged)) expect([f, seen[f]]).toEqual([f, undefined]);

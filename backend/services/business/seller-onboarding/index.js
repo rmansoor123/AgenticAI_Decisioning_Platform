@@ -15,6 +15,8 @@ import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
 import { linkedSellersView } from '../../seller-risk/linked-view.js';
 import { createLinkStore } from '../../seller-risk/links/store.js';
+import { recordReviewPriority } from '../../seller-risk/detection/record.js';
+import { reviewPriorityView } from '../../seller-risk/detection/view.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
@@ -73,7 +75,8 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
     const linked = await linkedSellersView(seller.data, createLinkStore({ db: db_ops }));
-    res.json({ success: true, data: { ...honestAssessmentView(seller.data), ...(linked && { linked }) } });
+    const priority = reviewPriorityView(seller.data);
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data), ...(linked && { linked }), ...(priority && { priority }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });
@@ -279,13 +282,14 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
-        // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
-        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
-        void recordHonestAssessment({
+        // Beside the decision, which is stored and announced by now: nobody waits for these three and they never throw.
+        const { assessed: links, stored: linksStored } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
+        const honestStored = recordHonestAssessment({
           db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
+        void recordReviewPriority({ db: db_ops, sellerId, after: [linksStored, honestStored] });
 
         console.log(`[Onboarding Agent] Completed: ${sellerId} → ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);
       })
@@ -331,7 +335,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
 
     res.json({ success: true, data: withoutLinkAssessment(updated) });
     // beside the process, and only when a compared detail was altered
-    recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
+    const { stored: linksStored } = recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
+    void recordReviewPriority({ db: db_ops, sellerId: req.params.sellerId, after: [linksStored] });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

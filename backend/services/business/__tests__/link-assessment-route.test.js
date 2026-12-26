@@ -9,7 +9,7 @@ const other = new Map();
 const isSellers = (t) => t === 'sellers';
 const forever = () => new Promise(() => {});
 const write = async (t, _k, id, data) => {
-  const { linkAssessment: _l, honestAssessment: _h, ...rest } = data;
+  const { linkAssessment: _l, honestAssessment: _h, reviewPriority: _p, ...rest } = data;
   state.log.push(['write', t, id, JSON.stringify(rest)]);
   if (isSellers(t)) state.t.put(id, data); else other.set(`${t}/${id}`, structuredClone(data));
   return { changes: 1 };
@@ -141,7 +141,7 @@ describe('onboarding', () => {
     expect(JSON.stringify([state.seen, state.log])).not.toMatch(/FORGED|linkAssessment|linked_to_blocked|slk_/);
   });
 
-  const quiet = (log) => log.filter(([, text]) => !String(text).startsWith('[LinkAssessment]') && !String(text).startsWith('[HonestAssessment]'))
+  const quiet = (log) => log.filter(([, text]) => !String(text).startsWith('[LinkAssessment]') && !String(text).startsWith('[HonestAssessment]') && !String(text).startsWith('[ReviewPriority]'))
     .map(l => JSON.stringify(l).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/ONB-\w+-\w+/g, 'ONB'));
   const play = async (setUp) => {
     state.t.sqlite.close(); state.t = sqliteDb(); state.log = []; state.seen = [];
@@ -307,11 +307,11 @@ describe('the answers of the other routes', () => {
   });
   it('carry nothing of another seller, whatever is stored', async () => {
     for (const linkAssessment of [{ links: [{ sellerId: 'OTHER' }] }, 'OTHER', ['OTHER'], null]) {
-      state.t.put('SLR1', { linkAssessment, honestAssessment: { version: 'x' } });
+      state.t.put('SLR1', { linkAssessment, honestAssessment: { version: 'x' }, reviewPriority: { priority: 'high' } });
       for (const [method, path, body] of [['GET', '/sellers'], ['GET', '/sellers/SLR1'], ['PUT', '/sellers/SLR1', { businessCategory: 'BOOKS' }], ['PATCH', '/sellers/SLR1/status', { status: 'ACTIVE' }]]) {
         const { body: { data } } = await send(method, path, body);
         const seller = Array.isArray(data) ? data[0] : data;
-        expect([method, path, seller.honestAssessment, 'linkAssessment' in seller]).toEqual([method, path, { version: 'x' }, false]);
+        expect([method, path, seller.honestAssessment, 'linkAssessment' in seller, 'reviewPriority' in seller]).toEqual([method, path, { version: 'x' }, false, false]);
       }
       expect(links('SLR1')).toEqual(linkAssessment);
     }

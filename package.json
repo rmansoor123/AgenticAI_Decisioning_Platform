@@ -60,6 +60,7 @@
     "seller:links-measure": "node backend/evaluation/seller-risk/links/cli.js",
     "seller:priority-measure": "node backend/evaluation/seller-risk/detection/cli.js",
     "seller:link-backfill": "node backend/services/seller-risk/links/backfill-cli.js",
+    "seller:priority-backfill": "node backend/services/seller-risk/detection/backfill-cli.js",
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
