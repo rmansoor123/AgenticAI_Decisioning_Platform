@@ -12,7 +12,7 @@
 import { randomBytes } from 'crypto';
 import { LayerSkippedError } from '../constants.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
-import { admitCall, answeredBy } from '../../llm-fallback.js';
+import { ask, admitCall, answeredBy } from '../../llm-fallback.js';
 import { layerError, modelField, modelTag } from '../llm-clients.js';
 
 const LABELS = ['supported', 'contradicted', 'unsupported'];
@@ -57,6 +57,7 @@ const VERIFY_SCHEMA = {
   }
 };
 
+const TRIVIAL_WORDS = 4;   // "No issues found."
 const tokens = (s) => new Set(String(s).toLowerCase().match(/[a-z0-9]+/g) || []);
 
 export function linkEvidence(claim, evidence) {
@@ -146,7 +147,7 @@ export class ClaimVerifier {
       response_format: { type: 'json_schema', json_schema: schema },
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
     };
-    const response = await (admitted.local ? this.client.chat.completions.create(params, admitted.args) : this.client.chat.completions.create(params))
+    const response = await ask(this.client, params, admitted.args)
       .catch((err) => { throw layerError('grounding', err); });
     const model = answeredBy(response, this.model);
     const usage = response.usage || {};
@@ -155,10 +156,12 @@ export class ClaimVerifier {
     return { parsed: JSON.parse(response.choices?.[0]?.message?.content ?? ''), costUsd, model, local: Boolean(response.localModel) };
   }
 
-  async verify({ rationale, evidence = [] }) {
+  async verify({ rationale, evidence = [], priority = null }) {
     const admitted = await admitCall({ client: this.client, model: this.model, budget: this.budget, estimateUsd: this.estimateUsd });
     if (!admitted.ok) throw new LayerSkippedError('grounding', 'budget_exhausted');
+    if (priority) admitted.args = { ...admitted.args, priority };
     let costUsd = 0;
+    let local = false;
 
     const ids = evidence.map(e => e.id).join(', ') || '(none)';
     // The extractor sees what each id contains (with ids alone it links claims to evidence by position).
@@ -168,6 +171,7 @@ export class ClaimVerifier {
     const extraction = await this._call(EXTRACT_PROMPT, `EVIDENCE IDS: ${ids}\n\n`,
       `EVIDENCE:\n${catalog}\n\nRATIONALE:\n${String(rationale).slice(0, 6000)}`, EXTRACT_SCHEMA, admitted);
     costUsd += extraction.costUsd;
+    local ||= extraction.local;
     const models = new Set([extraction.model]);
     const claims = (extraction.parsed?.claims || [])
       .filter(c => c && typeof c.text === 'string' && c.text.trim())
@@ -175,7 +179,10 @@ export class ClaimVerifier {
       .map(c => ({ text: c.text.trim().slice(0, 300), evidenceIds: linkEvidence(c, evidence) }));
 
     const numeric = /\d/.test(String(rationale));
-    if (extraction.local && claims.length === 0 && numeric) throw new Error('the local model found no claims in a rationale with numbers');
+    // No claims gives the score of a clean check. A local model that returns none is believed only when there is next to nothing to claim.
+    if (extraction.local && claims.length === 0 && (numeric || (String(rationale).match(/[\p{L}\p{N}]+/gu) || []).length > TRIVIAL_WORDS)) {
+      throw new Error('the local model found no claims in a rationale that states something');
+    }
 
     const byId = new Map(evidence.map(e => [e.id, e]));
     const results = new Array(claims.length);
@@ -206,6 +213,7 @@ export class ClaimVerifier {
       }).join('\n\n');
       const verification = await this._call(VERIFY_PROMPT, '', block, VERIFY_SCHEMA, admitted);
       costUsd += verification.costUsd;
+      local ||= verification.local;
       models.add(verification.model);
       const verdicts = new Map((verification.parsed?.verdicts || []).map(v => [v.claimIndex, v]));
       if (verification.local && !pendingLlm.every(i => verdicts.has(i))) throw new Error('the local model left claims without a verdict');
@@ -220,6 +228,6 @@ export class ClaimVerifier {
     // claims (no claims, no contradiction). Zero claims from a rationale that states numeric facts is suspicious:
     // flag it so the grounding layer records it as evidence.
     const noClaimsFromNumericRationale = claims.length === 0 && numeric;
-    return { ...aggregateClaims(results), noClaimsFromNumericRationale, costUsd, ...modelField(this.client, [...models].join('+')) };
+    return { ...aggregateClaims(results), noClaimsFromNumericRationale, costUsd, ...modelField(this.client, [...models].join('+'), local) };
   }
 }

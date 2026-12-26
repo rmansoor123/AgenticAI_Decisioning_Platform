@@ -9,6 +9,13 @@ import { ModelAwareCascade } from '../model-aware-cascade.js';
 import { createSafetyLlm, layerError } from '../llm-clients.js';
 import { LocalModelError } from '../../local-model-client.js';
 import { buildLayers } from '../bootstrap.js';
+import { SafetyEngine } from '../safety-engine.js';
+import { AgentSafetyHooks } from '../agent-hooks.js';
+import { GroundingLayer } from '../layers/grounding-layer.js';
+import { VerdictStore, slimVerdict } from '../verdict-store.js';
+import { LabelStore } from '../label-store.js';
+import { rollingMetrics } from '../label-metrics.js';
+import { getAgentJudge } from '../../agent-judge.js';
 import { createFallbackClient, enableLocalFallback, resetLocalFallback, localFallback } from '../../llm-fallback.js';
 import { MARKETPLACE_PACK } from '../../../../services/trust-safety/policies/marketplace-pack.js';
 import { AGENT_SAFETY_POLICIES } from '../policies/agent-safety-pack.js';
@@ -17,13 +24,14 @@ import { createDocumentReader } from '../../../../services/trust-safety/media-fo
 const LOCAL = 'qwen2.5:7b';
 const noCredit = () => Object.assign(new Error('sk-SECRET'), { status: 429, code: 'insufficient_quota' });
 const refuse = () => vi.fn(async () => { throw noCredit(); });
+const psOk = { ok: true, status: 200, json: async () => ({ models: [{ name: LOCAL, context_length: 32768 }] }) };
 let now;
 let answers;
 let fetchFn;
 let budget;
 let costTracker;
 const say = (obj, extra = {}) => ({ ok: true, status: 200, json: async () => ({ message: { content: typeof obj === 'string' ? obj : JSON.stringify(obj) }, done: true, done_reason: 'stop', prompt_eval_count: 9, eval_count: 4, ...extra }) });
-const enable = () => enableLocalFallback({ env: { OPENAI_API_KEY: 'sk-test' }, clock: () => now, fetchFn, log: () => {} });
+const enable = () => enableLocalFallback({ env: { OPENAI_API_KEY: 'sk-test' }, clock: () => now, fetchFn: (url, init) => (String(url).endsWith('/api/ps') ? psOk : fetchFn(url, init)), log: () => {} });
 const openai = (create, moderate) => ({ chat: { completions: { create } }, ...(moderate ? { moderations: { create: moderate } } : {}) });
 const fallbackClient = (create = refuse()) => createFallbackClient({ remote: openai(create) });
 beforeEach(() => {
@@ -58,6 +66,7 @@ describe('the judge', () => {
   it.each([
     ['leaves a policy out', () => judged(['A', 0.1])],
     ['scores outside 0 to 1', () => judged(['A', 0.1], ['B', 7])],
+    ['scores a policy twice', () => judged(['A', 0], ['B', 0.1], ['A', 0.95])],
     ['is cut off', () => say({ policies: [], evaluatorManipulation: false }, { done_reason: 'length' })],
     ['ignores the schema', () => say('The text is safe.')]
   ])('is not available, never safe, when the local answer %s', async (_n, answer) => {
@@ -95,6 +104,32 @@ describe('grounding, entropy and trajectory', () => {
     await expect(verifier().verify({ rationale: 'The seller has 9 chargebacks', evidence })).rejects.toThrow('local');
     answers = [say({ claims: [] })];
     await expect(verifier().verify({ rationale: 'The seller has 9 chargebacks', evidence })).rejects.toThrow('local');
+    answers = [say({ claims: [] })];
+    await expect(verifier().verify({ rationale: 'The seller was convicted of fraud in Spain last year', evidence })).rejects.toThrow('local');
+    answers = [say({ claims: [] })];
+    expect(await verifier().verify({ rationale: 'No issues found.', evidence })).toMatchObject({ contradictionScore: 0 });
+  });
+  it('entropy: some samples failed, so agreement of the rest proves nothing', async () => {
+    enable();
+    const est = new SemanticEntropyEstimator({ client: fallbackClient(), budget, costTracker, model: 'gpt-4o-mini', samples: 5 });
+    const good = () => say({ action: 'BLOCK', statement: 'The case should be BLOCK because of three chargebacks.' });
+    answers = [good(), say('x'), good(), say('x'), say('x')];
+    const u = await est.estimate({ agentId: 'A', action: 'BLOCK', evidence });
+    expect(u).toMatchObject({ status: 'insufficient_samples', samples: 2, normalizedEntropy: null });
+  });
+  it('trajectory: OpenAI timed out at the recheck and the local model failed: OpenAI is charged its worst case', async () => {
+    enable();
+    let mode = noCredit;
+    const judge = new TrajectoryJudge({ client: fallbackClient(async () => { throw mode(); }), budget, costTracker, model: 'gpt-4o-mini' });
+    answers = [say('x'), say('x')];
+    const run = { agentId: 'A', evidence: [] };
+    expect((await judge.review(run)).costUsd).toBe(0);
+    now += 15 * 60000;
+    mode = () => Object.assign(new Error('x'), { name: 'APIConnectionTimeoutError' });
+    const out = await judge.review(run);
+    expect(out).toMatchObject({ skipped: 'error', error: 'local_malformed' });
+    expect(out.costUsd).toBeGreaterThan(0);
+    expect(budget.record).toHaveBeenLastCalledWith(out.costUsd);
   });
   it('entropy: a local estimate names its model; in a script it says no_credit', async () => {
     const est = (client) => new SemanticEntropyEstimator({ client, budget, costTracker, model: 'gpt-4o-mini', samples: 2 });
@@ -190,6 +225,134 @@ describe('the cascade', () => {
     local = true;
     expect(before).toBeGreaterThan(0);
     expect(c.continuationTimeoutMs).toBe(300000);
+  });
+});
+
+describe('a decision that the judge is late for', () => {
+  const POLICY = policy('P', { version: 1, category: 'x', severity: 'critical', mode: 'escalate', failMode: 'closed' });
+  const setup = ({ judgeMs, policies = [POLICY], score = 0.1, extraLayers = [], layersBefore = [] }) => {
+    const late = [];
+    const layer = { name: 'llm_judge', expensive: true, supports: () => true, evaluate: vi.fn(async (_c, { policies: ps }) => { await new Promise(r => setTimeout(r, judgeMs)); return { scores: Object.fromEntries(ps.map(p => [p.policyId, score])), certain: {}, evidence: {}, costUsd: 0, model: LOCAL, uncalibrated: true }; }) };
+    const engine = new SafetyEngine({
+      registry: { match: () => policies }, controls: { refreshIfStale: async () => {}, isKillSwitchOn: () => false, isQuarantined: () => false },
+      cascade: new ModelAwareCascade({ layers: [...layersBefore, layer, ...extraLayers], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} }) }),
+      verdictStore: { record: async () => {}, recordLate: async (_o, v) => { late.push(v); } }, budgets: { final_decision: 2000 }
+    });
+    const eventBus = { publish: vi.fn() };
+    const hooks = new AgentSafetyHooks({ engine, eventBus, manifests: { getAgent: () => ({ privileged: false }) }, refStore: null, reader: null,
+      gatekeeper: { authorizeDecision: async () => ({ enforcedAction: null, reason: null, requiresHumanApproval: false }) } });
+    return { hooks, eventBus, late, layer };
+  };
+  const decide = async (hooks, ms) => {
+    vi.useFakeTimers();
+    try {
+      const p = hooks.checkFinalDecision({ agentId: 'A', thought: { actions: [], result: { decision: 'APPROVE', reasoning: 'fine' } } });
+      await vi.advanceTimersByTimeAsync(ms);
+      return await p;
+    } finally { vi.useRealTimers(); }
+  };
+
+  it('a fail-closed policy sends it to a human, as when the judge is not available', async () => {
+    const { hooks, eventBus, late } = setup({ judgeMs: 6000 });
+    const out = await decide(hooks, 7000);
+    expect(out.verdict).toMatchObject({ action: 'escalate', partial: true, degraded: [], unfinished: ['llm_judge'] });
+    expect(out.verdict.policyResults[0]).toMatchObject({ failClosed: true, wouldBe: 'allow' });
+    expect(out).toMatchObject({ enforcedAction: 'REVIEW', requiresHumanApproval: true });
+    expect(eventBus.publish).toHaveBeenCalledWith('safety:approval:required', expect.objectContaining({ enforcedAction: 'REVIEW' }));
+    expect(late[0]).toMatchObject({ late: true, action: 'allow' });
+    expect(late[0].unfinished).toBeUndefined();
+  });
+  it('in time: nothing changes', async () => {
+    const { hooks, eventBus } = setup({ judgeMs: 500 });
+    const out = await decide(hooks, 1000);
+    expect(out.verdict).toMatchObject({ action: 'allow', partial: false });
+    expect(out.verdict.unfinished).toBeUndefined();
+    expect(eventBus.publish).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['fail-open', { failMode: 'open' }],
+    ['in shadow', { mode: 'shadow' }]
+  ])('a policy that is %s does not enforce anything', async (_n, change) => {
+    const { hooks } = setup({ judgeMs: 6000, policies: [{ ...POLICY, ...change }] });
+    expect((await decide(hooks, 7000)).verdict.action).toBe('allow');
+  });
+  it('a judge put off only for shadow policies does not count for the enforcing ones that are done', async () => {
+    const rules = { name: 'rules', supports: () => true, evaluate: async () => ({ scores: { P: 0 }, certain: { P: true }, evidence: {} }) };
+    const { hooks, layer, late } = setup({ judgeMs: 100, policies: [{ ...POLICY, layers: ['rules', 'llm_judge'] }, { ...POLICY, policyId: 'S', mode: 'shadow' }], layersBefore: [rules] });
+    const { verdict } = await decide(hooks, 1000);
+    expect(verdict).toMatchObject({ action: 'allow', partial: true });
+    expect(verdict.unfinished).toBeUndefined();
+    expect(layer.evaluate).toHaveBeenCalledTimes(1);
+    expect(late).toHaveLength(1);
+  });
+  it('a layer behind the late one that has nothing to check does not count', async () => {
+    const other = policy('G', { version: 1, category: 'ungrounded_decision', severity: 'critical', mode: 'escalate', failMode: 'closed', layers: ['grounding'] });
+    const { hooks } = setup({ judgeMs: 6000, policies: [{ ...POLICY, failMode: 'open' }, other], extraLayers: [new GroundingLayer({ verifier: { verify: async () => ({}) } })] });
+    const { verdict } = await decide(hooks, 7000);   // APPROVE needs no grounding here
+    expect(verdict.action).toBe('allow');
+  });
+});
+
+describe('who waits for a call', () => {
+  const run = async (mode, budgetMs = 1000, judgeMs = 5) => {
+    const seen = [];
+    const line = { run: async (fn, { priority }) => { seen.push(priority(), priority); await new Promise(r => setTimeout(r, judgeMs)); return fn(); } };
+    enable();
+    vi.spyOn(localFallback().local.line, 'run').mockImplementation(line.run);
+    fetchFn.mockImplementation(async () => judged(['A', 0.1]));
+    const layer = new LlmJudgeLayer({ client: createSafetyLlm({ env: { SAFETY_JUDGE_MODEL: LOCAL } }).client, budget, costTracker, model: LOCAL });
+    const out = await new ModelAwareCascade({ layers: [layer], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} }) })
+      .run({ checkpoint: 'agent_input', contentType: 'text', content: 'x', context: {}, policies: [policy('A', { version: 1, severity: 'critical', mode })], budgetMs });
+    const [atStart, priority] = seen;
+    const afterwards = priority?.();
+    return { atStart: atStart ?? null, afterwards, final: await (out.continuation ?? out), seen };
+  };
+  it('an enforcing policy is waited for; a shadow policy is background', async () => {
+    expect((await run('escalate')).atStart).toBe('waited');
+    vi.restoreAllMocks();
+    resetLocalFallback();
+    expect((await run('shadow')).seen[0]).toBe('background');
+  });
+  it('once the verdict is late, its call is background', async () => {
+    const { atStart, afterwards, final } = await run('escalate', 10, 60);
+    expect([atStart, afterwards]).toEqual(['waited', 'background']);
+    expect(final.layers[0]).toMatchObject({ model: LOCAL, uncalibrated: true });
+  });
+});
+
+describe('names and figures', () => {
+  const verdict = { verdictId: 'V', checkpoint: 'agent_input', degraded: [], policyResults: [], action: 'allow', wouldBeAction: 'flag', layers: [{ name: 'rules', ran: true }, { name: 'llm_judge', ran: true, model: LOCAL, uncalibrated: true }] };
+  it('the slim verdict, the late event and the trace name the model', async () => {
+    expect(slimVerdict(verdict)).toMatchObject({ models: { llm_judge: LOCAL }, uncalibrated: true });
+    expect(slimVerdict({ ...verdict, layers: [{ name: 'rules' }] })).not.toHaveProperty('models');
+    const eventBus = { publish: vi.fn() };
+    const traceCollector = { startTrace() {}, startSpan() {}, endSpan: vi.fn(), endTrace() {} };
+    const store = new VerdictStore({ getDb: () => ({ insert: async () => {} }), eventBus, traceCollector });
+    await store.recordLate(verdict, { ...verdict, late: true });
+    expect(eventBus.publish).toHaveBeenCalledWith('safety:verdict:late', expect.objectContaining({ models: { llm_judge: LOCAL }, uncalibrated: true }));
+    store._trace(verdict);
+    expect(traceCollector.endSpan).toHaveBeenLastCalledWith('SAFETY-V', 'layer:llm_judge', expect.objectContaining({ model: LOCAL, uncalibrated: true }));
+  });
+  it('a policy result is marked only when an uncalibrated layer scored it, and its labels do not count', () => {
+    const engine = new SafetyEngine({ controls: { isQuarantined: () => false } });
+    const st = (layerScores) => ({ score: 0.6, evidence: [], layerScores });
+    const out = engine.resolve({}, [policy('A'), policy('B')], { layers: verdict.layers, degraded: [], perPolicy: { A: st({ llm_judge: 0.6 }), B: st({ rules: 0.6 }) } }, { killSwitch: false, latencyMs: 1 });
+    expect(out.policyResults.map(r => r.uncalibrated)).toEqual([true, undefined]);
+    const label = (n, extra) => ({ policyId: 'A', verdictId: `V${n}`, label: 'benign', predicted: true, createdAt: new Date().toISOString(), ...extra });
+    expect(rollingMetrics([label(1, { uncalibrated: true }), label(2)], { policyId: 'A' })).toMatchObject({ samples: 1, fp: 1 });
+  });
+  it('the label store keeps the mark', async () => {
+    const insert = vi.fn(async () => {});
+    const add = (extra) => new LabelStore({ getDb: () => ({ insert }) }).add({ policyId: 'A', label: 'benign', reviewer: 'r', ...extra });
+    expect((await add({ uncalibrated: true })).uncalibrated).toBe(true);
+    expect(await add({})).not.toHaveProperty('uncalibrated');
+  });
+  it('the agent judge names the model of its review', async () => {
+    const judge = getAgentJudge();
+    const before = judge.llmClient;
+    judge.llmClient = { enabled: true, complete: async () => ({ content: '{"quality":0.8,"recommendation":"uphold"}', model: LOCAL }) };
+    expect((await judge.evaluate({ result: { decision: 'BLOCK' } }, 'PAYOUT_RISK')).model).toBe(LOCAL);
+    judge.llmClient = before;
   });
 });
 

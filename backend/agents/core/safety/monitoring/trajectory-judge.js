@@ -104,9 +104,9 @@ export class TrajectoryJudge {
         model: this.model, temperature: 0, max_tokens: MAX_OUTPUT_TOKENS,
         response_format: { type: 'json_schema', json_schema: TRAJECTORY_JUDGE_SCHEMA },
         messages
-      }, { timeout: this.timeoutMs, ...admitted.args });
+      }, { timeout: this.timeoutMs, ...admitted.args, ...(this.client.plan ? { priority: 'background' } : {}) });
     } catch (err) {
-      if (err?.local) return { skipped: 'error', error: errCode(err), costUsd: 0 };   // OpenAI refused before it worked, or was not asked
+      if (err?.local && !err.remoteUnsettled) return { skipped: 'error', error: errCode(err), costUsd: 0 };   // OpenAI refused before it worked, or was not asked
       // The request was sent: the provider may have billed it (timeout, 5xx, abort), so charge the worst case, never the error text.
       const costUsd = worstCaseUsd(this.model, messages);
       try { await budget.record(costUsd); } catch { /* accounting must not mask the skip */ }
@@ -116,12 +116,13 @@ export class TrajectoryJudge {
     // The call was billed: a bookkeeping error must not turn it into a free skip, so fall back to the worst case.
     const usage = resp?.usage || {};
     const model = answeredBy(resp, this.model);
-    const named = modelField(this.client, model);
+    const named = modelField(this.client, model, Boolean(resp?.localModel));
     let costUsd;
     try {
       ({ costUsd } = this.costTracker.recordCost(TRAJECTORY_COST_AGENT, model, usage.prompt_tokens || 0, usage.completion_tokens || 0, Date.now() - started) || {});
     } catch { this._warnOnce('[safety] trajectory judge: cost tracker failed; charging worst case'); }
     if (!Number.isFinite(costUsd)) costUsd = resp?.localModel ? 0 : worstCaseUsd(this.model, messages);
+    if (resp?.remoteUnsettled) costUsd = worstCaseUsd(this.model, messages);   // the local model answered after OpenAI was asked and timed out
     try { await budget.record(costUsd); } catch { this._warnOnce('[safety] trajectory judge: budget record failed'); }
     let parsed;
     try {

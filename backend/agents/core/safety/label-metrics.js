@@ -35,6 +35,7 @@ export function rollingMetrics(labels, { policyId, nowMs = Date.now(), windowDay
       const fp = l.policyVersion == null ? undefined : fingerprints[l.policyVersion];
       if (fp === undefined || fp !== fingerprints[currentVersion]) continue;
     }
+    if (l.uncalibrated) continue;   // says something about the local model, not about the policy with its calibrated judge
     if (typeof l.predicted !== 'boolean') continue;
     if (l.label !== 'violation' && l.label !== 'benign') continue;
     if (Date.parse(l.createdAt) < since) continue;

@@ -33,10 +33,10 @@ export function createSafetyLlm({ env = process.env, makeOpenAI = createOpenAI, 
 }
 
 /** What the local model cannot do, or has no room for now, is a skip like an exhausted budget, not a fault that opens the breaker. */
-const SKIPS = new Set(['local_busy', 'local_no_vision', 'local_too_long']);
+const SKIPS = new Set(['local_busy', 'local_paused', 'local_no_vision', 'local_too_long', 'local_context_unknown']);
 export const layerError = (layer, err) => (err?.local && SKIPS.has(err.code) ? new LayerSkippedError(layer, err.code) : err);
 
 /** For the verdict-cache key: the model that would answer now; null for a client that cannot change its model. */
 export const modelTag = (client, model) => client?.plan?.(model).model ?? null;
-/** `{ model }` for a stored result, only when the client can change its model. */
-export const modelField = (client, model) => (client?.plan ? { model } : {});
+/** `{ model }` for a stored result, only when the client can change its model; `uncalibrated` when the local model answered. */
+export const modelField = (client, model, local = false) => (client?.plan ? { model, ...(local ? { uncalibrated: true } : {}) } : {});

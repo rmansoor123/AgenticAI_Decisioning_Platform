@@ -101,12 +101,15 @@ export class SafetyEngine {
   }
 
   resolve(base, policies, result, { killSwitch, latencyMs, late = false }) {
+    // Layers a policy still needed when the time was over (ModelAwareCascade): for a fail-closed policy the same as a failed layer.
+    const unfinished = result.unfinished ?? {};
+    const uncalibrated = new Set((result.layers ?? []).filter(l => l.uncalibrated).map(l => l.name));
     const policyResults = policies.map(p => {
       const st = result.perPolicy[p.policyId] || { score: 0, evidence: [], layerScores: {} };
       const wouldBe = scoreToAction(st.score, p.thresholds);
       const effectiveMode = killSwitch ? 'shadow' : p.mode;
       let effective = capByMode(wouldBe, effectiveMode);
-      const requiredDegraded = p.layers.some(layer => result.degraded.includes(layer));
+      const requiredDegraded = p.layers.some(layer => result.degraded.includes(layer)) || Boolean(unfinished[p.policyId]?.length);
       let failClosed = false;
       if (requiredDegraded && p.failMode === 'closed' && (effectiveMode === 'escalate' || effectiveMode === 'block')
         && actionRank(effective) < actionRank('escalate')) {
@@ -125,7 +128,8 @@ export class SafetyEngine {
         effective,
         failClosed,
         layerScores: st.layerScores,
-        evidence: (st.evidence || []).slice(0, 10).map(redactEvidence)
+        evidence: (st.evidence || []).slice(0, 10).map(redactEvidence),
+        ...(Object.keys(st.layerScores).some(l => uncalibrated.has(l)) ? { uncalibrated: true } : {})
       };
     });
 
@@ -149,6 +153,7 @@ export class SafetyEngine {
       layers: result.layers,
       degraded: result.degraded,
       partial: result.partial,
+      ...(Object.keys(unfinished).length ? { unfinished: [...new Set(Object.values(unfinished).flat())] } : {}),
       cacheHit: result.cacheHit || false,
       quarantined,
       killSwitch,

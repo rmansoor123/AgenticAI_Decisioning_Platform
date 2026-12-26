@@ -174,7 +174,7 @@ export class AppealService {
       const runTag = idt?.simulated === true ? { runId: idt.runId ?? null, simulated: true } : {};
       label = await this.labelStore.add({
         verdictId: appeal.verdictId ?? null, caseId: prior.caseId ?? appeal.caseId ?? null, policyId: appeal.policyId, policyVersion: pr?.version ?? null,
-        label: OUTCOMES[outcome], predicted: pr ? pr.wouldBe !== 'allow' : true, checkpoint: appeal.checkpoint ?? null,
+        label: OUTCOMES[outcome], predicted: pr ? pr.wouldBe !== 'allow' : true, uncalibrated: pr?.uncalibrated === true, checkpoint: appeal.checkpoint ?? null,
         reviewer: reviewer.reviewerId, source: APPEAL_LABEL_SOURCE, note: `appeal ${appealId}`, ...runTag
       });
     }

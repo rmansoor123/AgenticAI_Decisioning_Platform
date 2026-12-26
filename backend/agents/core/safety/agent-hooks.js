@@ -152,10 +152,11 @@ export class AgentSafetyHooks {
     // only recorded, so day-one latency and outcomes are unchanged.
     let uncertainty = null;
     if (tier === 3 && this.entropy) {
+      const waits = this.gatekeeper.modeFor?.(agentId) === 'enforce';
       const job = Promise.resolve()
-        .then(() => this.entropy.estimate({ agentId, action: originalAction, evidence: evidence || buildGroundingEvidence(thought) }))
+        .then(() => this.entropy.estimate({ agentId, action: originalAction, evidence: evidence || buildGroundingEvidence(thought), priority: waits ? 'waited' : 'background' }))
         .catch(err => ({ status: 'error', abstain: false, reason: String(err?.message || err).slice(0, 200) }));
-      if (this.gatekeeper.modeFor?.(agentId) === 'enforce') uncertainty = await job;
+      if (waits) uncertainty = await job;
       else void job.then(u => this.gatekeeper.recordDecisionUncertainty?.({ agentId, action: originalAction, uncertainty: u })).catch(() => {});
     }
     const decision = await this.gatekeeper.authorizeDecision({ agentId, action: originalAction, evidenceTrust: computeEvidenceTrust(thought), uncertainty });

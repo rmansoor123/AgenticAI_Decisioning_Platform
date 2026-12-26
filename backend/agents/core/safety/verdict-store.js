@@ -13,6 +13,15 @@ const RECENT_MAX = 500;
 const LATENCY_SAMPLES = 500;
 const ACTION_KEYS = ['allow', 'flag', 'escalate', 'block'];
 
+/** Which model answered, for the layers that name one; empty while no layer does. */
+function modelsOf(v) {
+  const named = (v.layers ?? []).filter(l => l.model);
+  return {
+    ...(named.length ? { models: Object.fromEntries(named.map(l => [l.name, l.model])) } : {}),
+    ...(named.some(l => l.uncalibrated) ? { uncalibrated: true } : {})
+  };
+}
+
 export function slimVerdict(v) {
   return {
     verdictId: v.verdictId,
@@ -28,7 +37,9 @@ export function slimVerdict(v) {
     killSwitch: v.killSwitch,
     latencyMs: v.latencyMs,
     createdAt: v.createdAt,
-    contentPreview: v.contentPreview
+    contentPreview: v.contentPreview,
+    ...(v.unfinished ? { unfinished: v.unfinished } : {}),
+    ...modelsOf(v)
   };
 }
 
@@ -114,7 +125,8 @@ export class VerdictStore {
       agentId: late.agentId,
       originalAction: original.action,
       lateAction: late.action,
-      triggeredPolicyId: late.triggeredPolicyId
+      triggeredPolicyId: late.triggeredPolicyId,
+      ...modelsOf(late)
     });
   }
 
@@ -185,7 +197,7 @@ export class VerdictStore {
       tc.startTrace(traceId, 'SAFETY_ENGINE', { checkpoint: verdict.checkpoint, agentId: verdict.agentId });
       for (const layer of verdict.layers) {
         tc.startSpan(traceId, `layer:${layer.name}`, { policies: layer.policies || [] });
-        tc.endSpan(traceId, `layer:${layer.name}`, { latencyMs: layer.latencyMs, degraded: layer.degraded, costUsd: layer.costUsd });
+        tc.endSpan(traceId, `layer:${layer.name}`, { latencyMs: layer.latencyMs, degraded: layer.degraded, costUsd: layer.costUsd, ...(layer.model ? { model: layer.model } : {}), ...(layer.uncalibrated ? { uncalibrated: true } : {}) });
       }
       Promise.resolve(tc.endTrace(traceId, { action: verdict.action, wouldBeAction: verdict.wouldBeAction, triggeredPolicyId: verdict.triggeredPolicyId })).catch(() => {});
     } catch (err) {

@@ -19,7 +19,7 @@ import { partitionFor } from '../constants.js';
 import { SEMANTIC_ENTROPY_PARTITION } from '../budget.js';
 import { ACTION_TIERS } from '../containment/action-tiers.js';
 import { wrapUntrusted } from '../layers/llm-judge-layer.js';
-import { admitCall, answeredBy, isOutOfCredit } from '../../llm-fallback.js';
+import { ask, admitCall, answeredBy, isOutOfCredit } from '../../llm-fallback.js';
 import { modelField } from '../llm-clients.js';
 
 export const MAX_SAMPLES = 5;
@@ -80,7 +80,7 @@ export class SemanticEntropyEstimator {
 
   /** { status, abstain, samples, clusters: [{action, size}], entropy, normalizedEntropy, majorityAction,
    *    agreesWithDecision, method, costUsd, reason? } */
-  async estimate({ agentId, action, evidence = [] }) {
+  async estimate({ agentId, action, evidence = [], priority = 'waited' }) {
     const base = { abstain: false, samples: 0, clusters: [], entropy: null, normalizedEntropy: null, majorityAction: null, agreesWithDecision: null, method: null, costUsd: 0 };
     let timer;
     // review M4: the timer starts before the budget check and the limiter, so the whole estimate is bounded by timeoutMs
@@ -94,7 +94,7 @@ export class SemanticEntropyEstimator {
     });
     arm(this.timeoutMs);
     try {
-      return await Promise.race([this._admitted({ agentId, action, evidence, base, onLocal: () => arm(this.localTimeoutMs) }), timeout]);
+      return await Promise.race([this._admitted({ agentId, action, evidence, base, priority, onLocal: () => arm(this.localTimeoutMs) }), timeout]);
     } catch (err) {
       return { ...base, status: 'error', reason: isOutOfCredit(err) ? 'no_credit' : String(err?.message || err).slice(0, 200) };
     } finally {
@@ -102,16 +102,16 @@ export class SemanticEntropyEstimator {
     }
   }
 
-  async _admitted({ agentId, action, evidence, base, onLocal }) {
+  async _admitted({ agentId, action, evidence, base, priority, onLocal }) {
     const budget = partitionFor(this.budget, SEMANTIC_ENTROPY_PARTITION);
     const limiter = partitionFor(this.rateLimiter, 'final_decision');
     const admitted = await admitCall({ client: this.client, model: this.model, budget, estimateUsd: this.estimateUsdPerSample * this.samples });
     if (!admitted.ok) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
     if (limiter && !limiter.tryAcquire()) return { ...base, status: 'skipped', reason: 'rate_limited' };
-    return this._estimate({ agentId, action, evidence, base, budget, admitted, onLocal });
+    return this._estimate({ agentId, action, evidence, base, budget, admitted, priority, onLocal });
   }
 
-  async _estimate({ agentId, action, evidence, base, budget, admitted, onLocal }) {
+  async _estimate({ agentId, action, evidence, base, budget, admitted, priority, onLocal }) {
     const boundary = this.boundaryFn();
     const items = evidence.slice(0, 12).map(e => `[${e.id} · ${e.source} · ${e.trust}] ${String(e.text ?? '').slice(0, 1500)}`).join('\n');
     const started = performance.now();
@@ -121,16 +121,17 @@ export class SemanticEntropyEstimator {
       messages: [{ role: 'system', content: systemPrompt(boundary) },
         { role: 'user', content: `Agent: ${String(agentId || 'unknown').slice(0, 60)}\nEVIDENCE:\n${wrapUntrusted(items || '(no evidence)', boundary).wrapped}` }]
     };
-    const response = await (this.client.plan ? this.client.chat.completions.create(params, { ...admitted.args, onLocal }) : this.client.chat.completions.create(params));
+    const response = await ask(this.client, params, { ...admitted.args, priority, onLocal });
     const model = answeredBy(response, this.model);
-    const named = modelField(this.client, model);
+    const named = modelField(this.client, model, Boolean(response.localModel));
     const usage = response.usage || {};
     const { costUsd = 0 } = this.costTracker.recordCost(COST_AGENT_ID, model, usage.prompt_tokens || 0, usage.completion_tokens || 0, performance.now() - started) || {};
     await budget.record(costUsd, admitted.grant);   // grant: the canSpend result, so a reserving budget settles this call's own reservation
     const samples = (response.choices || []).map(c => { try { return JSON.parse(c.message?.content ?? ''); } catch { return null; } })
       .filter(s => s && ACTIONS.includes(s.action) && typeof s.statement === 'string' && s.statement.trim())
       .map(s => ({ action: s.action, statement: s.statement.trim().slice(0, 300) }));
-    if (samples.length < 2) return { ...base, status: 'insufficient_samples', samples: samples.length, costUsd, ...named };
+    // The local samples that failed may be the ones that disagree, so what is left proves no agreement.
+    if (samples.length < (response.localModel ? this.samples : 2)) return { ...base, status: 'insufficient_samples', samples: samples.length, costUsd, ...named };
 
     const { entails, method } = await this._entailment(samples);
     const clusters = clusterSamples(samples, entails);

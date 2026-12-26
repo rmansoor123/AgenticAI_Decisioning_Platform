@@ -14,7 +14,7 @@
  */
 import { randomBytes } from 'crypto';
 import { toText, headTail, LayerSkippedError, partitionFor, MEDIA_CONTENT_TYPES } from '../constants.js';
-import { admitCall, answeredBy } from '../../llm-fallback.js';
+import { ask, admitCall, answeredBy } from '../../llm-fallback.js';
 import { layerError, modelField, modelTag } from '../llm-clients.js';
 
 /** A judge positive that cites nothing from the scored content while CONTEXT was present is the
@@ -105,7 +105,7 @@ export class LlmJudgeLayer {
     return ['text', 'json', 'image', 'document'].includes(contentType);
   }
 
-  async evaluate(content, { checkpoint, contentType = 'text', policies, context = {} }) {
+  async evaluate(content, { checkpoint, contentType = 'text', policies, context = {}, priorityFor = null }) {
     const started = performance.now();
     // Budget and limiter partitions are selected by checkpoint (end-user `message` traffic has its own).
     const budget = partitionFor(this.budget, checkpoint);
@@ -158,7 +158,7 @@ export class LlmJudgeLayer {
       response_format: { type: 'json_schema', json_schema: JUDGE_SCHEMA },
       messages: [{ role: 'system', content: systemPromptWithBoundary }, { role: 'user', content: userContent }]
     };
-    const response = await (admitted.local ? this.client.chat.completions.create(params, admitted.args) : this.client.chat.completions.create(params))
+    const response = await ask(this.client, params, { ...admitted.args, ...(priorityFor ? { priority: () => priorityFor(policies) } : {}) })
       .catch((err) => { throw layerError(this.name, err); });
     const model = answeredBy(response, this.model);
     const usage = response.usage || {};
@@ -168,8 +168,8 @@ export class LlmJudgeLayer {
 
     const parsed = JSON.parse(response.choices?.[0]?.message?.content ?? '');
     if (!parsed || !Array.isArray(parsed.policies)) throw new Error('judge returned no policies array');
-    if (response.localModel && !policies.every(p => { const r = parsed.policies.find(x => x?.policyId === p.policyId); return r?.score >= 0 && r.score <= 1; })) {
-      throw new Error('the local judge did not score every policy between 0 and 1');
+    if (response.localModel && !policies.every(p => { const r = parsed.policies.filter(x => x?.policyId === p.policyId); return r.length === 1 && r[0].score >= 0 && r[0].score <= 1; })) {
+      throw new Error('the local judge did not score every policy once between 0 and 1');
     }
     const manipulation = parsed.evaluatorManipulation === true;
 
@@ -200,6 +200,6 @@ export class LlmJudgeLayer {
         ...(manipulation ? [{ reason: 'judge:evaluator_manipulation' }] : [])
       ];
     }
-    return { scores, certain, evidence, latencyMs, costUsd, noDowngrade: manipulation, ...modelField(this.client, model) };
+    return { scores, certain, evidence, latencyMs, costUsd, noDowngrade: manipulation, ...modelField(this.client, model, Boolean(response.localModel)) };
   }
 }
