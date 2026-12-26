@@ -57,7 +57,13 @@ const VERIFY_SCHEMA = {
   }
 };
 
-const TRIVIAL_WORDS = 4;   // "No issues found."
+const TRIVIAL = { words: 4, letters: 20 };   // "No issues found."
+const WORDS = new Intl.Segmenter('und', { granularity: 'word' });   // finds words in Chinese, Japanese, Thai, Khmer, Lao and Burmese too
+/** Is there next to nothing to claim in this text? The limit of letters is for scripts whose words are not found. */
+function isTrivial(text) {
+  if (/\p{N}/u.test(text) || (text.match(/\p{L}/gu) || []).length > TRIVIAL.letters) return false;
+  return [...WORDS.segment(text)].filter(s => s.isWordLike).length <= TRIVIAL.words;
+}
 const tokens = (s) => new Set(String(s).toLowerCase().match(/[a-z0-9]+/g) || []);
 
 export function linkEvidence(claim, evidence) {
@@ -180,7 +186,7 @@ export class ClaimVerifier {
 
     const numeric = /\d/.test(String(rationale));
     // No claims gives the score of a clean check. A local model that returns none is believed only when there is next to nothing to claim.
-    if (extraction.local && claims.length === 0 && (numeric || (String(rationale).match(/[\p{L}\p{N}]+/gu) || []).length > TRIVIAL_WORDS)) {
+    if (extraction.local && claims.length === 0 && !isTrivial(String(rationale))) {
       throw new Error('the local model found no claims in a rationale that states something');
     }
 

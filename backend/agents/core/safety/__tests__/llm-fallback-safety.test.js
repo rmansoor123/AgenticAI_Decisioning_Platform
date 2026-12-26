@@ -15,6 +15,7 @@ import { GroundingLayer } from '../layers/grounding-layer.js';
 import { VerdictStore, slimVerdict } from '../verdict-store.js';
 import { LabelStore } from '../label-store.js';
 import { rollingMetrics } from '../label-metrics.js';
+import { isUncalibrated } from '../verdict-facts.js';
 import { getAgentJudge } from '../../agent-judge.js';
 import { createFallbackClient, enableLocalFallback, resetLocalFallback, localFallback } from '../../llm-fallback.js';
 import { MARKETPLACE_PACK } from '../../../../services/trust-safety/policies/marketplace-pack.js';
@@ -30,7 +31,7 @@ let answers;
 let fetchFn;
 let budget;
 let costTracker;
-const say = (obj, extra = {}) => ({ ok: true, status: 200, json: async () => ({ message: { content: typeof obj === 'string' ? obj : JSON.stringify(obj) }, done: true, done_reason: 'stop', prompt_eval_count: 9, eval_count: 4, ...extra }) });
+const say = (obj, extra = {}) => ({ ok: true, status: 200, json: async () => ({ message: { content: typeof obj === 'string' ? obj : JSON.stringify(obj) }, done: true, done_reason: 'stop', prompt_eval_count: 5000, eval_count: 4, ...extra }) });
 const enable = () => enableLocalFallback({ env: { OPENAI_API_KEY: 'sk-test' }, clock: () => now, fetchFn: (url, init) => (String(url).endsWith('/api/ps') ? psOk : fetchFn(url, init)), log: () => {} });
 const openai = (create, moderate) => ({ chat: { completions: { create } }, ...(moderate ? { moderations: { create: moderate } } : {}) });
 const fallbackClient = (create = refuse()) => createFallbackClient({ remote: openai(create) });
@@ -106,6 +107,14 @@ describe('grounding, entropy and trajectory', () => {
     await expect(verifier().verify({ rationale: 'The seller has 9 chargebacks', evidence })).rejects.toThrow('local');
     answers = [say({ claims: [] })];
     await expect(verifier().verify({ rationale: 'The seller was convicted of fraud in Spain last year', evidence })).rejects.toThrow('local');
+    for (const rationale of ['该卖家的身份验证失败，并且存在多起未解决的退款纠纷，建议封禁', '本人確認に失敗し複数のチャージバックがあるため停止を推奨', 'ผู้ขายรายนี้ยืนยันตัวตนไม่ผ่านและมีข้อพิพาทหลายรายการ', 'អ្នកលក់នេះមិនបានឆ្លងកាត់ការផ្ទៀងផ្ទាត់អត្តសញ្ញាណទេ', 'Identitätsprüfungsergebnis unzureichend']) {
+      answers = [say({ claims: [] })];
+      await expect(verifier().verify({ rationale, evidence }), rationale).rejects.toThrow('local');
+    }
+    for (const rationale of ['未发现问题', '問題ありません']) {
+      answers = [say({ claims: [] })];
+      expect(await verifier().verify({ rationale, evidence }), rationale).toMatchObject({ total: 0 });
+    }
     answers = [say({ claims: [] })];
     expect(await verifier().verify({ rationale: 'No issues found.', evidence })).toMatchObject({ contradictionScore: 0 });
   });
@@ -230,12 +239,12 @@ describe('the cascade', () => {
 
 describe('a decision that the judge is late for', () => {
   const POLICY = policy('P', { version: 1, category: 'x', severity: 'critical', mode: 'escalate', failMode: 'closed' });
-  const setup = ({ judgeMs, policies = [POLICY], score = 0.1, extraLayers = [], layersBefore = [] }) => {
+  const setup = ({ judgeMs, policies = [POLICY], score = 0.1, extraLayers = [], layersBefore = [], local = false, killSwitch = false }) => {
     const late = [];
     const layer = { name: 'llm_judge', expensive: true, supports: () => true, evaluate: vi.fn(async (_c, { policies: ps }) => { await new Promise(r => setTimeout(r, judgeMs)); return { scores: Object.fromEntries(ps.map(p => [p.policyId, score])), certain: {}, evidence: {}, costUsd: 0, model: LOCAL, uncalibrated: true }; }) };
     const engine = new SafetyEngine({
-      registry: { match: () => policies }, controls: { refreshIfStale: async () => {}, isKillSwitchOn: () => false, isQuarantined: () => false },
-      cascade: new ModelAwareCascade({ layers: [...layersBefore, layer, ...extraLayers], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} }) }),
+      registry: { match: () => policies }, controls: { refreshIfStale: async () => {}, isKillSwitchOn: () => killSwitch, isQuarantined: () => false },
+      cascade: new ModelAwareCascade({ answersLocally: () => local, layers: [...layersBefore, layer, ...extraLayers], breakerFor: () => ({ canExecute: () => true, recordSuccess() {}, recordFailure() {} }) }),
       verdictStore: { record: async () => {}, recordLate: async (_o, v) => { late.push(v); } }, budgets: { final_decision: 2000 }
     });
     const eventBus = { publish: vi.fn() };
@@ -284,6 +293,45 @@ describe('a decision that the judge is late for', () => {
     expect(verdict.unfinished).toBeUndefined();
     expect(layer.evaluate).toHaveBeenCalledTimes(1);
     expect(late).toHaveLength(1);
+  });
+  it('says that the escalation is no finding', async () => {
+    const { hooks, eventBus } = setup({ judgeMs: 6000 });
+    await decide(hooks, 7000);
+    expect(eventBus.publish).toHaveBeenCalledWith('safety:approval:required', expect.objectContaining({ noFinding: true }));
+    const real = setup({ judgeMs: 10, score: 0.8 });
+    await decide(real.hooks, 100);
+    expect(real.eventBus.publish.mock.calls[0][1]).not.toHaveProperty('noFinding');
+  });
+  it('the kill switch is on: nothing enforces, so nothing is unfinished', async () => {
+    const { hooks } = setup({ judgeMs: 6000, killSwitch: true });
+    const { verdict } = await decide(hooks, 7000);
+    expect(verdict).toMatchObject({ action: 'allow', partial: true, killSwitch: true });
+    expect(verdict).not.toHaveProperty('unfinished');
+  });
+  describe('a slow model layer that only a shadow policy wants', () => {
+    const shadow = (over) => ({ ...POLICY, policyId: 'S', mode: 'shadow', severity: 'medium', layers: ['moderation', 'llm_judge'], ...over });
+    const slow = (calls, score = 0.6) => ({ name: 'moderation', supports: () => true, evaluate: async (_c, { policies }) => { calls.push('moderation'); await new Promise(r => setTimeout(r, 3000)); return { scores: Object.fromEntries(policies.map(p => [p.policyId, score])), certain: {}, evidence: {} }; } });
+    it('is put off while the local model answers: the judge finishes the decision, and the shadow policy gets its whole check later', async () => {
+      const calls = [];
+      const { hooks, layer, late } = setup({ judgeMs: 500, policies: [POLICY, shadow()], layersBefore: [slow(calls)], local: true });
+      const { verdict } = await decide(hooks, 9000);
+      expect(verdict).toMatchObject({ action: 'allow', partial: true });
+      expect(verdict.unfinished).toBeUndefined();
+      expect(layer.evaluate.mock.calls.map(c => c[1].policies.map(p => p.policyId))).toEqual([['P'], ['S']]);   // nobody is judged twice
+      expect(late[0].policyResults.find(r => r.policyId === 'S').layerScores).toEqual({ moderation: 0.6, llm_judge: 0.1 });
+    });
+    it('also when the layer alone is answered locally', async () => {
+      const calls = [];
+      const { hooks } = setup({ judgeMs: 500, policies: [POLICY, shadow()], layersBefore: [{ ...slow(calls), answersLocally: () => true }] });
+      expect((await decide(hooks, 9000)).verdict.action).toBe('allow');
+    });
+    it('keeps its place while OpenAI answers', async () => {
+      const calls = [];
+      const { hooks, layer } = setup({ judgeMs: 500, policies: [POLICY, shadow()], layersBefore: [slow(calls)] });
+      layer.evaluate.mockImplementationOnce(async () => { calls.push('judge'); return { scores: { P: 0 }, certain: {}, evidence: {} }; });
+      expect((await decide(hooks, 9000)).verdict.unfinished).toEqual(['llm_judge']);
+      expect(calls).toEqual(['moderation', 'judge']);
+    });
   });
   it('a layer behind the late one that has nothing to check does not count', async () => {
     const other = policy('G', { version: 1, category: 'ungrounded_decision', severity: 'critical', mode: 'escalate', failMode: 'closed', layers: ['grounding'] });
@@ -340,6 +388,20 @@ describe('names and figures', () => {
     expect(out.policyResults.map(r => r.uncalibrated)).toEqual([true, undefined]);
     const label = (n, extra) => ({ policyId: 'A', verdictId: `V${n}`, label: 'benign', predicted: true, createdAt: new Date().toISOString(), ...extra });
     expect(rollingMetrics([label(1, { uncalibrated: true }), label(2)], { policyId: 'A' })).toMatchObject({ samples: 1, fp: 1 });
+  });
+  it('a local model name is enough, without the mark', () => {
+    const layers = [{ name: 'llm_judge', ran: true, model: LOCAL }];
+    expect(slimVerdict({ ...verdict, layers })).toMatchObject({ uncalibrated: true });
+    expect(slimVerdict({ ...verdict, layers: [{ name: 'grounding', ran: true, model: `gpt-4o-mini+${LOCAL}` }] })).toMatchObject({ uncalibrated: true });
+    expect(slimVerdict({ ...verdict, layers: [{ name: 'llm_judge', ran: true, model: 'gpt-4o-mini' }, { name: 'moderation', ran: true, model: 'omni-moderation-latest' }] })).not.toHaveProperty('uncalibrated');
+    const v = { layers, policyResults: [{ policyId: 'A', layerScores: { llm_judge: 0.6 } }, { policyId: 'B', layerScores: { rules: 1 } }] };
+    expect(v.policyResults.map(r => isUncalibrated(v, r))).toEqual([true, false]);
+  });
+  it('counts unfinished verdicts per checkpoint', async () => {
+    const store = new VerdictStore({ getDb: () => ({ insert: async () => {} }) });
+    await store.record({ ...verdict, partial: true, unfinished: ['llm_judge'] });
+    await store.record({ ...verdict, partial: true });
+    expect(store.getStats().unfinishedByCheckpoint).toEqual({ agent_input: 1 });
   });
   it('the label store keeps the mark', async () => {
     const insert = vi.fn(async () => {});

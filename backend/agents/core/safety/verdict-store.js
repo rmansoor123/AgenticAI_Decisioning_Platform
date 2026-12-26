@@ -7,6 +7,7 @@
  * Langfuse trace with one span per layer.
  */
 import { PRIVATE_CONTENT_CHECKPOINTS, ALWAYS_PERSIST_CHECKPOINTS } from './constants.js';
+import { judgedAction, uncalibratedLayer } from './verdict-facts.js';
 import { inPrivateScope } from '../private-scope.js';
 
 const RECENT_MAX = 500;
@@ -18,7 +19,7 @@ function modelsOf(v) {
   const named = (v.layers ?? []).filter(l => l.model);
   return {
     ...(named.length ? { models: Object.fromEntries(named.map(l => [l.name, l.model])) } : {}),
-    ...(named.some(l => l.uncalibrated) ? { uncalibrated: true } : {})
+    ...(named.some(uncalibratedLayer) ? { uncalibrated: true } : {})
   };
 }
 
@@ -69,6 +70,7 @@ export class VerdictStore {
       byPolicy: {},
       degraded: 0,
       partial: 0,
+      unfinishedByCheckpoint: {},
       cacheHits: 0,
       late: 0,
       lateByAction: Object.fromEntries(ACTION_KEYS.map(k => [k, 0])),
@@ -126,6 +128,9 @@ export class VerdictStore {
       originalAction: original.action,
       lateAction: late.action,
       triggeredPolicyId: late.triggeredPolicyId,
+      // Codes only (this goes to every client). judgedAction: without the raise of fail-closed policies, when that differs.
+      ...(judgedAction(late) !== late.action ? { judgedAction: judgedAction(late) } : {}),
+      ...(late.unjudged ? { unjudged: true } : {}),
       ...modelsOf(late)
     });
   }
@@ -138,6 +143,7 @@ export class VerdictStore {
     s.byCheckpoint[v.checkpoint] = (s.byCheckpoint[v.checkpoint] || 0) + 1;
     if (v.degraded.length) s.degraded++;
     if (v.partial) s.partial++;
+    if (v.unfinished) s.unfinishedByCheckpoint[v.checkpoint] = (s.unfinishedByCheckpoint[v.checkpoint] || 0) + 1;
     if (v.cacheHit) s.cacheHits++;
     s.costUsd += v.costUsd || 0;
     for (const r of v.policyResults) {
@@ -197,7 +203,7 @@ export class VerdictStore {
       tc.startTrace(traceId, 'SAFETY_ENGINE', { checkpoint: verdict.checkpoint, agentId: verdict.agentId });
       for (const layer of verdict.layers) {
         tc.startSpan(traceId, `layer:${layer.name}`, { policies: layer.policies || [] });
-        tc.endSpan(traceId, `layer:${layer.name}`, { latencyMs: layer.latencyMs, degraded: layer.degraded, costUsd: layer.costUsd, ...(layer.model ? { model: layer.model } : {}), ...(layer.uncalibrated ? { uncalibrated: true } : {}) });
+        tc.endSpan(traceId, `layer:${layer.name}`, { latencyMs: layer.latencyMs, degraded: layer.degraded, costUsd: layer.costUsd, ...(layer.model ? { model: layer.model } : {}), ...(uncalibratedLayer(layer) ? { uncalibrated: true } : {}) });
       }
       Promise.resolve(tc.endTrace(traceId, { action: verdict.action, wouldBeAction: verdict.wouldBeAction, triggeredPolicyId: verdict.triggeredPolicyId })).catch(() => {});
     } catch (err) {

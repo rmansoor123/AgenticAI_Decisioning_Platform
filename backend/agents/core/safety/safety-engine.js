@@ -6,6 +6,7 @@
  * final decision escalated. persist: true stores even an allowed, complete
  * verdict, for callers that keep the verdictId and fetch it later (messages).
  */
+import { uncalibratedLayer } from './verdict-facts.js';
 import { randomUUID, createHash } from 'crypto';
 import { redactPII } from './layers/rules-layer.js';
 import { DEFAULT_BUDGETS_MS, SCAN_CHECKPOINTS, SEVERITY_RANK, actionRank, capByMode, mostSevere, scoreToAction, toText } from './constants.js';
@@ -102,8 +103,9 @@ export class SafetyEngine {
 
   resolve(base, policies, result, { killSwitch, latencyMs, late = false }) {
     // Layers a policy still needed when the time was over (ModelAwareCascade): for a fail-closed policy the same as a failed layer.
-    const unfinished = result.unfinished ?? {};
-    const uncalibrated = new Set((result.layers ?? []).filter(l => l.uncalibrated).map(l => l.name));
+    const unfinished = killSwitch ? {} : (result.unfinished ?? {});
+    const uncalibrated = new Set((result.layers ?? []).filter(uncalibratedLayer).map(l => l.name));
+    const unjudged = new Set([...(result.layers ?? []).flatMap(l => l.unjudged ?? []), ...(late ? Object.keys(unfinished) : [])]);
     const policyResults = policies.map(p => {
       const st = result.perPolicy[p.policyId] || { score: 0, evidence: [], layerScores: {} };
       const wouldBe = scoreToAction(st.score, p.thresholds);
@@ -129,7 +131,8 @@ export class SafetyEngine {
         failClosed,
         layerScores: st.layerScores,
         evidence: (st.evidence || []).slice(0, 10).map(redactEvidence),
-        ...(Object.keys(st.layerScores).some(l => uncalibrated.has(l)) ? { uncalibrated: true } : {})
+        ...(Object.keys(st.layerScores).some(l => uncalibrated.has(l)) ? { uncalibrated: true } : {}),
+        ...(unjudged.has(p.policyId) && capByMode('block', effectiveMode) !== 'allow' ? { unjudged: true } : {})
       };
     });
 
@@ -154,6 +157,8 @@ export class SafetyEngine {
       degraded: result.degraded,
       partial: result.partial,
       ...(Object.keys(unfinished).length ? { unfinished: [...new Set(Object.values(unfinished).flat())] } : {}),
+      ...(result.decided ? { decided: true } : {}),
+      ...(policyResults.some(r => r.unjudged) ? { unjudged: true } : {}),
       cacheHit: result.cacheHit || false,
       quarantined,
       killSwitch,

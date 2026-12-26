@@ -29,6 +29,7 @@ export function registerApprovalCaseSubscriber({ eventBus, getDb }) {
       agentId: event.agentId,
       verdictId: event.verdictId || null,
       reason: event.reason,
+      ...(event.noFinding === true ? { noFinding: true } : {}),
       createdAt: new Date().toISOString()
     };
     try {

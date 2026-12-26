@@ -42,6 +42,9 @@ export class ModerationLayer {
 
   _standInNow() { return !this.client || Boolean(localFallback()?.moderation.peek().local); }
 
+  /** Is Llama Guard asked now, or could it be (OpenAI is due for a recheck)? */
+  answersLocally() { return Boolean(this.standIn) && (this._standInNow() || Boolean(localFallback()?.moderation.peek().recheckDue)); }
+
   /** Part of the verdict-cache key; null while only OpenAI can answer. */
   cacheTag() {
     if (!localFallback()) return null;
@@ -121,15 +124,17 @@ export class ModerationLayer {
       found = parseLlamaGuard(response.choices?.[0]?.message?.content).categories;
     }
     let open = null;
+    const unjudged = [];
+    const leave = (policy) => unjudged.push(policy.policyId);
     for (const policy of relevant) {
       const hits = policy.moderationCategories.flatMap(c => (LLAMA_GUARD_FOR[c] || []).filter(s => found.includes(s)).map(s => `${c} (${s})`));
-      if (!hits.length && !policy.moderationCategories.every(c => LLAMA_GUARD_FOR[c])) { open = 'no_local_counterpart'; continue; }
-      if (!hits.length && text.length > STAND_IN_MAX_CHARS) { open ??= 'local_too_long'; continue; }
+      if (!hits.length && !policy.moderationCategories.every(c => LLAMA_GUARD_FOR[c])) { open = 'no_local_counterpart'; leave(policy); continue; }
+      if (!hits.length && text.length > STAND_IN_MAX_CHARS) { open ??= 'local_too_long'; leave(policy); continue; }
       scores[policy.policyId] = hits.length ? 0.95 : 0;   // the values of the Llama Guard layer
       certain[policy.policyId] = hits.length > 0;
       evidence[policy.policyId] = hits.map(h => ({ reason: `moderation by ${this.standIn.model}: ${h}` }));
     }
-    return { scores, certain, evidence, model: this.standIn.model, uncalibrated: true, ...(open ? { unavailable: open } : {}) };
+    return { scores, certain, evidence, model: this.standIn.model, uncalibrated: true, ...(open ? { unavailable: open, unjudged } : {}) };
   }
 }
 

@@ -8,12 +8,15 @@
  * message, counts against the role that sent it. Three in 24 h for either role
  * restrict the conversation (no links/attachments); a seller risk event is
  * raised only when the seller's own messages reached the threshold.
- * Restrictions expire when the restricting role drops below the threshold in
+ * Only what a check found counts: not a message still waiting for its check, and not a hold that a
+ * fail-closed policy asked for because its check failed. A held message whose late check failed at the
+ * local model goes to a human. Restrictions expire when the restricting role drops below the threshold in
  * the trailing 24 h, can be lifted by an admin, and the restricted-conversation
  * pre-filter is skipped while the safety kill switch is on.
  */
 import { createHash } from 'crypto';
 import { MessagingError } from './errors.js';
+import { judgedAction } from '../../../agents/core/safety/verdict-facts.js';
 
 export { MessagingError };
 
@@ -193,7 +196,8 @@ export class MessagingService {
 
   decide(verdict, { triggeredPolicyId = verdict.triggeredPolicyId } = {}) {
     const results = verdict.policyResults || [];
-    if (verdict.partial && results.some(r => ENFORCING.has(r.effectiveMode))) return { state: 'held', holdReason: 'pending_safety_check' };
+    // `decided`: only shadow policies are still open, and a slow local model checks them.
+    if (verdict.partial && !verdict.decided && results.some(r => ENFORCING.has(r.effectiveMode))) return { state: 'held', holdReason: 'pending_safety_check' };
     const triggered = results.find(r => r.policyId === triggeredPolicyId);
     const name = this._nameOf(triggeredPolicyId, triggered?.name);
     switch (verdict.action) {
@@ -225,7 +229,8 @@ export class MessagingService {
     };
     if (outcome.safety) patch.safety = outcome.safety;
     if (resolvedBy) patch.resolvedBy = resolvedBy;
-    const counts = Boolean(verdict && COUNTED.has(verdict.action) && !message.flagCounted);
+    const pending = outcome.holdReason === 'pending_safety_check';   // the late verdict counts, once
+    const counts = Boolean(verdict && !pending && COUNTED.has(verdict.judgedAction ?? judgedAction(verdict)) && !message.flagCounted);
     if (counts) patch.flagCounted = true;
 
     if (outcome.state === 'held' && outcome.holdReason === 'review' && !(await this._openCase(conv, message, verdict))) {
@@ -234,7 +239,7 @@ export class MessagingService {
     const saved = await this.store.updateMessage(message.messageId, patch);
 
     if (counts) await this._withLock(conv.conversationId, () => this._trackFlags(conv, saved.senderRole, { counted: true }));
-    else if (verdict) await this._withLock(conv.conversationId, () => this._trackFlags(conv, saved.senderRole, { counted: false, verdict }));
+    else if (verdict && !pending) await this._withLock(conv.conversationId, () => this._trackFlags(conv, saved.senderRole, { counted: false, verdict }));
     // Broadcast payloads carry no sender, verdict, hold reason or body (clients refetch through the projection).
     this.eventBus?.publish(`message:${outcome.state}`, { messageId: saved.messageId, conversationId: conv.conversationId, deliveryState: saved.deliveryState });
     return saved;
@@ -277,7 +282,17 @@ export class MessagingService {
     }
   }
 
-  async onLateVerdict({ verdictId, lateAction, triggeredPolicyId = null }) {
+  /** The stored verdict. The late event can come before the late verdict is written: read once more if it is missing or partial. */
+  async _finalVerdict(verdictId) {
+    if (!this.getVerdict) return null;
+    const read = async () => { try { return await this.getVerdict(verdictId); } catch { return null; } };
+    const stored = await read();
+    if (stored && !stored.partial) return stored;
+    await this.sleep(this.lateVerdictRetryMs);
+    return (await read()) ?? stored;
+  }
+
+  async onLateVerdict({ verdictId, lateAction, triggeredPolicyId = null, judgedAction: judged = null, unjudged = false }) {
     const found = await this.store.findByVerdictId(verdictId);
     if (!found) return;
     return this._withLock(`msg:${found.messageId}`, async () => {
@@ -287,13 +302,7 @@ export class MessagingService {
         // Not held (e.g. shadow policies finishing in the background): the final verdict feeds the sampled review stream.
         if (this.sampler && this.getVerdict) {
           try {
-            const read = async () => { try { return await this.getVerdict(verdictId); } catch { return null; } };
-            let final = await read();
-            // The late event can race the verdict store write: re-read once if it is missing or partial.
-            if (!final || final.partial) {
-              await this.sleep(this.lateVerdictRetryMs);
-              final = (await read()) ?? final;
-            }
+            const final = await this._finalVerdict(verdictId);
             const conv = final ? await this.store.getConversation(message.conversationId) : null;
             if (conv) this._sample(conv, message, final);
           } catch (err) {
@@ -304,11 +313,17 @@ export class MessagingService {
       }
       if (message.holdReason !== 'pending_safety_check') return;
       const conv = await this.store.getConversation(message.conversationId);
-      let stored = null;
-      if (this.getVerdict) { try { stored = await this.getVerdict(verdictId); } catch { stored = null; } }
+      const stored = await this._finalVerdict(verdictId);
+      const final = stored && !stored.partial ? stored : null;
       const policyId = triggeredPolicyId ?? stored?.triggeredPolicyId ?? null;
-      const late = { ...(stored || {}), verdictId, action: lateAction, partial: false, triggeredPolicyId: policyId, policyResults: stored?.policyResults || [] };
-      return this._finish(conv, message, late, this.decide(late, { triggeredPolicyId: policyId }));
+      const late = {
+        ...(stored || {}), verdictId, action: lateAction, partial: false, triggeredPolicyId: policyId, policyResults: stored?.policyResults || [],
+        judgedAction: judged ?? (final ? judgedAction({ ...final, action: lateAction }) : lateAction),
+        unjudged: unjudged || final?.unjudged === true
+      };
+      const outcome = this.decide(late, { triggeredPolicyId: policyId });
+      // Its check failed at the local model: a human decides, whatever the fail mode says.
+      return this._finish(conv, message, late, late.unjudged && outcome.state === 'delivered' ? { state: 'held', holdReason: 'review' } : outcome);
     });
   }
 

@@ -292,7 +292,8 @@ export async function initSafety({ getDb, packs = [] }) {
 
   const cascade = new ModelAwareCascade({
     layers,
-    answersLocally: () => layers.some(l => l.name === 'llm_judge' && l.client.plan?.(l.model).local),
+    // Also when OpenAI is only due for a recheck: that call may end at the local model.
+    answersLocally: () => layers.some(l => { const plan = l.name === 'llm_judge' && l.client.plan?.(l.model); return plan && (plan.local || plan.recheckDue); }),
     cache: new VerdictCache({
       redisProvider,
       ttlSeconds: Number(process.env.SAFETY_CACHE_TTL_SECONDS || 86400)

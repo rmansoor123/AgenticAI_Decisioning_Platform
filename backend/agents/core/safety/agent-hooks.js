@@ -4,6 +4,7 @@
  * few lines that call one of these methods; all policy logic lives in the
  * engine and gatekeeper.
  */
+import { hasNoFinding } from './verdict-facts.js';
 import { createHash } from 'crypto';
 import { TRUST, actionRank, toText } from './constants.js';
 import { tierOf } from './containment/action-tiers.js';
@@ -194,7 +195,9 @@ export class AgentSafetyHooks {
         entityId: input.payoutId || input.listingId || input.transactionId || input.caseId || input.entityId || null,
         entityType: input.type || null,
         riskScore: thought.result?.overallRisk?.score ?? thought.result?.riskScore ?? 0,
-        reasoning: reasoning.slice(0, 2000)
+        reasoning: reasoning.slice(0, 2000),
+        // Only a missing check asks for the human: the case says nothing about the seller.
+        ...(!decision.requiresHumanApproval && !decision.enforcedAction && hasNoFinding(verdict) ? { noFinding: true } : {})
       };
       // Private scope (core private-scope.js): the open bus gets codes only — no ids, no entity type, no free text.
       this.eventBus?.publish('safety:approval:required', inPrivateScope()

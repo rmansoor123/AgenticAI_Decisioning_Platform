@@ -7,6 +7,7 @@
  * only on request, through the existing safety:label:recorded path (MessagingService.onLabel). Nothing here changes a
  * policy or containment mode, and AutoDemoter ignores appeal labels.
  */
+import { isUncalibrated } from '../../../agents/core/safety/verdict-facts.js';
 import { randomBytes } from 'crypto';
 import { redactPII } from '../../../agents/core/safety/layers/rules-layer.js';
 import { notifyAudit } from '../../../agents/core/safety/governance/notify.js';
@@ -174,7 +175,7 @@ export class AppealService {
       const runTag = idt?.simulated === true ? { runId: idt.runId ?? null, simulated: true } : {};
       label = await this.labelStore.add({
         verdictId: appeal.verdictId ?? null, caseId: prior.caseId ?? appeal.caseId ?? null, policyId: appeal.policyId, policyVersion: pr?.version ?? null,
-        label: OUTCOMES[outcome], predicted: pr ? pr.wouldBe !== 'allow' : true, uncalibrated: pr?.uncalibrated === true, checkpoint: appeal.checkpoint ?? null,
+        label: OUTCOMES[outcome], predicted: pr ? pr.wouldBe !== 'allow' : true, uncalibrated: isUncalibrated(verdict, pr), checkpoint: appeal.checkpoint ?? null,
         reviewer: reviewer.reviewerId, source: APPEAL_LABEL_SOURCE, note: `appeal ${appealId}`, ...runTag
       });
     }
