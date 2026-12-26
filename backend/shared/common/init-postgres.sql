@@ -1042,3 +1042,13 @@ CREATE TABLE IF NOT EXISTS buyer_checks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ
 );
+
+-- 037: buyer risk B2, indexes for the facts about buyers and returns
+CREATE INDEX IF NOT EXISTS idx_transactions_buyer ON transactions ((data->>'buyerId'), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_order ON transactions ((data->>'orderId'));
+CREATE INDEX IF NOT EXISTS idx_transactions_original ON transactions ((data->>'originalTransactionId'));
+CREATE INDEX IF NOT EXISTS idx_shipments_order ON shipments ((data->>'orderId'));
+CREATE INDEX IF NOT EXISTS idx_shipments_transaction ON shipments ((data->>'transactionId'));
+CREATE INDEX IF NOT EXISTS idx_returns_order ON returns ((data->>'orderId'));
+CREATE INDEX IF NOT EXISTS idx_returns_transaction ON returns ((data->>'transactionId'));
+CREATE INDEX IF NOT EXISTS idx_returns_buyer ON returns ((data->>'buyerId'), created_at DESC);
