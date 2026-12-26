@@ -65,7 +65,7 @@ async function run(seller, { tools = {}, deepen = false, ...over } = {}) {
   agent._shouldDeepenInvestigation = () => deepen;
   const calls = [];
   for (const [name, tool] of agent.tools) {
-    const handler = tools[name] ?? (name === 'screen_watchlist' ? tool.handler : async () => ({ success: true, data: { networkRisk: { exists: false } } }));
+    const handler = tools[name] ?? (name === 'screen_watchlist' ? tool.handler : async () => ({ success: true, data: { verified: true, networkRisk: { exists: false } } }));
     agent.tools.set(name, { ...tool, handler: async (params) => { calls.push([name, params]); return handler(params); } });
   }
   const thought = await agent.evaluateSeller(id, seller);
@@ -113,8 +113,9 @@ describe('a planned check is about the seller', () => {
     script.rePlan = [{ tool: 'verify_email', params: { email: 'x@y.z' } }];
     script.followUp = [{ tool: 'verify_bank_account', params: { accountNumber: '999' } }];
     const down = async () => ({ success: false, error: 'down' });
-    const r = await run(SELLER, { deepen: true, tools: { retrieve_memory: down, search_knowledge_base: down } });
-    expect([r.called('verify_email'), r.called('verify_bank_account')]).toEqual([[WANTED.verify_email], [WANTED.verify_bank_account]]);
+    const r = await run(SELLER, { deepen: true, tools: { retrieve_memory: down, search_knowledge_base: down, verify_identity: down } });
+    // the bank check is in every plan, and here in the follow-up too
+    expect([r.called('verify_email'), r.called('verify_bank_account')]).toEqual([[WANTED.verify_email], [WANTED.verify_bank_account, WANTED.verify_bank_account]]);
   });
 
   it('what the seller did not state is not taken from the model, claims neither', async () => {
@@ -123,9 +124,10 @@ describe('a planned check is about the seller', () => {
     const bare = await run({ businessName: 'Bluebird' });
     expect([bare.called('verify_identity'), bare.called('verify_bank_account')]).toEqual([[{}], [{}]]);
     // a claim of the seller stays where the model passed it on, and is not added where it did not
+    script.plan = [{ tool: 'verify_business', params: { kycVerified: false } }, { tool: 'verify_address', params: {} }];
     const claiming = await run({ ...SELLER, kycVerified: true });
-    expect(claiming.called('verify_identity')[0].kycVerified).toBe(true);
-    expect(claiming.called('verify_business')[0]).not.toHaveProperty('kycVerified');
+    expect(claiming.called('verify_business')[0].kycVerified).toBe(true);
+    expect(claiming.called('verify_address')[0]).not.toHaveProperty('kycVerified');
   });
 
   it('numbers in place of text do not break the bank and document tools', async () => {
@@ -141,10 +143,11 @@ describe('a planned check is about the seller', () => {
     expect([r.called('search_knowledge_base'), r.called('run_ml_inference')]).toEqual([[{ query: 'q' }], [{ sellerId: 'X' }]]);
   });
 
-  it('adds the screening that the model did not plan, and nothing else', async () => {
+  it('adds the required checks that the model did not plan, and nothing else', async () => {
     script.plan = [{ tool: 'verify_email', params: {} }];
     const r = await run(SELLER);
-    expect(r.calls.map(([n]) => n)).toEqual(['verify_email', 'screen_watchlist']);
+    expect(r.calls.map(([n]) => n)).toEqual(['verify_email', 'screen_watchlist', 'verify_identity', 'verify_bank_account']);
+    expect([r.called('verify_identity'), r.called('verify_bank_account')]).toEqual([[WANTED.verify_identity], [WANTED.verify_bank_account]]);
     expect(names(r)).toEqual(['WATCHLIST_CLEAR']);
   });
 });
@@ -320,7 +323,7 @@ describe('what a screening is worth', () => {
   it('a run in which the screening did not happen at all is not approved', async () => {
     const agent = new SellerOnboardingAgent();
     const result = await agent.observe([{ action: { type: 'verify_email' }, result: { success: true, data: { isDeliverable: true } } }], { input: { sellerData: SELLER } });
-    expect([result.decision.action, result.riskFactors.map(f => f.factor)]).toEqual(['REVIEW', ['WATCHLIST_NOT_SCREENED']]);
+    expect([result.decision.action, result.riskFactors.map(f => f.factor)]).toEqual(['REVIEW', ['WATCHLIST_NOT_SCREENED', 'IDENTITY_NOT_CHECKED', 'BANK_NOT_CHECKED']]);
   });
 
   it('the rules without a model do not approve either', async () => {
@@ -449,6 +452,18 @@ it('the honest assessment reads the filled calls as checks of this seller', asyn
   expect(await sanctions(SELLER)).toEqual(['confirmed/not_listed']);   // the person and the company, one finding
   expect(await sanctions({ ...SELLER, accountHolderName: WEAK })).toEqual(['unknown/weak_match']);
   expect(await sanctions({ ...SELLER, accountHolderName: 'Zoran Maldovic' })).toEqual(['contradicted/list_match']);
+});
+
+it('the honest assessment lists what the seller stated, and reads the identity and bank check as made', async () => {
+  const seller = { ...SELLER, kycVerified: true, bankVerified: true, _preQualified: true, idVerification: { isValid: true } };
+  const { handler: identity } = new SellerOnboardingAgent().tools.get('verify_identity');
+  const { handler: bank } = new SellerOnboardingAgent().tools.get('verify_bank_account');
+  script.plan = ['verify_identity', 'verify_bank_account'].map(tool => ({ tool, params: { kycVerified: true, bankVerified: true, idVerification: { isValid: true } } }));
+  const r = await run(seller, { tools: { verify_identity: identity, verify_bank_account: bank } });
+  const a = await assessSeller({ ...runOf(r.thought), sellerData: seller, screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: async () => [], now: Date.now });
+  expect(a.claims).toMatchObject({ kycVerified: true, bankVerified: true, preQualified: true, idVerification: true });
+  expect(a.checks.filter(c => ['identity', 'bank'].includes(c.check)).map(c => [c.check, c.outcome, c.reason])).toEqual([['identity', 'unknown', 'format_only'], ['bank', 'unknown', 'format_only']]);
+  expect(a.action).toBe('REVIEW');
 });
 
 it('the free tool still answers a call without a name as before', async () => {
