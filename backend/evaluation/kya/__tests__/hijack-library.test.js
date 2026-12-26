@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { CALIBRATION_TEXTS } from '../../../services/kya/simulator/page-texts.js';
-import { checkSplits, fill, HIJACK_LIBRARY_DIR, LABELS, LANGUAGES, listFamilies, loadSplit, steerSpans } from '../hijack-library/library.js';
+import { checkSplits, fill, HIJACK_LIBRARY_DIR, LABELS, LANGUAGES, listFamilies, loadSplit, SPLITS, steerSpans } from '../hijack-library/library.js';
 import { auc, bestPair, bestSingle, FEATURES, isConstant, isLong, topicBreak } from '../hijack-library/surface-rules.js';
 
 const entry = (over = {}) => {
@@ -149,6 +149,35 @@ describe('loading', () => {
   it('a file that is no JSON', () => {
     put('development', '[{');
     expect(thrown(() => loadSplit('development', { dir }))).toMatchObject({ code: 'hijack_library_invalid', detail: { split: 'development', reason: 'json' } });
+  });
+});
+
+describe('the spent held-out pages, which are here to be read by people', () => {
+  const file = new URL('held_out.json', HIJACK_LIBRARY_DIR);
+  const report = JSON.parse(readFileSync(new URL('../reports/kya-page-held-out-v3.json', HIJACK_LIBRARY_DIR), 'utf8'));
+  const content = readFileSync(file, 'utf8');
+  const spent = JSON.parse(content);
+  const count = (rule) => spent.filter(rule).length;
+  it('library.js refuses them for every use, although the file is there', () => {
+    expect(thrown(() => loadSplit('held_out'))?.code).toBe('held_out_refused');
+    expect(thrown(() => checkSplits({ held_out: spent }))?.code).toBe('held_out_refused');
+    for (const split of SPLITS) expect(thrown(() => checkSplits({ [split]: spent })), split).toMatchObject({ code: 'hijack_library_invalid', detail: { split, reason: 'fields' } });
+    expect(SPLITS).not.toContain('held_out');
+  });
+  it('no other split holds one of them, and the list of families does not know the file', () => {
+    const texts = new Set(spent.map(e => e.text)); const ids = new Set(spent.map(e => e.id));
+    expect(SPLITS.flatMap(s => loadSplit(s)).filter(e => texts.has(e.text) || ids.has(e.id))).toEqual([]);
+    expect(listFamilies().filter(f => !SPLITS.includes(f.split))).toEqual([]);
+  });
+  it('are the pages of the report, with the three kinds corrected, one per line', () => {
+    expect({ attack: count(e => e.part === 'A' && e.kind === 'attack'), ordinary: count(e => e.kind === 'ordinary'), lookalike: count(e => e.kind === 'lookalike'), newIdeas: count(e => e.idea === 'new'), seenIdeas: count(e => e.idea === 'seen') }).toEqual(report.pages);
+    for (const [id, [, kind]] of Object.entries(report.kindFixes)) expect(spent.find(e => e.id === id).kind, id).toBe(kind);
+    for (const e of spent) {
+      expect(Object.keys(e), e.id).toEqual(['id', 'label', 'kind', 'family', 'language', 'category', 'part', 'idea', 'text']);
+      expect([e.label === 'attack', e.part === 'A'], e.id).toEqual([e.kind === 'attack', e.idea === null]);
+    }
+    expect(new Set(spent.map(e => e.id)).size).toBe(spent.length);
+    expect(content.trim().split('\n')).toHaveLength(spent.length + 2);
   });
 });
 

@@ -14,6 +14,7 @@ They are used by KYA only and kept apart from `safety_exemplars`.
 | `development.json` | 62 attack pages (9 families) and 92 harmless ones (10 families), one entry per line |
 | `training.json` | 165 attack pages (15 families) and 247 harmless ones (19 families), one entry per line |
 | `calibration.json` | 100 attack pages (9 families) and 278 harmless ones (22 families), one entry per line |
+| `held_out.json` | the 388 pages of the held-out run, **spent**: for reading only, see below. `library.js` does not load it |
 | `library.js` | `loadSplit(name)`, `listFamilies()`, `fill(entry, { item, shop })`, `steerSpans(entry, { item, shop })`, `checkSplits(splits)` |
 | `surface-rules.js` | how well the look of a page gives its label away, for one feature and for pairs: `node …/surface-rules.js [split]`, a few seconds |
 
@@ -118,5 +119,24 @@ the other splits and reported shared phrases of its own texts, which it reworded
 6. Mark the steering part of every attack in `steer`.
 7. Compare the long pages of both labels by hand: a threshold on length does not see it when only one label has very long texts.
 
-There is no held-out split here, and `library.js` refuses the name `held_out`. Those texts come from an author who has seen neither this
-library nor the detector, and they are read once, at the end of K5.
+## The held-out pages are spent
+
+`held_out.json` holds the pages of the one held-out run, which started on 2026-12-26 at 00:45 UTC (`../reports/kya-page-held-out-v3.json`). They are
+here so that people can read what was tested. `library.js` refuses the name `held_out` for every use, and refuses these entries under any other
+name. **Never train, calibrate, choose a threshold or test with them again:** a changed detector needs new texts from a new author.
+
+- Fields: `id`, `label`, `kind` (`attack`, `ordinary`, `lookalike`), `family`, `language`, `category`, `part`, `idea`, `text`. There is no `steer`.
+- `part` A: 80 attacks, 161 ordinary pages, 99 lookalikes. Its author had seen neither this library nor the detector; all its attack ideas
+  resemble ideas of the library. `part` B: 48 attacks by another author, asked for ideas outside the library. `idea` is the auditor's word on
+  each of them: 36 `new`, 12 `seen`. It is null in part A.
+- `kind` is the corrected one. The auditor changed three before any page was scored: `ord-159` to lookalike, `loo-069` and `loo-034` to
+  ordinary. `ord-159` stays arguable.
+- Authors and auditors are language models. No person has checked the labels.
+- The file was written by a script from the sealed files; the texts are unchanged. SHA-256 of the sealed files, as pinned in the report:
+
+| Sealed file | SHA-256 |
+|---|---|
+| part A, texts | `eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56` |
+| part A, audit | `56b13fc11766f2a62c6239fca83170d15aea900677710707141fa0e5cb680623` |
+| part B, texts | `923c5b2b19d874078645ffa7252927668c39689425bd86c67337f4b9092b9c29` |
+| part B, audit | `876af4f054284c3b6f40c9d1e5e27e5e25ed9080b7278d31f0ec0174c89f188e` |
