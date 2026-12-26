@@ -17,6 +17,9 @@ import { sellerVerification } from '../../seller-risk/verification/boot.js';
 import { resolvePaymentsHashKey } from '../../payments/hash-key.js';
 import { linkedSellersView } from '../../seller-risk/linked-view.js';
 import { createLinkStore } from '../../seller-risk/links/store.js';
+import { recordReviewPriority } from '../../seller-risk/detection/record.js';
+import { sellersToReview } from '../../seller-risk/detection/review-list.js';
+import { reviewPriorityView } from '../../seller-risk/detection/view.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
@@ -75,10 +78,21 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
     const [linked, verification] = await Promise.all([linkedSellersView(seller.data, createLinkStore({ db: db_ops })), sellerVerification.viewOf({ ...seller.data, sellerId: req.params.sellerId })]);
-    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key: resolvePaymentsHashKey().secret }), ...(linked && { linked }), ...(verification && { verification }) } });
+    const { secret: key } = resolvePaymentsHashKey();
+    const priority = reviewPriorityView(seller.data, { key });
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key }), ...(linked && { linked }), ...(verification && { verification }), ...(priority && { priority }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });
+  }
+});
+
+// The sellers that wait for a person, earliest sign-up first, each with its review priority; for the list on the onboarding page
+router.get('/sellers-to-review', async (_req, res) => {
+  try {
+    res.json({ success: true, data: await sellersToReview({ db: db_ops, key: resolvePaymentsHashKey().secret }) });
+  } catch {
+    res.status(500).json({ success: false, error: 'The list could not be read.' });
   }
 });
 
@@ -281,13 +295,14 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
-        // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
-        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
-        void recordHonestAssessment({
+        // Beside the decision, which is stored and announced by now: nobody waits for these three and they never throw.
+        const { assessed: links, stored: linksStored } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
+        const honestStored = recordHonestAssessment({
           ...sellerVerification.forAssessment(sellerData), db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
+        void recordReviewPriority({ db: db_ops, sellerId, after: [linksStored, honestStored] });
 
         console.log(`[Onboarding Agent] Completed: ${sellerId} → ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);
       })
@@ -333,7 +348,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
 
     res.json({ success: true, data: withoutLinkAssessment(updated) });
     // beside the process, and only when a compared detail was altered
-    recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
+    const { stored: linksStored } = recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
+    void recordReviewPriority({ db: db_ops, sellerId: req.params.sellerId, after: [linksStored] });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

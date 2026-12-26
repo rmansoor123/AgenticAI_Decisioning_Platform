@@ -9,6 +9,7 @@ import { isIsoTs } from '../../agents/core/account-security/fields.js';
 import { assessSeller, onPostgres, withLimit, LIMIT_MS } from './assess.js';
 import { checkResult } from './checks/result.js';
 import { honestDecision, honestDecisionV2, linkAnswerOf, LINKS_BEFORE } from './decision.js';
+import { recordReviewPriority } from './detection/record.js';
 import { coded } from './verification/http.js';
 import { assessedWith } from './verification/outside.js';
 
@@ -39,6 +40,8 @@ export async function recordHonestAssessment({ db, sellerId, evaluatedAt, isPost
 const RENEW = `UPDATE sellers SET data = jsonb_set(data, '{honestAssessment}', ?::jsonb, true)
   WHERE seller_id = ? AND data->'honestAssessment' = ?::jsonb`;
 const RENEW_TRIES = 5;
+/** The review priority after a renewal gets this long, far less than the service gives the whole renewal: a slow one must not make it fail. */
+export const PRIORITY_LIMIT_MS = 2_000;
 /** So long after the decision of a run its honest assessment can still be on its way to the row. */
 const ON_ITS_WAY_MS = 60_000;
 
@@ -68,12 +71,13 @@ function hasMore(next, held) {
 
 /**
  * Makes the stored honest decision again, with the results of the outside checks and the links as they are now. `at` stays: it is the time
- * of the other checks. Nothing but this field is written. May be called twice, also at the same moment.
+ * of the other checks. Beside this field only the review priority is made again, which
+ * is waited for, because the command ends its process afterwards; when that fails the renewal stands. May be called twice, also at the same moment.
  * @param {object} run db: db_ops of the factory; answersFor: of the verification service, rejects when it could not read them; onlyMissing: writes only when
  *   the stored assessment lacks an answer; isLook: writes nothing and says 'lacking' instead of 'renewed'; key: `secret` of resolvePaymentsHashKey
  * @returns {Promise<'renewed'|'lacking'|'unchanged'|'no_assessment'|'seller_missing'>} rejects with a code when it has to be tried again
  */
-export async function renewHonestAssessment({ db, sellerId, answersFor, key, onlyMissing = false, isLook = false, now = Date.now, isPostgres = onPostgres }) {
+export async function renewHonestAssessment({ db, sellerId, answersFor, key, onlyMissing = false, isLook = false, now = Date.now, isPostgres = onPostgres, priorityLimitMs = PRIORITY_LIMIT_MS }) {
   if (!isPostgres()) throw coded('not_postgres');
   for (let turn = 0; turn < RENEW_TRIES; turn++) {
     const seller = (await db.getById('sellers', 'seller_id', sellerId))?.data;
@@ -89,7 +93,10 @@ export async function renewHonestAssessment({ db, sellerId, answersFor, key, onl
     if (onlyMissing ? !hasMore(next, held) : isIsoTs(renewedAt) && isDeepStrictEqual(next, held)) return 'unchanged';
     if (isLook) return 'lacking';
     const said = await db.run(RENEW, [JSON.stringify({ ...next, renewedAt: new Date(now()).toISOString() }), sellerId, JSON.stringify(stored)]);
-    if (said?.changes === 1) return 'renewed';
+    if (said?.changes === 1) {
+      await recordReviewPriority({ db, sellerId, now, isPostgres, limitMs: priorityLimitMs });
+      return 'renewed';
+    }
   }
   throw coded('assessment_changed');
 }

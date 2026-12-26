@@ -2,7 +2,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { assessSeller } from '../../assess.js';
 import { checkResult, unknownResult } from '../../checks/result.js';
-import { renewHonestAssessment } from '../../record.js';
+import { reviewPriorityView } from '../../detection/view.js';
+import { PRIORITY_LIMIT_MS, renewHonestAssessment } from '../../record.js';
 import { honestAssessmentView } from '../../view.js';
 import { sellerDb } from './helpers/seller-db.js';
 
@@ -30,7 +31,7 @@ describe('renewHonestAssessment', () => {
     const s = await setup();
     const { honestAssessment: before, ...rest } = structuredClone(s.row());
     expect(await s.renew()).toBe('renewed');
-    const { honestAssessment: after, ...restAfter } = s.row();
+    const { honestAssessment: after, reviewPriority: _made, ...restAfter } = s.row();
     expect(restAfter).toEqual(rest);
     expect(after).toMatchObject({ at: before.at, renewedAt: '2026-12-26T15:00:00.000Z', claims: before.claims, duplicates: before.duplicates });
     expect(checksOf(after, 'identity')).toEqual(['confirmed/verified']);
@@ -132,6 +133,50 @@ describe('renewHonestAssessment', () => {
   it('a stored answer that failed at the provider is no failure of the renewal', async () => {
     const s = await setup({ results: [unknownResult('identity', 'unavailable', { checkedAt: AT }), notRun('bank')] });
     expect(await s.renew()).toBe('renewed');
+  });
+});
+
+describe('the review priority', () => {
+  const priorityOf = (s) => reviewPriorityView(s.row(), { key: KEY });
+  it('is there when the renewal is told, made from the renewed assessment', async () => {
+    const s = await setup({ results: [against('identity'), confirmed('bank')] });
+    expect(await s.renew()).toBe('renewed');
+    // read at once: the command ends the process as soon as it knows the answer
+    expect(s.row().reviewPriority.madeFrom.checks.renewedAt).toBe(s.row().honestAssessment.renewedAt);
+    expect(priorityOf(s)).toMatchObject({ state: 'current', answered: 2 });
+    s.results = [confirmed('identity'), confirmed('bank')];
+    s.clock += 1000;
+    await s.renew();
+    expect(priorityOf(s)).toMatchObject({ state: 'current', reasons: [{ code: 'bank_confirmed' }, { code: 'identity_confirmed' }] });
+  });
+  it('that cannot be made changes nothing about the renewal, and the log has a code only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await setup();
+    s.hooks.onPriority = () => { throw Object.assign(new Error('Ann Invented'), { code: '57P01' }); };
+    expect(await s.renew()).toBe('renewed');
+    expect(warn.mock.calls).toEqual([['[ReviewPriority] not recorded:', '57P01']]);
+    expect(s.row()).not.toHaveProperty('reviewPriority');
+    warn.mockRestore();
+  });
+  it('that hangs is given up long before the limit of the renewal, and is not written afterwards', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await setup();
+    let reads = 0, free;
+    s.hooks.onRead = () => (++reads === 2 ? new Promise(r => { free = r; }) : undefined);
+    const start = performance.now();
+    expect(await s.renew({ priorityLimitMs: 30 })).toBe('renewed');
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(warn.mock.calls).toEqual([['[ReviewPriority] not recorded:', 'timeout']]);
+    free();
+    await new Promise(r => setTimeout(r, 10));
+    expect(s.row()).not.toHaveProperty('reviewPriority');
+    expect(PRIORITY_LIMIT_MS).toBeLessThanOrEqual(2500);   // the service gives a renewal 10 s in all
+    warn.mockRestore();
+  });
+  it('is not touched when nothing was renewed or only looked', async () => {
+    const s = await setup();
+    expect(await s.renew({ isLook: true, onlyMissing: true })).toBe('lacking');
+    expect(s.row()).not.toHaveProperty('reviewPriority');
   });
 });
 

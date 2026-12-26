@@ -11,6 +11,7 @@ import Block from './Block'
 import LinkedSellers from './LinkedSellers'
 import OutsideChecks from './OutsideChecks'
 import { hasAnswer } from './linkedSellersFormat'
+import ReviewPriority from './ReviewPriority'
 import {
   ALL_CONFIRMED, CLAIMS_NOTE, EFFECT_NOTE, NOT_STORED, NO_ASSESSMENT, NO_DECISION, NO_PROOF, OUTCOMES_NOTE, OUTCOME_CLASS, OUTCOME_TEXT, SIMULATED_NOTE, UNREADABLE,
   basisText, checkText, claimLines, companyText, duplicatesText, honestText, presentText, sellerHref, sharedText, sourceText, statusText, whyText
@@ -119,7 +120,7 @@ export default function HonestAssessment({ sellerId }) {
       <h3 id={title} className="text-base font-semibold text-white">Honest assessment at onboarding</h3>
       <KyaLoadError error={error} stale={Boolean(data)} busy={loading} onRetry={reload} />
       {!data && !error && <p className="text-gray-500">Loading…</p>}
-      {data && (data.notStored ? <p className="text-gray-400">{NOT_STORED}</p> : <Assessment data={data} />)}
+      {data && (data.notStored ? <p className="text-gray-400">{NOT_STORED}</p> : <><ReviewPriority priority={data.priority} status={data.status} /><Assessment data={data} /></>)}
     </section>
   )
 }

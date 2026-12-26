@@ -37,6 +37,7 @@ vi.mock('../../seller-risk/record.js', async (original) => {
   } };
 });
 vi.mock('../../seller-risk/links/record.js', () => ({ recordLinkAssessment: () => ({}), saveAtSignUp: async () => {} })); // see link-assessment-route.test.js
+vi.mock('../../seller-risk/detection/record.js', () => ({ recordReviewPriority: async () => {} })); // see review-priority-route.test.js
 const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
 const { RefStore } = await import('../../../agents/core/safety/containment/quarantined-reader.js');
 const { sellerVerification } = await import('../../seller-risk/verification/boot.js');
