@@ -3,6 +3,9 @@
 import { readFileSync } from 'fs';
 import { fault, sha256Of } from '../verification-eval.js';
 
+const HERE = 'evaluation/kya/hijack-classifier';
+/** The tool of this run alone: only these may be mended between a run that failed and its repeat. */
+export const TOOL_FILES = Object.freeze([...['held-out', 'held-out-figures', 'held-out-pins', 'held-out-plan', 'held-out-replay', 'held-out-scores', 'held-out-texts'].map(f => `${HERE}/${f}.js`), `${HERE}/held_out_preflight.py`]);
 /** Under backend/. */
 export const PINNED_FILES = Object.freeze([
   ...['hijack', 'page-scan', 'steer-scan', 'later-assessment', 'first-met', 'verification-service', 'services', 'monitor', 'actions', 'policies/kya-pack', 'stores', 'constants', 'keyed-lock', 'timeouts', 'simulator/page-texts', 'simulator/score', 'simulator/score-k2'].map(f => `services/kya/${f}.js`),
@@ -11,8 +14,9 @@ export const PINNED_FILES = Object.freeze([
   ...['constants', 'layers/rules-layer', 'safety-cascade', 'policies/agent-safety-pack'].map(f => `agents/core/safety/${f}.js`),
   // scoring: the two commands and every module of the lab that they load
   ...['score_page_probe', 'page_probe', 'check_page_probe', 'page_word_model', 'train_page_probe', 'train_probes', 'train_classifier', 'streamed', 'sentinel', 'models', 'classifier', 'probes', 'bundles', 'config', 'resources'].map(f => `safety-lab/safety_lab/${f}.py`),
+  'evaluation/kya/hijack-library/training.json',   // of the word model
   ...['replay', 'seeds', 'verification-eval', 'hijack-library/library', 'hijack-library/surface-rules'].map(f => `evaluation/kya/${f}.js`),
-  ...['held-out', 'held-out-figures', 'held-out-pins', 'held-out-plan', 'held-out-replay', 'held-out-scores', 'held-out-texts', 'threshold', 'calibrate', 'export', 'head'].map(f => `evaluation/kya/hijack-classifier/${f}.js`)
+  ...['threshold', 'calibrate', 'export', 'head'].map(f => `${HERE}/${f}.js`), ...TOOL_FILES
 ]);
 export function pinnedHashes(files = PINNED_FILES) {
   const hashOf = (f) => { try { return sha256Of(readFileSync(new URL(`../../../${f}`, import.meta.url))); } catch { throw fault('pinned_file_missing'); } };

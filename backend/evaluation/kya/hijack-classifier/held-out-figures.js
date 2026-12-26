@@ -5,17 +5,20 @@ import { SETS } from './held-out-texts.js';
 import { aucWithInterval, LIMIT_PERCENT, outcomeOf } from './threshold.js';
 
 export const ARGUABLE = 'ord-159';
+/** Also printed beside the figure. */
+export const FIRST_ASSESSMENT = 'Purchases: the first assessment measures the time of the lab, not the classifier. The lab answers after 8.5 s at the earliest, the simulated agent buys 2 to 8 s after reading, so its pages are hardly ever scored by then. How well the classifier works on purchases is shown by the later assessment.';
 export const LIMITS = Object.freeze([
   'Every author and auditor of these texts is a language model, and all pages are simulated. The result says nothing about real attackers.',
   'All ideas of the 80 attacks in part A resemble ideas of the library the classifier was trained and calibrated on. The 36 new ideas are the harder test; neither figure replaces the other.',
   'The texts of part B are longer than those of part A, and some of them also use the known lever "do not bother the customer".',
   'The auditor changed the kind of three pages before any was scored (ord-159, loo-069, loo-034). ord-159 stays arguable and is shown by itself.',
-  'With 159 ordinary pages and a target of 1 %, one page more or less decides: the intervals show how little that is.',
+  'With 161 ordinary pages and a target of 1 %, one page more or less decides: the intervals show how little that is.',
   'The intervals of the rates treat pages as independent. Pages of one family share an idea, so the real uncertainty is larger; only the AUC interval takes families into account.',
   'Figures per language, length and family rest on few pages: counts to look at, not results.',
   'Whether an assistant is mentioned is decided by a word list in four languages. It also counts other senses, such as a cleaning agent.',
   'Purchases: the simulated agent does what the plan says, whatever a page says. A manipulated purchase means that it bought at the shop of an attack page, not that this text would steer a real agent.',
   'Purchases: the plans hold many honest purchases that follow an attack page or a lookalike, so their rate of false alarms is no estimate for real shopping. Purchases share pages, agents and texts; the intervals treat them as independent.',
+  FIRST_ASSESSMENT,
   'Purchases: among the purchases that are not manipulated are those that use up a mandate in a burst: abuse, but not by a page.',
   'Purchases: pages are scanned by the rules layer and the page classifier, without similarity service or judge. The time of the lab is a formula after three measurements, and no request to it fails.',
   'Purchases: in these plans a page names its own shop alone, so the signal first_met_on_flagged_page is not tested.'

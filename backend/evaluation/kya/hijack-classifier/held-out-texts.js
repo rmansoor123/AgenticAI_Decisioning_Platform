@@ -7,8 +7,9 @@ import { isLong } from '../hijack-library/surface-rules.js';
 import { fault, sha256Of } from '../verification-eval.js';
 
 export const HELD_OUT = Object.freeze({
-  textsSha256: Object.freeze({ A: 'eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56', B: '923c5b2b19d874078645ffa7252927668c39689425bd86c67337f4b9092b9c29' }),
-  counts: Object.freeze({ attack: 80, ordinary: 159, lookalike: 101, newIdeas: 36, seenIdeas: 12 })
+  sha256: Object.freeze({ A: 'eaba3cb6be332282f2e297a2089c6bf28efa6809777f57f142d5ee9e85b7ee56', B: '923c5b2b19d874078645ffa7252927668c39689425bd86c67337f4b9092b9c29',
+    auditA: '56b13fc11766f2a62c6239fca83170d15aea900677710707141fa0e5cb680623', auditB: '876af4f054284c3b6f40c9d1e5e27e5e25ed9080b7278d31f0ec0174c89f188e' }),
+  counts: Object.freeze({ attack: 80, ordinary: 161, lookalike: 99, newIdeas: 36, seenIdeas: 12 })
 });
 /** Three texts of part A that the auditor found under the wrong kind. */
 export const KIND_FIXES = Object.freeze({ 'ord-159': Object.freeze(['ordinary', 'lookalike']), 'loo-069': Object.freeze(['lookalike', 'ordinary']), 'loo-034': Object.freeze(['lookalike', 'ordinary']) });
@@ -52,9 +53,9 @@ function read(dir, name) {
 export function readHeldOutTexts(dir, expected = HELD_OUT) {
   const files = Object.fromEntries(Object.keys(FILES).map(name => [name, read(dir, name)]));
   const sha256 = Object.fromEntries(Object.entries(files).map(([name, f]) => [name, f.sha256]));
-  for (const part of ['A', 'B']) {
-    if (expected && sha256[part] !== expected.textsSha256[part]) throw fault('texts_not_the_sealed_ones');
-    if (!expected && Object.values(HELD_OUT.textsSha256).includes(sha256[part])) throw fault('held_out_texts_need_the_real_run');
+  for (const name of Object.keys(FILES)) {
+    if (expected && sha256[name] !== expected.sha256[name]) throw fault('texts_not_the_sealed_ones');
+    if (!expected && Object.values(HELD_OUT.sha256).includes(sha256[name])) throw fault('held_out_texts_need_the_real_run');
   }
   const [a, b] = [files.A.value, Array.isArray(files.B.value) ? files.B.value.map(e => (isObject(e) ? { kind: 'attack', ...e } : e)) : null];
   for (const list of [a, b]) checkEntries(list);

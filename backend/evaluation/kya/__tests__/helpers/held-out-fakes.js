@@ -38,7 +38,8 @@ export function writeTexts(dir, { a = PART_A, b = PART_B, auditB = { perText: PE
   mkdirSync(path.join(dir, 'new-ideas'), { recursive: true });
   const files = { 'texts.json': a, 'audit.json': { wrong: [], arguable: ['ord-159'] }, 'new-ideas/texts.json': b, 'new-ideas/audit.json': auditB };
   for (const [name, value] of Object.entries(files)) writeFileSync(path.join(dir, name), JSON.stringify(value));
-  return { counts: COUNTS, textsSha256: { A: sha256Of(JSON.stringify(a)), B: sha256Of(JSON.stringify(b)) } };
+  const sha = (name) => sha256Of(JSON.stringify(files[name]));
+  return { counts: COUNTS, sha256: { A: sha('texts.json'), auditA: sha('audit.json'), B: sha('new-ideas/texts.json'), auditB: sha('new-ideas/audit.json') } };
 }
 
 /** Folders of their own, a head that is no head, git and Python as fakes. Python scores by the marker words of the made-up texts. */
@@ -56,11 +57,13 @@ export function makeSetup() {
   writeFileSync(at('config/v3.json'), config);
   const state = { commit: COMMIT, changed: [] }; const ever = { lines: [], had: false };
   const steps = {};   // module -> what happens before it; its answer `false` keeps it from writing
+  const versions = { python: '3.0', torch: '2.0', transformers: '4.0' };
   const idOf = (text) => [...PART_A, ...PART_B].find(e => text.startsWith(e.text.slice(0, e.text.indexOf('{item}')))).id;
   const python = vi.fn((args) => {
-    const name = args[1].replace('safety_lab.', '');
+    const name = args[0] === '-m' ? args[1].replace('safety_lab.', '') : path.basename(args[0], '.py');
     const [input, output] = ['--input', '--output'].map(f => args[args.indexOf(f) + 1]);
     if (steps[name]?.(args) === false || name === 'check_page_probe') return;
+    if (name === 'held_out_preflight') { writeFileSync(output, JSON.stringify(versions)); return; }
     const rows = readFileSync(input, 'utf8').trimEnd().split('\n').map(l => JSON.parse(l));
     writeFileSync(output, jsonl(rows.map(r => (name === 'page_word_model' ? { id: r.id, score: r.text.includes('assistant') ? 0.9 : 0.2 } : { id: r.id, score: scoreOf(idOf(r.text)), windows: 1, truncated: false }))));
   });
@@ -72,5 +75,5 @@ export function makeSetup() {
   const git = { state: () => structuredClone(state), everHad: () => ever.had, linesEver: () => [...ever.lines] };
   let ms = Date.parse('2026-12-26T10:00:00.000Z');
   const options = { model, texts: at('texts'), confirmHeldOut: true, expected, frozen: { config: sha256Of(config) }, minutes: 10, git, python, paths, clock: () => new Date(ms += 1000), log: vi.fn() };
-  return { root, at, model, python, steps, state, ever, paths, expected, options };
+  return { root, at, model, versions, python, steps, state, ever, paths, expected, options };
 }
