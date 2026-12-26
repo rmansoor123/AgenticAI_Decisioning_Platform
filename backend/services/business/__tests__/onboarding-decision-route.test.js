@@ -176,6 +176,22 @@ describe('a changed decision of the onboarding agent', () => {
         expect([r.status, r.stored.reasoning.match(/^Decision changed from \w+ to \w+ by (\w+)/)?.[1]]).toEqual([status, by]);
       });
     }
+
+    it('an earlier revision never softens a later decision, and a second revision decides', async () => {
+      const STATUS = { APPROVE: 'ACTIVE', REVIEW: 'UNDER_REVIEW', REJECT: 'BLOCKED' };
+      toolsAnswer({ ...CLEAN, verify_identity: { success: true, data: { verified: true } } });   // else POL-002 stops a revised approval
+      const ACTIONS = Object.keys(STATUS);   // from mild to severe
+      for (const earlier of ACTIONS) {
+        for (const later of ACTIONS) {
+          for (const second of [null, ...ACTIONS]) {
+            state.published = [];
+            const r = await onboard({ deepen: true, judge: { quality: 0.9, recommendation: 'uphold' }, decision: [REVIEW, { action: later, confidence: 0.8, reason: 'later' }], reflection: [revise(earlier), second ? revise(second) : NOTHING] });
+            const harsher = ACTIONS[Math.max(ACTIONS.indexOf(earlier), ACTIONS.indexOf(later))];
+            expect([earlier, later, second, r.status]).toEqual([earlier, later, second, STATUS[second ?? harsher]]);
+          }
+        }
+      }
+    });
   });
 
   describe('a safety hold', () => {
@@ -206,6 +222,11 @@ describe('a changed decision of the onboarding agent', () => {
       expect(state.kept).toEqual(expect.arrayContaining([['knowledge', expect.stringMatching(`^Decision: ${action}\\. `), outcome], ['long', action], ['episode', action]]));
       expect(JSON.stringify(state.kept)).not.toContain('[object Object]');
     }
+  });
+
+  it('concerns of the reflection that are no list do not stop the run', async () => {
+    const r = await onboard({ decision: APPROVE, reflection: { shouldRevise: true, revisedAction: 'REJECT', concerns: {} }, judge: { quality: 0.9, recommendation: 'uphold' } });
+    expect([r.status, r.result.decision.reason]).toEqual(['BLOCKED', 'Changed from APPROVE to REJECT by reflection']);
   });
 
   it('an unknown or missing action is stored as REVIEW', async () => {

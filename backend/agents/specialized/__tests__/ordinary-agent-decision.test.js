@@ -24,7 +24,7 @@ for (const m of ['log', 'warn']) vi.spyOn(console, m).mockImplementation(() => {
 afterEach(() => setSafetyRuntime(null));
 
 const NONE = { shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns: [] };
-async function run(decision, { reflect = NONE, judge = 'uphold', ...result } = {}) {
+async function run(decision, { reflect = NONE, judge = 'uphold', fails = false, ...result } = {}) {
   for (const list of Object.values(kept)) list.length = 0;
   const agent = new BaseAgent({ agentId: 'ORDINARY', name: 'o', role: 'o' });
   Object.assign(agent, { skipPlatformEnrich: true, evalTracker: { evaluateDecision: async () => {} }, agentJudge: { evaluate: async () => ({ quality: 0.5, recommendation: judge, issues: [], reasoning: 'thin' }) } });
@@ -34,7 +34,7 @@ async function run(decision, { reflect = NONE, judge = 'uphold', ...result } = {
   agent._planFollowUp = async () => ({ actions: [] });
   const emitted = vi.spyOn(agent, 'emitEvent');
   const thought = await agent.reason({ sellerId: 'S-1' });
-  expect(thought.error).toBeUndefined();
+  expect(Boolean(thought.error)).toBe(fails);
   await new Promise(r => setTimeout(r, 5));
   return { ...thought.result, event: (type) => emitted.mock.calls.find(([t]) => t === type)?.[1] };
 }
@@ -59,6 +59,15 @@ describe('an ordinary agent with an object decision gets the text', () => {
   it('a second observation discards the revision of the first', async () => {
     const reject = { ...NONE, shouldRevise: true, revisedAction: 'REJECT', concerns: ['1', '2', '3'] };
     for (const second of [NONE, reject]) expect((await run({ ...BLOCK, action: 'APPROVE' }, { reflect: [reject, second] })).decision).toEqual({ ...BLOCK, action: 'APPROVE' });
+  });
+
+  it('concerns that are no list: an object or a number does not stop the run, a text or nothing does', async () => {
+    const revise = (concerns) => ({ ...NONE, shouldRevise: true, revisedAction: 'REVIEW', concerns });
+    for (const concerns of [{}, { a: 'b' }, 5, 0]) {
+      for (const decision of [BLOCK, 'BLOCK']) expect((await run(decision, { reflect: revise(concerns) })).decision).toBe('REVIEW');
+      expect((await run(BLOCK, { reflect: { ...NONE, concerns } })).decision).toEqual(BLOCK);
+    }
+    for (const concerns of [null, undefined, 'a text']) await run(BLOCK, { reflect: revise(concerns), fails: true });
   });
 
   it('policy', async () => {

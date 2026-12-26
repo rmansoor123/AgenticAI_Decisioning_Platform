@@ -177,7 +177,7 @@ export class BaseAgent {
   /**
    * The actions of an agent whose `result.decision` is an object and stays one when a later step changes it (reflection, citations, policy,
    * judge, safety); its revisions and holds also survive a second round of investigation. null: a change writes the action as a text, and
-   * services rely on that, so an agent sets this only together with its service.
+   * services rely on that, so an agent sets this only together with its service. Listed from the mildest to the most severe.
    */
   get decisionActions() { return null; }
 
@@ -295,7 +295,9 @@ export class BaseAgent {
       reflectionConcerns: reflection.concerns
     };
     result.confidence = reflection.revisedConfidence || (result.confidence || 0.8) * 0.8;
-    result.decision = this._changeDecision(result.decision, reflection.revisedAction, { by: 'reflection', reason: reflection.concerns.join('; '), confidence: result.confidence });
+    // a model may answer the concerns as an object; that must not stop the run
+    const reason = Array.isArray(reflection.concerns) ? reflection.concerns.join('; ') : undefined;
+    result.decision = this._changeDecision(result.decision, reflection.revisedAction, { by: 'reflection', reason, confidence: result.confidence });
     if (!emit) return;
     this.emitEvent('agent:reflection:revision', {
       agentId: this.agentId,
@@ -307,7 +309,7 @@ export class BaseAgent {
 
   /**
    * A second observation decides anew. What the first round had held or revised is written into its result again, except that an earlier
-   * approval does not outweigh a new decision that is none: that one saw more evidence.
+   * revision never softens the new decision: that one saw more evidence.
    */
   _keepAfterReobserving(result, hold, revision) {
     const now = this._actionIn(result);
@@ -317,8 +319,9 @@ export class BaseAgent {
     }
     if (!revision || revision.revisedAction === now) return;
     // a word that is no action still says that the approval was not accepted, but it does not soften a rejection
-    const valid = this.decisionActions.includes(revision.revisedAction);
-    if (valid ? revision.revisedAction !== 'APPROVE' : now === 'APPROVE') this._applyRevision(result, revision, { emit: false });
+    const severity = (action) => this.decisionActions.indexOf(action);
+    const valid = severity(revision.revisedAction) >= 0;
+    if (valid ? severity(revision.revisedAction) > Math.max(severity(now), 0) : now === 'APPROVE') this._applyRevision(result, revision, { emit: false });
   }
 
   // Core reasoning loop - "Think, Act, Observe"
