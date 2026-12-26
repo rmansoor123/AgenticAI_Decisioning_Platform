@@ -136,13 +136,13 @@ export async function runOf(start) {
   try { return await within(runLimit(), () => 'the time limit was reached', start); } catch (error) { return { result: { success: false, error: error.message } }; }
 }
 /**
- * For money: when the database does not answer, the lock stays, because the write may still arrive. The request and those that wait answer 503,
- * and those that waited are never carried out.
+ * For money: when the database does not answer, the lock stays, because the write may still arrive. The request and those that wait answer 503.
+ * `work` must check `late.expired` before it writes, so that those that waited are never carried out.
  */
 export function onceAtATime(key, work) {
   let started = false;
   const message = () => (started ? 'The database did not answer in time. The refund may still be paid: look at the payment before you try again' : 'An earlier refund of this payment is not finished. Nothing was refunded by this request');
-  return within(dbLimit(), message, late => oneAtATime(key, () => { if (late.expired) return null; started = true; return work(late); }));
+  return within(dbLimit(), message, late => oneAtATime(key, () => { started = true; return work(late); }));
 }
 
 /** The stored fields as they are shown: without the device, which needs a login, and with `stuck` when a run did not end, as after a restart. */
@@ -169,7 +169,6 @@ const changeIfSame = (db, { table, idField, id, notFound = `${id} is no longer s
       const answer = await db.run(`UPDATE ${table} SET data = ?, updated_at = ? WHERE ${idField} = ? AND COALESCE(data->>'status', '') = ? AND COALESCE(data->>'updatedAt', '') = ?`,
         [JSON.stringify(data), now, id, String(row.status ?? ''), String(row.updatedAt ?? '')]);
       if (answer?.changes > 0) return data;
-      if (late.expired) return null;
     }
     throw new RequestError(`${id} could not be changed, or somebody else changed it at the same time. Read it again`, 409);
   }));

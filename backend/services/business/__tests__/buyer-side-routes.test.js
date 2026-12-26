@@ -820,6 +820,11 @@ describe('second review: a database that does not answer', () => {
     expect((await call('PATCH', `${path}/${r.id}/status`, { status }, admin)).body.data).not.toHaveProperty('caseMissing');
     expect(await count()).toBe(0);
   });
+  it.each(both)('R-2 %s: a result that fails to be written once, and no case, leaves the mark on the open row', async (_name, name, send) => {
+    let first = true; state.before = async (_op, t) => { if (t === 'cases') throw new Error('no space'); if (_op === 'update' && first) { first = false; throw new Error('busy'); } };
+    expect((await send()).row).toMatchObject({ status: 'EVALUATING', caseMissing: true });
+    expect(table(name).size).toBe(1);
+  });
   it.each(both)('R-2 %s: a case that never answers does not hold the run for ever', async (_name, _t, send) => {
     state.before = async (_op, t) => { if (t === 'cases') await new Promise(() => {}); };
     const r = await send();
@@ -871,11 +876,14 @@ describe('second review: rules and words', () => {
     for (const fine of [0.29, 1.1, '19.90', 4500]) expect((await giveBack({ refundAmount: fine })).answer.status).toBe(202);
   });
 
-  it('F-5 shipments that were cut off give no approval', async () => {
+  it.each([['shipments'], ['returns'], ['transactions']])('F-5 %s that were cut off give no order and no approval', async (cut) => {
     const { db_ops } = await import('../../../shared/common/database.js');
     order(); const real = db_ops.getAll;
-    const spy = vi.spyOn(db_ops, 'getAll').mockImplementation(async (t, limit, offset) => (t === 'shipments' ? Array(limit).fill({ data: {} }) : real(t, limit, offset)));
-    try { expect((await giveBack()).row.status).toBe('UNDER_INVESTIGATION'); } finally { spy.mockRestore(); }
+    const spy = vi.spyOn(db_ops, 'getAll').mockImplementation(async (t, limit, offset) => (t === cut ? [...await real(t, limit, offset), ...Array(limit).fill({ data: {} })].slice(0, limit) : real(t, limit, offset)));
+    try {
+      const r = await giveBack();
+      expect([r.row.status, dataOf(r.thought, 'check_refund_amount_validity').data.thisReturn.order]).toEqual(['UNDER_INVESTIGATION', 'unknown']);
+    } finally { spy.mockRestore(); }
   });
   it('F-5 a run that says it failed is no approval, whatever else it says', () => {
     const run = (success) => outcomeOf({ result: { success, decision: 'APPROVE', approvalHold: null } }, { refuse: 'DENY', review: 'INVESTIGATE' });

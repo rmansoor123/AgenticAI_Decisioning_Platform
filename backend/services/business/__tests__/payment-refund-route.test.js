@@ -138,6 +138,12 @@ describe('POST /:paymentId/refund', () => {
       expect((await refund({ amount: 40, alreadyRefunded: 60 })).status).toBe(200);
     } finally { go(); delete process.env.BUYER_DB_TIMEOUT_MS; }
   });
+  it('when the earlier refunds are read too late, nothing is paid after the 503 (R-1)', async () => {
+    process.env.BUYER_DB_TIMEOUT_MS = '30'; const real = db.getAll;
+    const spy = vi.spyOn(db, 'getAll').mockImplementationOnce(async (...a) => { await new Promise(r => setTimeout(r, 80)); return real(...a); });
+    try { expect((await refund({ amount: 5 })).status).toBe(503); await new Promise(r => setTimeout(r, 90)); expect(paidBack()).toBe(0); } finally { spy.mockRestore(); delete process.env.BUYER_DB_TIMEOUT_MS; }
+    expect((await refund({ amount: 5 })).status).toBe(200);
+  });
   it('a payment that names no currency: earlier refunds without one count, one with a currency is refused in plain words (review)', async () => {
     payment({ currency: undefined }); table('refunds').set('REF-0', { paymentId: 'PAY-1', refundAmount: 10 });
     expect((await refund({ amount: 5, alreadyRefunded: 10 })).status).toBe(200);
