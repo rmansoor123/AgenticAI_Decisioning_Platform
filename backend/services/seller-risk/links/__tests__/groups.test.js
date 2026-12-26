@@ -5,7 +5,7 @@ import { createRng } from '../../../ato/simulator/rng.js';
 import { groupOf, MAX_STEPS, MAX_SELLERS } from '../groups.js';
 import { blockedLinkOf } from '../rules.js';
 
-const row = (from, sellerId, over = {}) => ({ from, sellerId, strength: 'strong', kinds: ['taxId'], blocked: false, simulated: false, ...over });
+const row = (from, sellerId, over = {}) => ({ from, sellerId, strength: 'strong', kinds: ['taxId'], blocked: false, simulated: false, current: true, ...over });
 /** neighbours over a list of edges [a, b, over]; keeps what was asked. */
 function graph(edges, { blocked = [], order = (l) => l } = {}) {
   const asked = [];
@@ -49,9 +49,9 @@ describe('groupOf', () => {
   it('says how each member is linked, with a harmless reason', async () => {
     const r = await group([['S0', 'S2', { kinds: ['phone', 'email'] }], ['S0', 'S1'], ['S1', 'S9'], ['S2', 'S9'], ['S0', 'S1', { kinds: ['document'] }]], { blocked: ['S9'] });
     expect(r.members).toEqual([
-      { sellerId: 'S1', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['taxId', 'document'], reason: 'same_owner_two_shops' } },
-      { sellerId: 'S2', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['email', 'phone'], reason: 'family_or_adviser' } },
-      { sellerId: 'S9', step: 2, blocked: true, via: { sellerId: 'S1', kinds: ['taxId'], reason: 'same_owner_two_shops' } },
+      { sellerId: 'S1', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['taxId', 'document'], reason: 'same_owner_two_shops', current: true } },
+      { sellerId: 'S2', step: 1, blocked: false, via: { sellerId: 'S0', kinds: ['email', 'phone'], reason: 'family_or_adviser', current: true } },
+      { sellerId: 'S9', step: 2, blocked: true, via: { sellerId: 'S1', kinds: ['taxId'], reason: 'same_owner_two_shops', current: true } },
     ]);
     expect(r.nearestBlocked).toBe(2);
     expect(blockedLinkOf({ links: [], group: r })).toBe('near_blocked');
@@ -64,6 +64,12 @@ it('blocked in one of two rows for a seller is blocked, in either order', async 
     const r = await groupOf({ sellerId: 'S0', simulated: false, neighbours: async (ids) => (ids[0] === 'S0' ? answer : []) });
     expect([r.members[0].blocked, r.nearestBlocked]).toEqual([true, 1]);
   }
+});
+
+it('says when the link of a member rests on changed details', async () => {
+  const old = { current: false };
+  const r = await group([['S0', 'S1', old], ['S0', 'S2', old], ['S0', 'S2'], ['S1', 'S3', old], ['S2', 'S3']]);
+  expect(r.members.map(m => [m.sellerId, m.via.sellerId, m.via.current])).toEqual([['S1', 'S0', false], ['S2', 'S0', true], ['S3', 'S1', false]]);
 });
 
 describe('too large', () => {
@@ -91,6 +97,7 @@ describe('an answer that cannot be read is unavailable, never "no links"', () =>
     'unknown strength': [row('S0', 'S1', { strength: 'STRONG' })], 'no strength': [row('S0', 'S1', { strength: undefined })],
     'no kinds': [row('S0', 'S1', { kinds: [] })], 'kinds as text': [row('S0', 'S1', { kinds: 'taxId' })], 'unknown kind': [row('S0', 'S1', { kinds: ['country'] })],
     'strong by a weak kind': [row('S0', 'S1', { kinds: ['ip'] })], 'blocked not known': [row('S0', 'S1', { blocked: undefined })], 'world not known': [row('S0', 'S1', { simulated: undefined })],
+    'current not known': [row('S0', 'S1', { current: undefined })],
     'one bad row among good ones': [row('S0', 'S1'), {}],
   };
   for (const [name, answer] of Object.entries(answers)) {

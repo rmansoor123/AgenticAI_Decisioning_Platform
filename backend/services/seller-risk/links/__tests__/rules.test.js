@@ -91,12 +91,30 @@ describe('who is in the list', () => {
 
   it('puts several rows of one seller together; blocked in one of them is blocked', () => {
     const r = ask(['email', 'phone'], [other('S1', ['phone'], { blocked: true }), other('S1', ['email'])]);
-    expect(r.links).toEqual([{ sellerId: 'S1', strength: 'strong', kinds: ['email', 'phone'], reason: 'family_or_adviser', blocked: true, simulated: false }]);
+    expect(r.links).toEqual([{ sellerId: 'S1', strength: 'strong', kinds: ['email', 'phone'], reason: 'family_or_adviser', blocked: true, simulated: false, current: true }]);
   });
 
   it('no details, no links', () => {
     expect(ask([], [other('S1', ['taxId'])])).toEqual({ links: [], crowds: [] });
     expect(ask(['taxId'], [])).toEqual({ links: [], crowds: [] });
+  });
+});
+
+describe('details that were changed since', () => {
+  const old = (text) => ({ ...print(text), current: false });
+  const link = (own, theirs) => linksOf({ sellerId: 'S0', simulated: false, own, others: [other('S1', [], { fingerprints: theirs })], counts: own.map(({ kind, fingerprint }) => ({ kind, fingerprint, count: 2 })) }).links[0];
+  it('count as before and are said, whoever of the two changed them', () => {
+    expect(link([print('taxId')], [old('taxId')])).toMatchObject({ strength: 'strong', kinds: ['taxId'], current: false });
+    expect(link([old('taxId')], [print('taxId')])).toMatchObject({ strength: 'strong', current: false });
+    expect(link([print('taxId')], [print('taxId')]).current).toBe(true);
+  });
+  it('current means as strong without the old details', () => {
+    expect(link([print('taxId'), print('ip')], [print('taxId'), old('ip')]).current).toBe(true);
+    expect(link([print('email'), print('phone')], [print('email'), old('phone')])).toMatchObject({ strength: 'strong', current: false });
+    expect(link([old('email:a'), print('email:b')], [print('email:a'), print('email:b')]).current).toBe(true);
+  });
+  it('a value that is old in one entry and current in another is current', () => {
+    for (const theirs of [[old('taxId'), print('taxId')], [print('taxId'), old('taxId')]]) expect(link([print('taxId')], theirs).current).toBe(true);
   });
 });
 
@@ -119,6 +137,7 @@ describe('answers that cannot be read', () => {
     'own is no list': () => ({ ...good(), own: null }),
     'unknown kind': () => ({ ...good(), own: [{ kind: secret, fingerprint: 'x' }] }),
     'kind of the prototype': () => ({ ...good(), own: [{ kind: 'toString', fingerprint: 'x' }] }),
+    'current as text': () => ({ ...good(), own: [{ ...print('taxId'), current: 'no' }] }),
     'empty fingerprint': () => ({ ...good(), own: [{ kind: 'taxId', fingerprint: '' }] }),
     'others is null': () => ({ ...good(), others: null }),
     'a hole in others': () => ({ ...good(), others: new Array(1) }),

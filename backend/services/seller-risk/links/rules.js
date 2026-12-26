@@ -29,13 +29,19 @@ export function strengthOf(kinds) {
 
 export const harmlessReasonOf = (kinds) => HARMLESS_REASONS[['strong', 'medium', 'weak'].find(s => countOf(kinds, s) > 0)];
 
-const isCrowd = (kind, count) => count > (KINDS[kind] === 'weak' ? WEAK_CROWD_LIMIT : CROWD_LIMIT);
+export const isCrowd = (kind, count) => count > (KINDS[kind] === 'weak' ? WEAK_CROWD_LIMIT : CROWD_LIMIT);
 
 const listOf = (value, field) => (Array.isArray(value) ? Array.from(value) : refuse(field));
 const keyOf = ({ kind, fingerprint }) => `${kind}:${fingerprint}`;
-/** The values of a seller as Map key -> kind. */
-function printsOf(list, field) {
-  return new Map(listOf(list, field).map(p => (isKind(p?.kind) && isText(p.fingerprint) ? [keyOf(p), p.kind] : refuse(field))));
+const isPrint = (p) => isKind(p?.kind) && isText(p.fingerprint) && [undefined, true, false].includes(p.current);
+/** The values of a seller as Map key -> { kind, current }; `held` are values of the same seller known already. */
+function printsOf(list, field, held = new Map()) {
+  const prints = new Map(held);
+  for (const p of listOf(list, field)) {
+    if (!isPrint(p)) refuse(field);
+    prints.set(keyOf(p), { kind: p.kind, current: p.current !== false || prints.get(keyOf(p))?.current === true });
+  }
+  return prints;
 }
 
 /** The other sellers of the same world, one entry per seller; the seller itself is left out. */
@@ -45,22 +51,23 @@ function othersOf(list, sellerId, simulated) {
     if (!isText(o?.sellerId)) refuse('others.sellerId');
     if (typeof o.simulated !== 'boolean') refuse('others.simulated');
     if (typeof o.blocked !== 'boolean') refuse('others.blocked');
-    const prints = printsOf(o.fingerprints, 'others.fingerprints');
+    const held = found.get(o.sellerId);
+    const prints = printsOf(o.fingerprints, 'others.fingerprints', held?.prints);
     if (o.sellerId === sellerId || o.simulated !== simulated) continue;
-    const held = found.get(o.sellerId) ?? { blocked: false, prints: new Map() };
-    found.set(o.sellerId, { blocked: held.blocked || o.blocked, prints: new Map([...held.prints, ...prints]) });
+    found.set(o.sellerId, { blocked: o.blocked || Boolean(held?.blocked), prints });
   }
   return found;
 }
 
 /**
  * @param {object} input
- *   own: [{ kind, fingerprint }] of the seller; simulated: whether the seller is a simulated one (must be stated);
- *   others: [{ sellerId, simulated, blocked, fingerprints: [{ kind, fingerprint }] }], several entries for one seller are put together;
+ *   own: [{ kind, fingerprint, current? }] of the seller, current: false for a detail that was changed since; simulated: whether the seller is a simulated one (must be stated);
+ *   others: [{ sellerId, simulated, blocked, fingerprints: [{ kind, fingerprint, current? }] }], several entries for one seller are put together;
  *     blocked: status BLOCKED or the mark blockedBefore (wasBlocked in seller-onboarding/decision-to-store.js);
  *   counts: [{ kind, fingerprint, count }] for every own value: how many sellers of the same world have it, this one included.
- * @returns {{ links: { sellerId, strength: 'strong'|'possible', kinds, reason, blocked, simulated }[], crowds: { kind, count }[] }}
- *   strong links first, then by id. Throws `links_input_invalid`.
+ * @returns {{ links: { sellerId, strength: 'strong'|'possible', kinds, reason, blocked, simulated, current }[], crowds: { kind, count }[] }}
+ *   strong links first, then by id. current: false when the link would be weaker or none without details that one of the two has
+ *   changed since; it counts all the same. Throws `links_input_invalid`.
  */
 export function linksOf(input) {
   const { sellerId, simulated, own, others, counts } = input ?? {};
@@ -72,19 +79,22 @@ export function linksOf(input) {
 
   const crowds = [];
   const telling = new Map();
-  for (const [key, kind] of mine) {
+  for (const [key, { kind, current }] of mine) {
     if (!counted.has(key)) refuse('counts');
     // the count and the list are read one after the other, so the list may already know more sellers
     const count = Math.max(counted.get(key), 1 + [...sellers.values()].filter(s => s.prints.has(key)).length);
     if (isCrowd(kind, count)) crowds.push({ kind, count });
-    else telling.set(key, kind);
+    else telling.set(key, { kind, current });
   }
 
   const links = [];
   for (const [id, { blocked, prints }] of sellers) {
-    const kinds = orderedKinds([...telling].filter(([key]) => prints.has(key)).map(([, kind]) => kind));
+    const shared = [...telling].filter(([key]) => prints.has(key));
+    const kinds = orderedKinds(shared.map(([, { kind }]) => kind));
     const strength = strengthOf(kinds);
-    if (strength) links.push({ sellerId: id, strength, kinds, reason: harmlessReasonOf(kinds), blocked, simulated });
+    if (!strength) continue;
+    const today = shared.filter(([key, { current }]) => current && prints.get(key).current).map(([, { kind }]) => kind);
+    links.push({ sellerId: id, strength, kinds, reason: harmlessReasonOf(kinds), blocked, simulated, current: strengthOf(today) === strength });
   }
   const kindOrder = Object.keys(KINDS);
   return {
