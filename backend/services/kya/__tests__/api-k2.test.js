@@ -201,7 +201,7 @@ describe('/overview: holds without an outcome (staleHolds)', () => {
 
 describe('admin reads', () => {
   it('need the token', async () => {
-    for (const p of ['/verifications', `/verifications/${verificationIdFor(ok.requestId)}`, '/actions']) expect((await s.get(p, false)).status, p).toBe(401);
+    for (const p of ['/verifications', `/verifications/${verificationIdFor(ok.requestId)}`, '/actions', '/hijack/evaluation']) expect((await s.get(p, false)).status, p).toBe(401);
   });
   it('/verifications: newest first, filters, and a cursor that skips and repeats nothing', async () => {
     const all = (await s.get('/verifications')).body.data;
@@ -226,6 +226,11 @@ describe('admin reads', () => {
     do { const { data } = (await t.get(`/verifications?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)).body; seen.push(...data.verifications.map(v => v.verificationId)); cursor = data.nextCursor; } while (cursor);
     expect([seen.length, new Set(seen).size]).toEqual([5, 5]);
     await t.close();
+  });
+  it('/hijack/evaluation: the committed figures, also while KYA is off', async () => {
+    const off = await serve({ coreStatus: { enabled: false, reason: 'core_off' } });
+    for (const t of [s, off]) expect((await t.get('/hijack/evaluation')).body.data).toMatchObject({ detector: HIJACK_CONFIG.version, calibration: { available: true, report: { attacksFound: { of: 100 } } } });
+    await off.close();
   });
   it('strict queries: 400 with a fixed text', async () => {
     for (const p of ['/verifications?result=maybe', '/verifications?minLevel=4', '/verifications?minLevel=x', '/verifications?cursor=', '/verifications?cursor=SLR-X', `/verifications?cursor=2026-13-99T00:00:00.000Z_${verificationIdFor(ok.requestId)}`, '/verifications?hours=0', '/verifications?result=invalid&result=invalid', '/verifications?limit=201', '/verifications/KVR-bad', '/actions?policyId=TS-PAY-3DS', '/actions?hours=721']) {
@@ -264,6 +269,15 @@ describe('views list their fields', () => {
     expect(v.hijack).toEqual({ level: 1, signals: [], pagesRead: null, pagesFlagged: null, maxScore: null, layers: [], degraded: false });
     expect(a.reasonCodes).toEqual([]);
     expect(verificationView({ verificationId: 'KVR-A' }).hijack).toBeNull();
+    expect(v).not.toHaveProperty('hijackLater'); expect(a).not.toHaveProperty('late');
+  });
+  it('the page classifier\'s fields and the later assessment appear only on rows that have them', () => {
+    const hijack = { version: 'kya-hijack-v3', level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, pagesPending: 1, steerFlagged: 0, pageIds: [X] };
+    const v = verificationView({ verificationId: 'KVR-A', createdAt: '2026-12-25T10:00:01.000Z', hijack, hijackLater: { ...hijack, level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored', text: X } });
+    expect(v.hijack).toEqual({ level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, version: 'kya-hijack-v3', pagesPending: 1, steerFlagged: 0, at: '2026-12-25T10:00:01.000Z' });
+    expect(v.hijackLater).toMatchObject({ level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored' });
+    expect(actionView({ actionId: 'KAC-A', late: true }).late).toBe(true);
+    expect(JSON.stringify(v)).not.toContain(X);
   });
 });
 

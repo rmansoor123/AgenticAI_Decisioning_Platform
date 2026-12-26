@@ -41,16 +41,21 @@ export const requestView = (r) => ({
   requestId: r.requestId, ts: r.ts, route: r.route, verdict: r.verdict, codes: list(r.codes), keyRef: r.keyRef ?? null, claimedKeyId: r.keyRef ? null : r.keyId ?? null,
   operatorId: r.operatorId ?? null, agentId: r.agentId ?? null, mandateId: r.mandateId ?? null, httpStatus: r.httpStatus, verifyMs: r.verifyMs ?? null, simulated: r.simulated === true
 });
+/** One assessment. The last fields exist with the page classifier only (plan K5); a row from before is shown without them. */
+const hijackView = (h, at) => ({
+  level: h.level, signals: list(h.signals), pagesRead: h.pagesRead ?? null, pagesFlagged: h.pagesFlagged ?? null, maxScore: h.maxScore ?? null, layers: list(h.layers), degraded: h.degraded === true,
+  ...(h.pagesPending === undefined ? {} : { version: h.version, pagesPending: h.pagesPending, steerFlagged: h.steerFlagged ?? null, at: at ?? null })
+});
 /** An agent checkout's verification (plan K2). What the agent read is a count: never a page id, a text or a counterparty. */
 export const verificationView = (v) => ({
   verificationId: v.verificationId, requestId: v.requestId, checkoutId: v.checkoutId, ts: v.ts, result: v.result, codes: list(v.codes), mandateCheck: v.mandateCheck ?? null, headroom: v.headroom ?? null,
   operatorStanding: v.operatorStanding ?? null, operatorId: v.operatorId ?? null, agentId: v.agentId ?? null, mandateId: v.mandateId ?? null, reservationId: v.reservationId ?? null, amountCents: v.amountCents ?? null, currency: v.currency ?? null,
-  hijack: v.hijack ? { level: v.hijack.level, signals: list(v.hijack.signals), pagesRead: v.hijack.pagesRead ?? null, pagesFlagged: v.hijack.pagesFlagged ?? null, maxScore: v.hijack.maxScore ?? null, layers: list(v.hijack.layers), degraded: v.hijack.degraded === true } : null,
+  hijack: v.hijack ? hijackView(v.hijack, v.createdAt) : null, ...(v.hijackLater ? { hijackLater: { ...hijackView(v.hijackLater, v.hijackLater.at), reason: v.hijackLater.reason } } : {}),
   decision: v.decision ?? null, outcome: v.outcome ?? null, outcomeAt: v.outcomeAt ?? null, simulated: v.simulated === true
 });
 export const actionView = (a) => ({
   actionId: a.actionId, verificationId: a.verificationId, checkoutId: a.checkoutId, subjectKind: a.subjectKind, subjectId: a.subjectId, policyId: a.policyId, policyVersion: a.policyVersion ?? null, mode: a.mode,
-  fallback: a.fallback ?? null, action: a.action, outcome: a.outcome, reasonCodes: list(a.reasonCodes), ts: a.ts, simulated: a.simulated === true
+  fallback: a.fallback ?? null, action: a.action, outcome: a.outcome, reasonCodes: list(a.reasonCodes), ts: a.ts, ...(a.late === true ? { late: true } : {}), simulated: a.simulated === true
 });
 /** Web Bot Auth draft directory shape ({ keys: [JWK] }), `unverified` against the draft: admin read only (public keys are
  *  admin-only, spec §4). The operator's agent keys that are valid now, by the verifier's key rule (status, validTo,

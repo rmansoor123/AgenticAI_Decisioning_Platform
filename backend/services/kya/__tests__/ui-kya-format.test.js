@@ -13,7 +13,8 @@ import { KEY_STATUSES } from '../../../agents/core/agent-identity/key-status.js'
 
 const read = (rel) => readFileSync(new URL(`../../../../src/${rel}`, import.meta.url), 'utf8');
 const FILES = ['components/kya/kyaApi.js', 'components/kya/useKyaLoad.js', 'components/kya/KyaLoadError.jsx', 'components/kya/KyaActionNote.jsx', 'components/kya/KyaReviewerBar.jsx', 'components/kya/KyaStatusCard.jsx', 'components/kya/AnalystActionForm.jsx', 'components/kya/KyaRequestsCard.jsx', 'components/kya/KyaPager.jsx', 'components/kya/kyaActions.js', 'pages/kya/KyaOverview.jsx', 'pages/kya/KyaOperators.jsx', 'pages/kya/KyaAgents.jsx', 'pages/kya/KyaMandates.jsx',
-  'components/kya/VerificationTiles.jsx', 'components/kya/VerificationsTable.jsx', 'components/kya/VerificationDetail.jsx', 'pages/kya/KyaVerifications.jsx'];
+  'components/kya/VerificationTiles.jsx', 'components/kya/VerificationsTable.jsx', 'components/kya/VerificationDetail.jsx', 'pages/kya/KyaVerifications.jsx',
+  'components/kya/detectorFormat.js', 'components/kya/KyaStat.jsx', 'components/kya/DetectorStatus.jsx', 'components/kya/DetectorFigures.jsx', 'components/kya/HijackComparison.jsx', 'components/kya/AgentChecks.jsx'];
 
 describe('KYA UI helpers', () => {
   it('colour every operator, key and mandate status and every verdict', () => {
@@ -124,7 +125,7 @@ describe('KYA UI helpers', () => {
     for (const unknown of [null, undefined, {}, [], list().slice(0, -1), list().map(({ policyId }) => ({ policyId })), list({ 'TS-KYA-REFUSE': 'new_mode' })]) expect(policyModeNote(unknown)).toMatch(/modes of the four KYA policies are not known/);
   });
   it('says what the evaluation found, and that the policies only record', () => {
-    expect(HIJACK_NOTE).toBe('Hijack detection found 0 of 24 simulated hijacks in its evaluation. A clear result here is not proof of safety.');
+    expect(HIJACK_NOTE).toBe('The earlier detector kya-hijack-v2 found 0 of 24 simulated hijacks in its held-out test. A clear result here is not proof of safety.');
     expect(SHADOW_NOTE).toMatch(/four KYA policies only record/);
   });
   it('builds only the documented query', () => {

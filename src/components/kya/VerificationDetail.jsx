@@ -4,6 +4,8 @@ import { X } from 'lucide-react'
 import { kyaAdmin } from './kyaApi'
 import { useKyaLoad } from './useKyaLoad'
 import KyaLoadError from './KyaLoadError'
+import HijackComparison, { SignalNotes } from './HijackComparison'
+import { hasPageChecks } from './detectorFormat'
 import { OUTCOME_TEXT, codesText, fmtCents, hijackText } from './kyaFormat'
 import { fmtTime } from '../ato/atoFormat'
 
@@ -12,6 +14,7 @@ const Fact = ({ label, children }) => <div><dt className="text-gray-500">{label}
 export function VerificationFacts({ d }) {
   const { verification: v, actions } = d
   const h = v.hijack
+  const compared = v.result === 'verified' && hasPageChecks(h)
   return (
     <div className="space-y-4 text-xs">
       <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -20,15 +23,17 @@ export function VerificationFacts({ d }) {
         <Fact label="Operator"><span className="font-mono">{v.operatorId ?? '—'}</span></Fact>
         <Fact label="Mandate"><span className="font-mono">{v.mandateId ?? '—'}</span></Fact>
         <Fact label="Amount">{fmtCents(v.amountCents, v.currency)}</Fact>
-        <Fact label="Hijack level and signals">{hijackText(v)}</Fact>
-        <Fact label="Pages read / flagged">{h?.pagesRead ?? '—'} / {h?.pagesFlagged ?? '—'}</Fact>
-        <Fact label="Highest page score">{h?.maxScore ?? '—'}{h?.layers?.length ? ` (${h.layers.join(', ')})` : ''}</Fact>
+        {!compared && <Fact label="Hijack level and signals">{hijackText(v)}</Fact>}
+        {!compared && <Fact label="Pages read / flagged">{h?.pagesRead ?? '—'} / {h?.pagesFlagged ?? '—'}</Fact>}
+        {!compared && <Fact label="Highest page score">{h?.maxScore ?? '—'}{h?.layers?.length ? ` (${h.layers.join(', ')})` : ''}</Fact>}
       </dl>
+      {compared && <HijackComparison v={v} />}
+      <SignalNotes v={v} />
       <div>
         <h3 className="mb-1 font-semibold text-gray-400">Policy records</h3>
         {actions.length === 0 && <p className="text-gray-500">No policy fired for this checkout.</p>}
         <ul className="space-y-1">
-          {actions.map(a => <li key={a.actionId} className="flex flex-wrap gap-2 rounded bg-gray-800/60 px-2 py-1"><span className="font-mono text-gray-200">{a.policyId}</span><span>{OUTCOME_TEXT[a.outcome] ?? a.outcome} ({a.mode}{a.fallback ? `, ${a.fallback}` : ''})</span><span className="font-mono text-gray-400">{codesText(a.reasonCodes)}</span><span className="text-gray-500">{fmtTime(a.ts)}</span></li>)}
+          {actions.map(a => <li key={a.actionId} className="flex flex-wrap gap-2 rounded bg-gray-800/60 px-2 py-1"><span className="font-mono text-gray-200">{a.policyId}</span><span>{OUTCOME_TEXT[a.outcome] ?? a.outcome} ({a.mode}{a.fallback ? `, ${a.fallback}` : ''}{a.late ? ', after the later assessment' : ''})</span><span className="font-mono text-gray-400">{codesText(a.reasonCodes)}</span><span className="text-gray-500">{fmtTime(a.ts)}</span></li>)}
         </ul>
       </div>
     </div>

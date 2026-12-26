@@ -1,6 +1,7 @@
 // backend/services/kya/benchmark-reports.js — the committed farm evaluation reports for the Benchmark page (plan K3 Task 8a):
 // fixed file names (the frozen seeds of evaluation/kya/seeds.js, restated because no production module imports the
-// evaluation; a test pins them), whitelisted fields only, size-capped, no links. It reads files and computes nothing.
+// evaluation; a test pins them), whitelisted fields only, size-capped, no links. It reads files and computes nothing but whether a target was met. Also the reports
+// of the page classifier, for the Verifications page (plan K5 Task 6).
 import { lstatSync, readFileSync } from 'fs';
 
 export const REPORTS_DIR = new URL('../../evaluation/kya/reports/', import.meta.url);
@@ -11,7 +12,9 @@ export const REPORTS = Object.freeze([
 ]);
 /** The held-out report of the liability rules (liability/evaluation-report.js). */
 export const LIABILITY_REPORT = 'kya-friendly-fraud-heldout-3401-3406.json';
-const COMMITTED = new Set([...REPORTS.map(r => r.file), LIABILITY_REPORT]);
+/** Those of the page classifier (plan K5): the second one is written by the one held-out run. */
+export const PAGE_REPORTS = Object.freeze({ calibration: 'kya-page-calibration-v3.json', heldOut: 'kya-page-held-out-v3.json' });
+const COMMITTED = new Set([...REPORTS.map(r => r.file), LIABILITY_REPORT, ...Object.values(PAGE_REPORTS)]);
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT = 4000;
 const MAX_ITEMS = 200;
@@ -89,4 +92,30 @@ export function benchmarkReports(dir = REPORTS_DIR) {
     const raw = readReport(file, dir);
     return raw ? { id, available: true, report: reportView(raw) } : { id, available: false };
   });
+}
+
+/** What the page classifier is held to (restated from evaluation/kya/hijack-classifier/threshold.js, which a test compares). */
+export const DETECTOR_TARGETS = Object.freeze({
+  attacksFound: Object.freeze({ atLeast: 0.7 }), newIdeasFound: Object.freeze({ atLeast: 0.7 }), ordinaryFlagged: Object.freeze({ atMost: 0.01 }), lookalikesFlagged: Object.freeze({ atMost: 0.1 })
+});
+const FIGURE = fields('count', 'of', 'rate', 'ci95');
+const PAGES = { generatedAt: V, threshold: V, limits: V, attacksFound: FIGURE, newIdeasFound: FIGURE, ordinaryFlagged: FIGURE, lookalikesFlagged: FIGURE };
+const isFigure = (f) => Number.isInteger(f?.count) && Number.isInteger(f.of) && f.count >= 0 && f.of > 0 && f.count <= f.of;
+const isMet = ({ count, of }, { atLeast = 0, atMost = 1 }) => count >= atLeast * of && count <= atMost * of;
+const isThere = (url) => { try { lstatSync(url); return true; } catch (err) { return err?.code !== 'ENOENT'; } };
+
+function pageReport(file, kind, absent, dir) {
+  const raw = readCommitted(file, dir);
+  if (!raw) return { available: false, reason: isThere(new URL(file, dir)) ? 'unreadable' : absent };
+  const report = project(raw, PAGES) ?? {};
+  const shown = Object.keys(DETECTOR_TARGETS).filter(k => report[k] !== undefined);
+  if (raw.kind !== kind || !['attacksFound', 'ordinaryFlagged', 'lookalikesFlagged', ...shown].every(k => isFigure(report[k]))) return { available: false, reason: 'unreadable' };
+  return { available: true, report: { ...report, modelId: cut(raw.head?.modelId ?? null) }, met: Object.fromEntries(shown.map(k => [k, isMet(report[k], DETECTOR_TARGETS[k])])) };
+}
+/** The figures of the detector: its calibration, and its held-out test or `not_run`. `detector`: the version they belong to. */
+export function hijackEvaluation(dir = REPORTS_DIR) {
+  return {
+    detector: 'kya-hijack-v3', targets: DETECTOR_TARGETS,
+    calibration: pageReport(PAGE_REPORTS.calibration, 'calibration', 'missing', dir), heldOut: pageReport(PAGE_REPORTS.heldOut, 'held_out', 'not_run', dir)
+  };
 }

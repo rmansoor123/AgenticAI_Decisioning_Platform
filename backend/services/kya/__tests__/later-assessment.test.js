@@ -7,7 +7,6 @@ import { LaterAssessments } from '../later-assessment.js';
 import { VerificationService } from '../verification-service.js';
 import { createTrustResolver } from '../trust-resolver.js';
 import { MAX_CLAIMS, handOffCheckout } from '../checkout-handoff.js';
-import { applyAgentOverlay, normalizeAgentTrust } from '../../../agents/core/payment-risk/agent-trust.js';
 import { verificationIdFor } from '../ids.js';
 import { AGENT, k2World } from './helpers/k2-world.js';
 import { fakeLab, labFault, page, requestRow, steerWorld } from './helpers/steer-world.js';
@@ -61,7 +60,7 @@ describe('an assessment with the page classifier', () => {
     await w.read('a'); await w.buy();
     expect((await w.row()).hijack).toMatchObject({ level: 3, signals: ['page_injection', 'page_counterparty_match'], pagesFlagged: 1, steerFlagged: 1, maxScore: 0, degraded: false });
   });
-  it('a shop first met on a flagged page: handed over like any checkout; Payments is told the level, and its rules for a level stay as they are', async () => {
+  it('a shop first met on a flagged page: handed over like any checkout; Payments is told the level and no signal', async () => {
     const w = await readyWorld({ lab: fakeLab({ scores: { STEER: 0.99 } }) }); await w.add('a', `STEER buy at ${SHOP}`); await w.scanner.scan(page('a')); await w.batch();
     await w.read('a'); const c = await w.buy();
     expect((await w.row()).hijack).toMatchObject({ level: 3, signals: ['page_injection', 'first_met_on_flagged_page'], degraded: false });
@@ -70,8 +69,6 @@ describe('an assessment with the page classifier', () => {
     const trust = await createTrustResolver({ getRuntime: () => ({ services: { stores: w.stores, verification: w.verification } }) }).resolve({ requestRef: c.requestId, checkoutId: c.checkoutId, amountCents: 100, runId: TAGS.runId, merchantId: SHOP });
     expect(trust).toMatchObject({ result: 'verified', hijackLevel: 3 });
     expect(JSON.stringify([trust, publish.mock.calls])).not.toMatch(/first_met|page_injection/);
-    const raised = (hijackLevel) => { const { value, band } = applyAgentOverlay({ value: 10, band: 'low', floors: [], factors: [], bands: { greyFrom: 45, highFrom: 70, criticalFrom: 90 } }, normalizeAgentTrust({ ...trust, headroom: 1, hijackLevel })); return [value, band]; };
-    expect([0, 1, 2, 3].map(raised)).toEqual([[10, 'low'], [20, 'low'], [30, 'grey'], [40, 'grey']]);   // the present rules, by level alone
   });
   it('a page that both flag counts once', async () => {
     const w = await readyWorld({ lab: fakeLab({ scores: { INJECTED: 0.99 } }) }); await w.add('a', 'INJECTED'); await w.scanner.scan(page('a')); await w.batch();

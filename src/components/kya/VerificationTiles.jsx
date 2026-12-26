@@ -21,7 +21,7 @@ export default function VerificationTiles({ data }) {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Tile label="Agent checkouts" value={v.total}>{`verified ${results.verified} · unverified ${results.unverified} · invalid ${results.invalid}`}</Tile>
         <Tile label="Outside the mandate" value={v.mandateChecks.out_of_scope}>agent answered invalid; still handed to Payments while the policies only record</Tile>
-        <Tile label="Hijack level 2 or 3" value={hijackLevels[2] + hijackLevels[3]}>{`of ${results.verified} checked · ${v.hijackDegraded} checks incomplete · found 0 of 24 in its evaluation`}</Tile>
+        <Tile label="Hijack level 2 or 3" value={hijackLevels[2] + hijackLevels[3]}>{`of ${results.verified} checked · ${v.hijackDegraded} checks incomplete · the earlier kya-hijack-v2 found 0 of 24 in its held-out test`}</Tile>
         <Tile label="Policy records" value={a.total}>{outcomes.join(' · ')}</Tile>
       </div>
       {settled && <p className="text-xs text-gray-400">{`Payment outcomes: settled ${settled.settled} · released ${settled.released} · conflict ${settled.conflict} · open ${settled.open} · outcome not recorded ${settled.outcomeMissing} · duplicate ${settled.duplicate}`}</p>}

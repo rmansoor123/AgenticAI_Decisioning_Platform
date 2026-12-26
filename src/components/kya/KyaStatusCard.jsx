@@ -4,8 +4,9 @@ import { Activity } from 'lucide-react'
 import { kyaRequest } from './kyaApi'
 import { useKyaLoad } from './useKyaLoad'
 import KyaLoadError from './KyaLoadError'
+import Stat from './KyaStat'
+import DetectorStatus from './DetectorStatus'
 
-const Stat = ({ label, children }) => <div className="rounded-lg bg-gray-800/60 p-3"><div className="text-xs text-gray-500">{label}</div><div className="tabular-nums text-white">{children}</div></div>
 const OnOff = ({ part }) => {
   if (!part) return '—'
   return part.enabled ? <span className="text-emerald-300">on</span> : <span className="text-amber-300">off <span className="font-mono text-xs text-gray-300">{part.reason}</span></span>
@@ -37,6 +38,7 @@ export function StatusGrid({ s }) {
       <Stat label="Monitor"><OnOff part={s.monitor} />{s.monitor?.enabled ? <span className="ml-1 text-xs text-gray-400">matched {s.monitor.matched ?? '—'} · unmatched {s.monitor.unmatched ?? '—'}</span> : null}</Stat>
       <Stat label="Events published / failed">{s.events?.published ?? '—'} / {s.events?.failed ?? '—'}</Stat>
       <Stat label="Verification"><OnOff part={s.verification} /></Stat>
+      <DetectorStatus hijack={s.hijack} />
       <Problems s={s} parts={[...PARTS, ...K2_PARTS]} />
     </div>
   )
@@ -56,6 +58,7 @@ export function VerificationGrid({ s }) {
       <Stat label="Settled / released / conflicts">{p?.settled ?? '—'} / {p?.released ?? '—'} / {p?.conflict ?? '—'}</Stat>
       <Stat label="Hijack checks">{h?.assessed ?? '—'}{h?.degraded > 0 && <span className="ml-1 text-xs text-amber-300">{h.degraded} incomplete</span>}</Stat>
       <Stat label="Page scans incomplete / unavailable">{h?.incomplete ?? '—'} / {h?.unavailable ?? '—'}</Stat>
+      <DetectorStatus hijack={h} />
       <Problems s={s} parts={K2_PARTS} />
     </div>
   )

@@ -7,6 +7,7 @@ import KyaStatusCard, { VerificationGrid } from '../../components/kya/KyaStatusC
 import VerificationTiles from '../../components/kya/VerificationTiles'
 import VerificationsTable from '../../components/kya/VerificationsTable'
 import VerificationDetail from '../../components/kya/VerificationDetail'
+import DetectorFigures from '../../components/kya/DetectorFigures'
 import { kyaRequest, kyaAdmin, safetyRequest, hasAdminToken } from '../../components/kya/kyaApi'
 import { useKyaLoad } from '../../components/kya/useKyaLoad'
 import { VERDICT_CLASS, HIJACK_NOTE, policyModeNote, verificationsPath } from '../../components/kya/kyaFormat'
@@ -76,6 +77,7 @@ export default function KyaVerifications() {
       {!data && !error && <p className="text-sm text-gray-500">Loading counts…</p>}
       {data && <VerificationTiles data={data} />}
       {admin ? <VerificationList key={hours} hours={hours} /> : <p className="text-sm text-gray-500">Single verifications need the admin token. Save it on the Review Queue page first.</p>}
+      {admin && <DetectorFigures />}
       <KyaStatusCard title="Verification status" Grid={VerificationGrid} />
     </div>
   )
