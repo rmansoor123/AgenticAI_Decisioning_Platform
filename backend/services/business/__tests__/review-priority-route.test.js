@@ -105,3 +105,23 @@ describe('the review priority', () => {
     expect(warn.mock.calls.filter(([a]) => a.startsWith('[ReviewPriority]'))).toEqual([['[ReviewPriority] not recorded:', '57P01']]);
   });
 });
+
+describe('GET /sellers-to-review', () => {
+  it('gives the waiting sellers in the order of arrival, each with its place by priority, from one question', async () => {
+    await signUp('SLR1'); await send('PATCH', '/sellers/SLR1/status', { status: 'BLOCKED', reason: 'r' });
+    await signUp('SLR3', { ...BODY, taxId: '555443322' }); await signUp('SLR4');
+    state.t.put('SLR0', { status: 'UNDER_REVIEW', email: 'ann@example.com', businessName: 'Old Shop' });
+    state.t.log.length = 0;
+    const { status, body } = await send('GET', '/sellers-to-review');
+    expect(status).toBe(200);
+    expect(body.data.more).toBe(false);
+    expect(body.data.sellers.map(s => [s.sellerId, s.group, s.state, s.place, s.reasons])).toEqual([['SLR0', 'none', 'not_assessed', 3, []], ['SLR3', 'normal', 'current', 2, []], ['SLR4', 'high', 'current', 1, ['linked_to_blocked']]]);
+    expect(Object.keys(body.data.sellers[0]).sort()).toEqual(['appliedAt', 'businessName', 'group', 'notes', 'place', 'reasons', 'sellerId', 'simulated', 'state']);
+    expect(JSON.stringify(body)).not.toMatch(/ann@|918273645|seller-honest|"sum"/);
+    expect(state.t.log).toHaveLength(1);
+  });
+  it('a question that failed is an error without the words of the database, not an empty list', async () => {
+    state.t.db.raw = async () => { throw new Error('value 918273645'); };
+    expect(await send('GET', '/sellers-to-review')).toEqual({ status: 500, body: { success: false, error: 'The list could not be read.' } });
+  });
+});

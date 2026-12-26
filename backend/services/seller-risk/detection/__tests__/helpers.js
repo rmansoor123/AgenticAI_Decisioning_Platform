@@ -10,9 +10,10 @@ const said = (outcome) => (check, reason) => checkResult({ check, outcome, reaso
 export const confirmed = said('confirmed'), contradicted = said('contradicted');
 
 export function linksOf({ links = [], blocked = null, at = AT, ...over } = {}) {
+  const members = links.filter(([, kinds]) => strengthOf(kinds) === 'strong').map(([sellerId, kinds, isBlocked = false]) => ({ sellerId, step: 1, blocked: isBlocked, via: { sellerId: 'ME', kinds, reasons: [], current: true } }));
   return {
     version: 'seller-links-v1', at, status: 'done', reason: null, links: links.map(([sellerId, kinds, isBlocked = false]) => ({ sellerId, strength: strengthOf(kinds), kinds, reasons: [], blocked: isBlocked, simulated: false, current: true })), linkCount: links.length,
-    crowds: [], crowdCount: 0, group: { status: 'done', members: [], memberCount: 0, steps: 0, tooLarge: false, nearestBlocked: null }, groupPartial: false, blocked, notCompared: 0, notComparedMore: false, unreadableKinds: [], different: {}, missing: 0, partial: false, simulated: false, ...over,
+    crowds: [], crowdCount: 0, group: { status: 'done', members, memberCount: members.length, steps: members.length > 0 ? 1 : 0, tooLarge: false, nearestBlocked: members.some(m => m.blocked) ? 1 : null }, groupPartial: false, blocked, notCompared: 0, notComparedMore: false, unreadableKinds: [], different: { taxId: 1 }, missing: 0, partial: false, simulated: false, ...over,
   };
 }
 export const BLOCKED_LINK = linksOf({ links: [['SLR-OLD', ['bankAccount'], true]], blocked: 'linked_to_blocked' });
