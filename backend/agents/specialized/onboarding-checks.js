@@ -1,7 +1,7 @@
 // backend/agents/specialized/onboarding-checks.js — three rules of the onboarding agent: a check is about this seller, whatever the language
 // model wrote into its plan; a sanctions screening is clear only when a person was screened and every name could be compared with a list; and
 // nobody is approved without that screening, an identity check and a bank check.
-import { isBlank, isReference, isSoleTrader, nameKey, namesPerson } from '../tools/person-name.js';
+import { isBlank, isReference, isSoleTrader, nameKey, namesPerson, PLACEHOLDER_TEXTS } from '../tools/person-name.js';
 
 const isText = (v) => typeof v === 'string' && v.trim() !== '';
 const isStated = (v) => isText(v) || Number.isFinite(v);
@@ -156,31 +156,51 @@ export function withRequiredChecks(actions, params = {}) {
   return missing.length === 0 ? actions : [...actions, ...missing.map(type => ({ type, params, rationale: PLANNED[type] }))];
 }
 
-const plainValue = (v) => String(v).toUpperCase().replace(/[\s\p{P}]/gu, '');
-/** Whether a value in an answer can be the one of this seller; the bank tool shows the first digits only ("1234****"). A reference in the
- *  place of the seller's value is compared with nothing, because the tool got the value itself, unless the answer repeats the reference:
- *  then it had expired, and the tool saw no value. */
+/** What can be read in a value: no spaces, signs or invisible characters. The Hangul fillers count as letters, but show nothing. */
+const plainValue = (v) => String(v).normalize('NFKC').toUpperCase().replace(/[\s\p{P}\p{S}\p{C}\p{Default_Ignorable_Code_Point}]/gu, '');
+/** Whether a value in an answer can be the one of this seller; a masked one ("1234****", "****5678") is compared in what it shows at its
+ *  start and end, and when it shows nothing, nobody knows whose it is. A reference in the place of the seller's value is compared with
+ *  nothing, because the tool got the value itself, unless the answer repeats the reference: then it had expired, and the tool saw no value. */
 function isOfSeller(repeated, stated) {
   if (isBlank(repeated)) return true;
-  const [shown, masked] = String(repeated).split('*', 2);
-  const equal = !isBlank(stated) && (masked === undefined ? plainValue(stated) === plainValue(shown) : plainValue(stated).startsWith(plainValue(shown)));
+  const shown = plainValue(repeated);
+  const own = isBlank(stated) ? '' : plainValue(stated);
+  const parts = (/^\d*X{2,}\d*$/.test(shown) ? shown.replace(/X+/, '*') : String(repeated)).split(/[*•●#]+/).map(plainValue);
+  const [first, last] = [parts[0], parts.at(-1)];
+  if (first + last === '') return false;
+  const equal = own !== '' && (shown === own || (parts.length > 1 && own.startsWith(first) && own.endsWith(last)));
   return isReference(stated) ? !equal : equal;
 }
 /** Statements of the seller and invented results. The weak checks without a provider (format, checksum) count: they are what is there. */
 const NO_CHECK = ['pre-qualified', 'simulation'];
 const answers = ({ success, data }, seller, repeats) => Boolean(success) && typeof data?.verified === 'boolean' && !NO_CHECK.includes(data.source)
   && repeats.every(key => isOfSeller(data[key], seller?.[key]));
-/** Without the number there is nothing to check, so no answer counts, not even that of a provider. A routing number is not an account. */
-const isGiven = (number) => isStated(number) && plainValue(number) !== '';
+/** The digit after no digit: every script has its ten in a row. */
+const isZero = (digit) => !/\p{Nd}/u.test(String.fromCodePoint(digit.codePointAt(0) - 1));
+/**
+ * Whether the seller stated a number at all: it has a digit other than zero, and is no placeholder with up to three digits behind it
+ * ("N/A 1", "test123"). Whether the number is real is the question of the check, so "1234" or "test12345" is given.
+ * A reference stands for a text of the seller; one that the seller typed is found by isOfSeller, because the answer repeats it.
+ * Without the number there is nothing to check, so no answer counts, not even that of a provider. A routing number is not an account.
+ */
+function isGiven(number) {
+  if (!isStated(number)) return false;
+  if (isReference(number)) return true;
+  const plain = plainValue(number);
+  return (plain.match(/\p{Nd}/gu) ?? []).some(d => !isZero(d)) && !PLACEHOLDER_TEXTS.includes(plain.replace(/\d{1,3}$/, ''));
+}
+/** Which of the needed numbers the seller stated. Asked before the safety hooks: behind a reference a blank looks like a number. */
+export const numbersGiven = (seller) => Object.fromEntries(Object.values(NEEDED).map(({ number }) => [number, isGiven(seller?.[number])]));
 
 /**
  * The factors of a run, and one more for each needed check that no call answered about this seller. Its 20 points say that something is not
  * known. A seller who gave no number gets only these: "not verified" and "verified" would count the same gap again, or give credit for
  * nothing. The 20 stay and not the others, because the hold depends on this factor.
+ * @param {object} given numbersGiven() of the seller as the run got it
  */
-export function withUnchecked(factors, evidence, seller) {
-  const open = Object.entries(NEEDED).filter(([source, { number, repeats }]) => !(isGiven(seller?.[number]) && evidence.some(e => e.source === source && answers(e, seller, repeats))))
-    .map(([, needed]) => ({ ...needed, given: isGiven(seller?.[needed.number]) }));
+export function withUnchecked(factors, evidence, seller, given = numbersGiven(seller)) {
+  const open = Object.entries(NEEDED).filter(([source, { number, repeats }]) => !(given[number] && evidence.some(e => e.source === source && answers(e, seller, repeats))))
+    .map(([, needed]) => ({ ...needed, given: given[needed.number] }));
   const sameGap = open.filter(n => !n.given).flatMap(n => [...n.verdicts, ...(n.ids.some(id => isStated(seller?.[id])) ? [] : [n.refusal])]);
   return [...factors.filter(f => !sameGap.includes(f.factor)),
     ...open.map(({ factor, given }) => ({ factor, severity: 'MEDIUM', score: 20, ...(given ? {} : { reason: 'not_given' }) }))];

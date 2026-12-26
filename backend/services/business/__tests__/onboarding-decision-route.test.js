@@ -508,6 +508,28 @@ describe('a changed decision of the onboarding agent', () => {
     expect(sellers.length).toBeGreaterThan(0);
     for (const s of sellers) expect([s.status, s.onboardingRiskAssessment.decision]).toEqual(['UNDER_REVIEW', 'REVIEW']);
   });
+
+  it('a test seller whose evaluation fails is not active', async () => {
+    const seen = [];
+    const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementation(async (_id, s) => { seen.push(s.status); throw new Error('down'); });
+    const sellers = await createTestSellersWithConnections();
+    spy.mockRestore();
+    expect(new Set(seen)).toEqual(new Set(['EVALUATING']));
+    for (const s of sellers) expect(table('sellers').get(s.sellerId)).toMatchObject({ status: 'EVALUATION_FAILED', error: 'down' });
+  });
+
+  it('words and zeros in the place of the numbers activate nobody, with both real tools', async () => {
+    const real = Object.fromEntries(['verify_identity', 'verify_bank_account'].map(n => [n, REAL.get(n)]));
+    for (const [documentNumber, accountNumber] of [['unknown', 'none'], ['undefined', 'null'], ['00000', '0000'], ['A12345678', '===='], ['\u3164', '12345678']]) {
+      toolsAnswer(CLEAN);
+      for (const [n, tool] of Object.entries(real)) agent.tools.set(n, tool);
+      state.published = [];
+      const r = await onboard({ decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' }, reflection: { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.8, concerns: ['too strict'] } }, { documentNumber, accountNumber, routingNumber: '021000021' });
+      expect([documentNumber, accountNumber, r.status]).toEqual([documentNumber, accountNumber, 'UNDER_REVIEW']);
+    }
+    state.published = [];
+    expect((await onboard({ decision: APPROVE }, { routingNumber: '021000021' })).status).toBe('ACTIVE');
+  });
 });
 
 describe('changeDecision', () => {

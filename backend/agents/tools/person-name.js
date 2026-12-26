@@ -28,6 +28,8 @@ export const nameKey = (n) => bare(toPlainLatin(n));
 
 const PLACEHOLDERS = ['NA', 'NOTAPPLICABLE', 'NOTPROVIDED'];
 const PLACEHOLDER_WORDS = ['NONE', 'UNKNOWN', 'TEST', 'NULL', 'UNDEFINED', 'TBD'];
+/** The same without spaces and signs, for a field that is not for a name. */
+export const PLACEHOLDER_TEXTS = Object.freeze([...PLACEHOLDERS, ...PLACEHOLDER_WORDS]);
 /** "xxx", "aaaa yyy"; two equal letters ("Oo") only when nothing else is there. */
 const isOneLetter = (word) => /^([A-Z])\1{2,}$/.test(word);
 /** What is typed into a field that must not stay empty: "N/A", "unknown", "TBD", "-", "xxx". "Test Averin" and "Na Li" are names. */

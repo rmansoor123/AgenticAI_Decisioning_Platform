@@ -25,7 +25,7 @@ vi.mock('../../core/llm-client.js', async (original) => {
 });
 
 const { SellerOnboardingAgent } = await import('../seller-onboarding-agent.js');
-const { approvalHold } = await import('../onboarding-checks.js');
+const { approvalHold, numbersGiven, withUnchecked } = await import('../onboarding-checks.js');
 const { setSafetyRuntime } = await import('../../core/safety/index.js');
 const { AgentSafetyHooks } = await import('../../core/safety/agent-hooks.js');
 const { RefStore, QuarantinedReader } = await import('../../core/safety/containment/quarantined-reader.js');
@@ -194,6 +194,22 @@ describe('a seller who gave no details', () => {
     });
   }
 
+  // Seen in review: documentNumber "unknown" and accountNumber "none" became ACTIVE through POST /sellers with both real tools.
+  const NOTHING = ['unknown', 'none', 'undefined', 'null', 'N/A', 'TBD', '====', '\u200b\u200b\u200b\u200b', '\u3164', '\u3164\u3164\u3164\u3164', '\u115f\u1160\uffa0\u2800', '\u00ad\ufe0f\u034f\u2060', 0, '0000', '00000', '000-000', '\u0660\u0660\u0660\u0660', '\uff10\uff10\uff10\uff10', 'A0000000', 'n/a 1', 'test123', 'Unknown-1', 'NONE 12', 'NA1', 'not provided 1', true, {}, ['12345678']];
+  it('words, signs, invisible characters and zeros are no number', async () => {
+    for (const none of NOTHING) expect([none, numbersGiven({ documentNumber: none, accountNumber: none })]).toEqual([none, { documentNumber: false, accountNumber: false }]);
+    for (const none of ['unknown', 'none', '====', '\u3164\u3164\u3164\u3164', 0, '00000', 'test123']) {
+      Object.assign(script, { decision: REVIEW, reflection: revise('APPROVE') });
+      const r = await run({ seller: { ...SELLER, documentNumber: none, accountNumber: none } });
+      expect([none, r.open, r.action]).toEqual([none, NONE, 'REVIEW']);
+    }
+  });
+
+  it('every number that a document or an account can have is given', () => {
+    const NUMBERS = ['A12345678', '123456789', 'C01X00T47', '12AB34567', 'AB123456', 'MORGA657054SM9IJ', '12345678', '1234', 'DOE**MJ501P1', 'B072RRE2I55', '12.345.678', '234567890123', '4512 345678', 'NA123456', 'NA1234567', 'TEST800101AB1', 'NONE123456', 'NULL850101HDFRRN09', 'L00000001', '000000001', 1, 12345678, 'DE89 3704 0044 0532 0130 00', 'GB29NWBK60161331926819', '\u0661\u0662\u0663\u0664', '\uff11\uff12\uff13\uff14', '\u200b12345678'];
+    for (const number of NUMBERS) expect([number, numbersGiven({ documentNumber: number, accountNumber: number })]).toEqual([number, { documentNumber: true, accountNumber: true }]);
+  });
+
   it('the gap counts once: 20 points, and none for "not verified" or "verified"', async () => {
     const bare = { ...SELLER, documentNumber: '', accountNumber: '', routingNumber: '' };
     for (const tools of [{}, PROVIDER, { [ID]: says({ verified: false }), [BANK]: says({ verified: false }) }]) {
@@ -249,6 +265,37 @@ describe('later steps', () => {
   });
 });
 
+describe('a masked answer', () => {
+  const open = (data, seller = SELLER) => withUnchecked([], [{ source: BANK, success: true, data: { verified: true, ...data } }], seller).some(f => f.factor === NONE[1]);
+  it('is compared in what it shows, at the start and at the end', () => {
+    const seller = { ...SELLER, accountNumber: '12349876' };
+    for (const mine of ['1234****', '****9876', '12****76', '12-34 ****', 'XXXX9876', 'xxxx-9876', '\u2022\u2022\u2022\u20229876', '####9876', '12349876']) expect([mine, open({ accountNumber: mine }, seller)]).toEqual([mine, false]);
+    for (const other of ['****1234', '9876****', '12****99', '99****76', 'XXXX1234', '12349877']) expect([other, open({ accountNumber: other }, seller)]).toEqual([other, true]);
+  });
+  it('that shows nothing says not whose it is, also when the value is behind a reference', () => {
+    for (const hidden of ['****', '\u2022\u2022\u2022\u2022', 'XXXXXXXX', '** **', '--', '**34**']) for (const accountNumber of ['12349876', '$U-af7bdfe1']) expect([hidden, open({ accountNumber: hidden }, { ...SELLER, accountNumber })]).toEqual([hidden, true]);
+    expect(open({ accountNumber: '****9876' }, { ...SELLER, accountNumber: '$U-af7bdfe1' })).toBe(false);
+    expect(open({ accountNumber: null })).toBe(false);   // not repeated
+    expect(numbersGiven({ accountNumber: '$U-abcdefab' }).accountNumber).toBe(true);   // a run that did not note it before never says 'not given' without knowing
+  });
+});
+
+describe('what a reflection can change while something is missing', () => {
+  const tools = { [BANK]: down };
+  const after = async (decision, revisedAction) => { Object.assign(script, { decision, reflection: revise(revisedAction), judge: { quality: 0.9, recommendation: 'uphold' } }); return (await run({ tools })).decision; };
+  it('only to REVIEW or REJECT, whatever word stands for an approval', async () => {
+    for (const word of ['APPROVED', 'APPROVE.', 'ACTIVE', 'approve', 'OK', { action: 'APPROVE' }, ['APPROVE'], true]) {
+      expect([word, (await after(REVIEW, word)).action]).toEqual([word, 'REVIEW']);
+      expect([word, (await after(APPROVE, word)).action]).toEqual([word, 'REVIEW']);
+    }
+    for (const word of ['REJECT', ' reject ']) expect((await after(REVIEW, word)).action).toBe('REJECT');
+    expect((await after(REJECT, 'REVIEW')).action).toBe('REVIEW');
+  });
+  it('an unknown word does not soften a rejection', async () => {
+    for (const word of ['APPROVED', 'ACTIVE', { action: 'APPROVE' }, 'reject']) expect([word, (await after(REJECT, word)).action]).toEqual([word, 'REJECT']);
+  });
+});
+
 describe('the reason', () => {
   const hold = (...factors) => approvalHold(factors.map(f => (typeof f === 'string' ? { factor: f } : f)));
   const missing = (factor) => ({ factor, reason: 'not_given' });
@@ -297,6 +344,23 @@ describe('containment', () => {
     expect(r.params(BANK).accountHolderName).toBe(holder);
     expect(r.thought.result.evidence.find(e => e.source === BANK).data.accountHolderName).toMatch(/^\$U-/);
     expect([r.open, r.action]).toEqual([[], 'APPROVE']);
+  });
+
+  it('whether a number was given is judged by the value of the seller, not by the reference', async () => {
+    enforce();
+    // an IBAN of six groups is long enough to be put behind a reference; that has now no digit, now only zeros
+    for (const ref of ['$U-abcdefab', '$U-a0b0c0d0']) {
+      vi.spyOn(RefStore.prototype, 'put').mockImplementation(function put(text) { this.entries.set(ref, { text, expiresAt: Infinity }); return ref; });
+      const iban = await run({ seller: { ...SELLER, businessName: 'B', accountNumber: 'DE89 3704 0044 0532 01 30' } });
+      expect(iban.thought.input.sellerData.accountNumber).toBe('DE89 3704 0044 0532 01 30');
+      expect(iban.thought.result.evidence.find(e => e.source === BANK).data.accountNumber).toBe('DE89****');
+      expect([ref, iban.open]).toEqual([ref, []]);
+      for (const blank of [' '.repeat(150), '\u200b'.repeat(150), 'none none none none none none']) {
+        const r = await run({ seller: { ...SELLER, accountNumber: blank }, tools: { [BANK]: says({ verified: true }) } });
+        expect([r.open, r.decision.reason]).toEqual([[NONE[1]], 'No bank details with an account number were given: a person has to ask for them']);
+      }
+      vi.mocked(RefStore.prototype.put).mockRestore();
+    }
   });
 
   it('a check that got an expired reference checked nothing', async () => {
