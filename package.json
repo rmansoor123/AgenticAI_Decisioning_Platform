@@ -50,6 +50,7 @@
     "kya:hijack-train": "node backend/evaluation/kya/hijack-classifier/train.js",
     "kya:hijack-calibrate": "node backend/evaluation/kya/hijack-classifier/calibrate.js",
     "kya:hijack-activate": "node backend/evaluation/kya/hijack-classifier/activate.js",
+    "kya:hijack-held-out": "node backend/evaluation/kya/hijack-classifier/held-out.js",
     "kya:evaluate-verification": "node backend/evaluation/kya/verification-eval-cli.js",
     "kya:export-training": "node backend/evaluation/kya/training-export.js",
     "kya:evaluate-farms": "node backend/evaluation/kya/farm-eval-cli.js",
