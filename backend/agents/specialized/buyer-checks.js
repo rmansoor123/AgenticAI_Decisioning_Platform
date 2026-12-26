@@ -90,19 +90,24 @@ export function basisOf(actions, buyerId) {
 }
 
 export const RETURN_CHECKS = Object.freeze({ check_refund_amount_validity: 'the comparison of the refund with the order', get_buyer_return_profile: "the check of the buyer's returns" });
-/** What the records of the platform say against this return. Claims of the caller and a number of returns are not among them. */
+/** A first refund that is higher by at most 20, or by a tenth of the order: shipping costs are not in the transaction. */
+const slightlyAbove = (r) => r.refundedBefore === 0 && Number.isFinite(r.excess) && r.excess <= Math.max(20, r.amountPaid / 10);
+/** What the records of the platform say against this return; only those with `refusal` support one. Claims of the caller and a number of returns are not among them. */
 export function returnFindings(actions, returnId) {
   const about = evidenceOf(actions, 'check_refund_amount_validity').map(d => d.thisReturn).filter(r => isObject(r) && sameId(r.returnId, returnId));
   const found = [];
-  if (about.some(r => r.sameBuyer === false)) found.push({ factor: 'ORDER_OF_ANOTHER_BUYER', severity: 'HIGH', reason: 'the order on record belongs to another buyer (it can be a gift or an order of the family)' });
-  if (about.some(r => r.sameSeller === false)) found.push({ factor: 'ORDER_OF_ANOTHER_SELLER', severity: 'HIGH', reason: 'the order on record belongs to another seller' });
-  if (about.some(r => r.withinAmountPaid === false)) found.push({ factor: 'REFUND_ABOVE_AMOUNT_PAID', severity: 'HIGH', reason: 'the refund, with earlier ones, is higher than the approved transaction' });
+  const add = (factor, refusal, reason) => found.push({ factor, severity: refusal ? 'HIGH' : 'LOW', refusal, reason });
+  if (about.some(r => r.sameBuyer === false)) add('ORDER_OF_ANOTHER_BUYER', false, 'the order on record belongs to another buyer (it can be a gift or an order of the family)');
+  if (about.some(r => r.sameSeller === false)) add('ORDER_OF_ANOTHER_SELLER', true, 'the order on record belongs to another seller');
+  const above = about.filter(r => r.withinAmountPaid === false);
+  if (above.some(r => !slightlyAbove(r))) add('REFUND_ABOVE_AMOUNT_PAID', true, 'the refund, with earlier ones, is higher than the approved transaction');
+  else if (above.length > 0) add('REFUND_SLIGHTLY_ABOVE', false, 'the refund is a little higher than the approved transaction (it can contain shipping costs)');
   return found;
 }
 /** Why this return must not be approved without a person; null when order, amount, seller and buyer agree with the records. */
 export function returnHold(actions, { returnId, buyerId } = {}) {
   const findings = returnFindings(actions, returnId);
-  if (findings.length > 0) return { by: 'record', missing: [], reason: `The records speak against it, ${findings.map(f => f.reason).join(', and ')}: ${ASK}` };
+  if (findings.length > 0) return { by: 'record', missing: [], reason: `${findings.some(f => f.refusal) ? 'The records speak against it' : 'The records do not agree with the return'}, ${findings.map(f => f.reason).join(', and ')}: ${ASK}` };
   if (idOf(buyerId) === null) return hold(['buyerId'], 'The return names no buyer');
   const amounts = evidenceOf(actions, 'check_refund_amount_validity').map(d => d.thisReturn).filter(r => isObject(r) && sameId(r.returnId, returnId));
   const buyers = evidenceOf(actions, 'get_buyer_return_profile').map(d => d.thisBuyer).filter(b => isObject(b) && sameId(b.buyerId, buyerId) && b.complete === true);

@@ -1,5 +1,5 @@
 // Buyer risk B1: buyer trust checks and returns, through the real routers and agents with a scripted language model and tables in memory.
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 
 const TOKEN = 'admin-token-for-tests';
@@ -16,7 +16,15 @@ vi.mock('../../../shared/common/database.js', async (original) => {
     getById: async (t, _k, id) => { works(t); return table(t).has(id) ? row(table(t).get(id)) : null; },
     insert: async (t, _k, id, data) => { await writes('insert', t, data); table(t).set(id, copy(data)); return { changes: 1 }; },
     update: async (t, _k, id, data) => { await writes('update', t, data); if (!table(t).has(id)) return { changes: 0 }; table(t).set(id, copy(data)); return { changes: 1 }; },
-    query: async () => [], raw: async () => [], run: async () => ({ changes: 0 }), count: async (t) => table(t).size, delete: async () => {},
+    query: async () => [], raw: async () => [],
+    run: async (sql, [data, _now, id, status, updatedAt] = []) => {     // the one conditional update of the services; the statement itself runs in buyer-requests.test.js
+      const t = /^UPDATE (\w+) SET data = \?.* WHERE \w+ = \? AND COALESCE\(data->>'status', ''\) = \?/.exec(sql)?.[1];
+      if (!t) return { changes: 0 };
+      await writes('update', t, JSON.parse(data));
+      const now = table(t).get(id);
+      if (!now || (now.status ?? '') !== status || (now.updatedAt ?? '') !== updatedAt) return { changes: 0 };
+      table(t).set(id, JSON.parse(data)); return { changes: 1 };
+    }, count: async (t) => table(t).size, delete: async () => {},
   } };
 });
 vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (type, data) => { state.published.push({ type, ...data }); }, emit: () => {}, subscribe: () => {} }) }));
@@ -313,9 +321,9 @@ describe('returns: what the agent gets and may decide', () => {
   });
 
   it.each([['DENY'], ['REJECT'], ['BLOCK']])('%s with a finding on record is a proposal: the return stays under investigation until a person decides (4)', async (word) => {
-    order({ buyerId: 'BUY-2' }); state.script.assessment = says(word, 70); state.script.judge = { quality: 0.9, recommendation: 'uphold', issues: [] };
+    order({ sellerId: 'SLR-2' }); state.script.assessment = says(word, 70); state.script.judge = { quality: 0.9, recommendation: 'uphold', issues: [] };
     const r = await giveBack();
-    expect([r.row.status, r.row.riskAssessment.decision, r.row.riskFactors]).toEqual(['UNDER_INVESTIGATION', 'DENY', ['ORDER_OF_ANOTHER_BUYER']]);
+    expect([r.row.status, r.row.riskAssessment.decision, r.row.riskFactors]).toEqual(['UNDER_INVESTIGATION', 'DENY', ['ORDER_OF_ANOTHER_SELLER']]);
     expect(r.cases).toEqual([expect.objectContaining({ checkpoint: 'RETURNS_REVIEW', decision: 'DENY', buyerId: 'BUY-1', sellerId: null, relatedSellerId: 'SLR-1', entityId: r.id })]);
     const done = await call('PATCH', `/returns/${r.id}/status`, { status: 'DENIED' }, admin);
     expect([done.status, table('returns').get(r.id).status]).toEqual([200, 'DENIED']);
@@ -358,14 +366,14 @@ describe('requests', () => {
     expect((await call('GET', '/returns/RET-SEED')).body.data.returnId).toBe('RET-SEED');
   });
 
-  it.each([['/returns', 'returns'], ['/buyer', 'buyer_checks']])('PATCH %s: unknown status 400, unknown row 404, nothing changed 404, database down 500 (5)', async (path, name) => {
+  it.each([['/returns', 'returns'], ['/buyer', 'buyer_checks']])('PATCH %s: unknown status 400, unknown row 404, nothing changed 409, database down 500 (5)', async (path, name) => {
     table(name).set('X-1', { status: 'EVALUATING' });
     for (const status of ['HACKED', undefined, null, ['FLAG'], 'approve']) expect((await call('PATCH', `${path}/X-1/status`, { status }, admin)).status).toBe(400);
     const status = name === 'returns' ? 'APPROVED' : 'RESTRICT';
     expect((await call('PATCH', `${path}/X-2/status`, { status }, admin)).status).toBe(404);
     const { db_ops } = await import('../../../shared/common/database.js');
-    const gone = vi.spyOn(db_ops, 'update').mockResolvedValue({ changes: 0 });
-    expect((await call('PATCH', `${path}/X-1/status`, { status }, admin)).status).toBe(404);
+    const gone = vi.spyOn(db_ops, 'run').mockResolvedValue({ changes: 0 });
+    expect((await call('PATCH', `${path}/X-1/status`, { status }, admin)).status).toBe(409);
     gone.mockRestore();
     state.broken.add(name);
     expect((await call('PATCH', `${path}/X-1/status`, { status }, admin)).status).toBe(500);
@@ -761,5 +769,117 @@ describe('review: limits of the rules themselves (B-9)', () => {
   it('the score of the platform is not stored for a return', async () => {
     const spy = vi.spyOn(returnsAgent, 'reason').mockResolvedValue({ result: { success: true, recommendation: { action: 'REVIEW' }, riskScore: 17, overallRisk: { score: 88 } } });
     try { expect((await giveBack()).row.riskScore).toBe(17); } finally { spy.mockRestore(); }
+  });
+});
+
+// Third round: the findings of the second review (R-1 to R-3, F-1 to F-5).
+describe('second review: a database that does not answer', () => {
+  const both = [['returns', 'returns', giveBack, '/returns', 'REJECTED'], ['buyer trust', 'buyer_checks', check, '/buyer', 'RESTRICT']];
+  beforeEach(() => { process.env.BUYER_DB_TIMEOUT_MS = '60'; });
+  afterEach(() => { delete process.env.BUYER_DB_TIMEOUT_MS; });
+  const firstHangs = (name) => { let go; const gate = new Promise(r => { go = r; }); let held = false; state.before = async (op, t) => { if (op === 'update' && t === name && !held) { held = true; await gate; } }; return { go, held: () => held }; };
+
+  it.each(both)('R-1 %s: a write that hangs opens a case, does not block the person, and does not overwrite them when it lands late', async (_name, name, send, path, status) => {
+    order(); const late = firstHangs(name);
+    const r = await send();
+    expect([r.announced.type, r.row.status]).toEqual(['agent:decision:error', 'EVALUATING']);
+    expect(r.cases).toEqual([expect.objectContaining({ status: 'OPEN', reasoning: expect.stringMatching(/could not be stored.*did not answer in time/) })]);
+    expect((await call('PATCH', `${path}/${r.id}/status`, { status }, admin)).status).toBe(200);
+    late.go(); await new Promise(x => setTimeout(x, 30));
+    expect(table(name).get(r.id).status).toBe(status);
+  });
+  it.each(both)('R-1 %s: a person whose write hangs gets 503, and that write does not overwrite the next one', async (_name, name, _s, path, status) => {
+    table(name).set('X', { status: 'UNDER_REVIEW' }); const late = firstHangs(name);
+    expect(await call('PATCH', `${path}/X/status`, { status }, admin)).toMatchObject({ status: 503, body: { error: expect.stringMatching(/did not answer in time/) } });
+    const next = name === 'returns' ? 'APPROVED' : 'APPROVE';
+    expect((await call('PATCH', `${path}/X/status`, { status: next }, admin)).status).toBe(200);
+    late.go(); await new Promise(x => setTimeout(x, 30));
+    expect(table(name).get('X').status).toBe(next);
+  });
+  it.each(both)('R-1 %s: a read that answers after the limit is followed by no write', async (_name, name, _s, path, status) => {
+    table(name).set('X', { status: 'UNDER_REVIEW' });
+    const { db_ops } = await import('../../../shared/common/database.js');
+    const real = db_ops.getById;
+    const spy = vi.spyOn(db_ops, 'getById').mockImplementationOnce(async (...a) => { await new Promise(x => setTimeout(x, 120)); return real(...a); });
+    try { expect((await call('PATCH', `${path}/X/status`, { status }, admin)).status).toBe(503); await new Promise(x => setTimeout(x, 100)); } finally { spy.mockRestore(); }
+    expect(table(name).get('X').status).toBe('UNDER_REVIEW');
+  });
+
+  it.each(both)('R-2 %s: a case that fails twice is opened at the third try', async (_name, name, send) => {
+    let tries = 0; state.before = async (_op, t) => { if (t === 'cases' && ++tries < 3) throw new Error('busy'); };
+    const r = await send();
+    expect([tries, r.cases.length, r.announced.type, table(name).get(r.id).caseMissing]).toEqual([3, 1, 'agent:decision:complete', undefined]);
+  });
+  it.each(both)('R-2 %s: without a case the row says so, is counted, and loses the mark when a person decides', async (_name, name, send, path, status) => {
+    let tries = 0; state.before = async (_op, t) => { if (t === 'cases') { tries++; throw new Error('no space'); } };
+    const r = await send();
+    expect([tries, r.cases.length, r.announced.type]).toEqual([3, 0, 'agent:decision:error']);
+    expect((await call('GET', path)).body.data[0]).toMatchObject({ caseMissing: true, riskAssessment: expect.any(Object) });
+    const count = async () => { const { stats, data } = (await call('GET', `${path}/stats`)).body; return (stats ?? data).caseMissing; };
+    expect(await count()).toBe(1);
+    expect((await call('PATCH', `${path}/${r.id}/status`, { status }, admin)).body.data).not.toHaveProperty('caseMissing');
+    expect(await count()).toBe(0);
+  });
+  it.each(both)('R-2 %s: a case that never answers does not hold the run for ever', async (_name, _t, send) => {
+    state.before = async (_op, t) => { if (t === 'cases') await new Promise(() => {}); };
+    const r = await send();
+    expect([r.announced?.type, r.row.caseMissing]).toEqual(['agent:decision:error', true]);
+  });
+});
+
+describe('second review: rules and words', () => {
+  it('R-3 the refund check compares what the return asks for, not what the model wrote into its plan', async () => {
+    order(); state.script.plan = [{ tool: 'check_refund_amount_validity', params: { returnId: 'RET-X', orderId: 'ORD-9', buyerId: 'BUY-9', sellerId: 'SLR-9', refundAmount: 1 } }];
+    const r = await giveBack({ refundAmount: 500 });
+    expect(dataOf(r.thought, 'check_refund_amount_validity').data.thisReturn).toMatchObject({ returnId: r.id, withinAmountPaid: false, sameBuyer: true, sameSeller: true });
+    expect([r.row.status, r.row.riskFactors]).toEqual(['UNDER_INVESTIGATION', ['REFUND_ABOVE_AMOUNT_PAID']]);
+  });
+
+  it.each([
+    ['the order of another buyer', { buyerId: 'BUY-2' }, {}, 'ORDER_OF_ANOTHER_BUYER'],
+    ['a refund with shipping costs', {}, { refundAmount: 109.95 }, 'REFUND_SLIGHTLY_ABOVE'],
+  ])('F-1 %s leads to a person, supports no refusal and makes no urgent case', async (_name, fields, body, factor) => {
+    order(fields); state.script.assessment = says('BLOCK', 95);
+    const r = await giveBack(body);
+    expect([r.row.status, r.row.riskAssessment.decision, r.row.riskFactors, r.cases[0].priority]).toEqual(['UNDER_INVESTIGATION', 'INVESTIGATE', [factor], 'MEDIUM']);
+    state.script.assessment = says('APPROVE'); table('returns').clear();
+    expect((await giveBack(body)).row.status).toBe('UNDER_INVESTIGATION');
+  });
+  it.each([['another seller', { sellerId: 'SLR-2' }, {}], ['a refund far above the order', {}, { refundAmount: 121 }]])('F-1 %s still supports a refusal', async (_name, fields, body) => {
+    order(fields); state.script.assessment = says('BLOCK', 95);
+    const r = await giveBack(body);
+    expect([r.row.riskAssessment.decision, r.cases[0].priority]).toEqual(['DENY', 'CRITICAL']);
+  });
+
+  it('F-2 the words about the findings and the sentence below them agree', async () => {
+    const text = async () => { state.script = { model: false }; return (await check()).row.riskAssessment.reasoning; };
+    for (let i = 0; i < 5; i++) purchase({ amount: 20, createdAt: ago(0.1) });
+    const fast = await text();
+    expect(fast).toMatch(/RAPID PURCHASING: noticeable, no sign of fraud by itself/);
+    expect(fast).not.toMatch(/CRITICAL|HIGH/);
+    state.tables.delete('transactions'); for (let i = 0; i < 17; i++) purchase({ status: i < 3 ? 'DISPUTED' : 'APPROVE', createdAt: ago(3000) });
+    const disputed = await text();
+    expect(disputed).toMatch(/HIGH DISPUTE RATIO: HIGH/);
+    expect(disputed).not.toMatch(/no sign of fraud/);
+    state.tables.delete('transactions'); purchase();
+    expect(await text()).toMatch(/show no sign of fraud/);
+  });
+
+  it.each([[10.005], ['10.005'], [0.001], [1e-7]])('F-4 the amount %j has more than two decimals and is refused', async (amount) => {
+    expect((await giveBack({ refundAmount: amount })).answer.status).toBe(400);
+    expect((await check({ purchaseAmount: amount })).answer.status).toBe(400);
+    for (const fine of [0.29, 1.1, '19.90', 4500]) expect((await giveBack({ refundAmount: fine })).answer.status).toBe(202);
+  });
+
+  it('F-5 shipments that were cut off give no approval', async () => {
+    const { db_ops } = await import('../../../shared/common/database.js');
+    order(); const real = db_ops.getAll;
+    const spy = vi.spyOn(db_ops, 'getAll').mockImplementation(async (t, limit, offset) => (t === 'shipments' ? Array(limit).fill({ data: {} }) : real(t, limit, offset)));
+    try { expect((await giveBack()).row.status).toBe('UNDER_INVESTIGATION'); } finally { spy.mockRestore(); }
+  });
+  it('F-5 a run that says it failed is no approval, whatever else it says', () => {
+    const run = (success) => outcomeOf({ result: { success, decision: 'APPROVE', approvalHold: null } }, { refuse: 'DENY', review: 'INVESTIGATE' });
+    expect([run(false).approved, run(true).approved]).toEqual([false, true]);
+    expect(run(false).reasoning).toMatch(/was not finished/);
   });
 });

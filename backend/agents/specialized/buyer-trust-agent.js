@@ -500,6 +500,7 @@ export class BuyerTrustAgent extends BaseAgent {
     result.decision = decision;
     if (result.recommendation) result.recommendation = { ...result.recommendation, action: decision.action, reason: decision.reason };
     result.approvalHold = hold;
+    result.refusalSupported = factors.some(supportsRestriction);
     result.needsHumanReview = result.needsHumanReview || decision.action !== 'APPROVE';
     result.reasoning = this.generateReasoning(factors, decision);
   }
@@ -604,13 +605,13 @@ export class BuyerTrustAgent extends BaseAgent {
     if (risk.score >= (thresholds.AUTO_REJECT_MIN_RISK || 66) || risk.criticalFactors > 0) {
       return { action: 'RESTRICT', confidence: 0.90, reason: 'The records show a high risk: a restriction is proposed' };
     } else if (risk.score >= (thresholds.AUTO_APPROVE_MAX_RISK || 31)) {
-      return { action: 'FLAG', confidence: 0.75, reason: 'Moderate buyer risk — flagging for additional verification' };
+      return { action: 'FLAG', confidence: 0.75, reason: 'What was found has enough points that a person has to look at it' };
     }
-    return { action: 'APPROVE', confidence: 0.85, reason: 'The records of this buyer show no sign of fraud' };
+    return { action: 'APPROVE', confidence: 0.85, reason: factors.some(supportsRestriction) ? 'The points of what was found are below the limit for a person' : 'The records of this buyer show no sign of fraud' };
   }
 
   generateReasoning(factors, decision) {
-    const desc = factors.map(f => `- ${f.factor.replace(/_/g, ' ')}: ${f.severity} (score: ${f.score})`).join('\n');
+    const desc = factors.map(f => `- ${f.factor.replace(/_/g, ' ')}: ${supportsRestriction(f) ? f.severity : 'noticeable, no sign of fraud by itself'} (score: ${f.score})`).join('\n');
     return `## Buyer Trust Summary\n\n### Risk Factors:\n${desc || '- No significant risk factors'}\n\n### Decision: ${decision.action}\n${decision.reason}${Number.isFinite(decision.confidence) ? `\n\n### Confidence: ${(decision.confidence * 100).toFixed(0)}%` : ''}`.trim();
   }
 

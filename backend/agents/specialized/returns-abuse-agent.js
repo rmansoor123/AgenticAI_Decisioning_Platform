@@ -292,11 +292,13 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     const answer = result.recommendation ?? result.decision;
     const word = wordOf(answer);
     const hold = returnHold(thought.actions, input);
+    const findings = returnFindings(thought.actions, input.returnId);
+    const mayRefuse = findings.some(f => f.refusal);
     let action = threeWay(answer, { refuse: 'DENY', review: 'INVESTIGATE' });
     let reason = (isObject(answer) && (answer.reason || answer.reasoning)) || (word ? '' : 'The agent gave no decision: a person has to look at it');
-    if (action === 'DENY' && returnFindings(thought.actions, input.returnId).length === 0) {
+    if (action === 'DENY' && !mayRefuse) {
       action = 'INVESTIGATE';
-      reason = `Nothing on record speaks against this return, so it cannot be refused: a person has to look at it. The agent said: ${reason || word}`;
+      reason = `${findings.length > 0 ? 'What was found can have harmless causes' : 'Nothing on record speaks against this return'}, so it cannot be refused: a person has to look at it. The agent said: ${reason || word}`;
     }
     if (action === 'APPROVE' && !hold) reason = [reason, RETURN_BASIS].filter(Boolean).join('. ');
     if (hold && action === 'APPROVE') { action = 'INVESTIGATE'; reason = hold.reason; } else if (hold && !reason.includes(hold.reason)) reason = [reason, hold.reason].filter(Boolean).join('. ');
@@ -304,6 +306,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     result.recommendation = { ...(isObject(answer) ? answer : {}), action, reason, ...(word !== action && { originalAction: answer?.originalAction ?? word }) };
     result.reasoning = reason;
     result.approvalHold = hold;
+    result.refusalSupported = mayRefuse;
     result.pattern = patternOf(thought.actions, input.sellerId);
   }
 

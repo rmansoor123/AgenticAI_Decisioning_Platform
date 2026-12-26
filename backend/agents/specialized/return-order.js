@@ -44,7 +44,7 @@ export async function readOrderBook(db) {
 
   /** What the caller says about the purchase is not used: it would be compared with itself. */
   return function compare({ returnId, orderId, buyerId, sellerId, refundAmount }) {
-    const base = { returnId, order: 'unknown', amountPaid: null, refundedBefore: null, withinAmountPaid: null, sameBuyer: null, sameSeller: null };
+    const base = { returnId, order: 'unknown', amountPaid: null, refundedBefore: null, withinAmountPaid: null, excess: null, sameBuyer: null, sameSeller: null };
     if (idOf(orderId) === null) return base;
     const { payments, parcels, others, unclear } = recordsOf(idOf(orderId));
     const contested = payments.some(p => isContested(p) || wordOf(p.type) === 'REFUND');
@@ -59,7 +59,7 @@ export async function readOrderBook(db) {
     const readable = earlier.every(r => refundOf(r) !== null);
     // with another open return on the order nobody knows yet what is left
     const within = !isAmount(refundAmount) ? null : cents(refundAmount) + refunded > paid ? false : readable && cents(refundAmount) + all <= paid ? true : null;
-    return { ...base, order: contested ? 'contested' : 'known', amountPaid: order.amount, refundedBefore: refunded / 100, withinAmountPaid: within, sameBuyer: compareIds(order.buyerId, buyerId), sameSeller: compareIds(order.sellerId, sellerId) };
+    return { ...base, order: contested ? 'contested' : 'known', amountPaid: order.amount, refundedBefore: refunded / 100, withinAmountPaid: within, excess: within === false ? (cents(refundAmount) + refunded - paid) / 100 : null, sameBuyer: compareIds(order.buyerId, buyerId), sameSeller: compareIds(order.sellerId, sellerId) };
   };
 }
 

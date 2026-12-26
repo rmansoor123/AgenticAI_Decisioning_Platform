@@ -20,7 +20,7 @@ router.get('/stats', handle(async (_req, res) => {
   const { rows } = await readRows(db_ops, TABLE);
   const byStatus = {};
   for (const r of rows) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
-  res.json({ success: true, stats: { total: rows.length, byStatus, stuck: rows.filter(isStuck).length, recent: [...rows].sort(byNewest).slice(0, 5).map(shown) } });
+  res.json({ success: true, stats: { total: rows.length, byStatus, stuck: rows.filter(isStuck).length, caseMissing: rows.filter(r => r.caseMissing).length, recent: [...rows].sort(byNewest).slice(0, 5).map(shown) } });
 }));
 
 // GET /:id — One buyer trust check

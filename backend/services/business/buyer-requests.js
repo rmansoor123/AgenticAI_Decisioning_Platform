@@ -36,6 +36,7 @@ export function amountOf(body, name, { whole = false } = {}) {
   if (!isGiven(value)) return undefined;
   const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
   if (!Number.isFinite(number) || number < 0 || (whole && !Number.isInteger(number))) throw new RequestError(`${name} must be a ${whole ? 'whole ' : ''}number that is not negative`);
+  if (Number(number.toFixed(2)) !== number) throw new RequestError(`${name} can have at most two decimals`);
   return number;
 }
 export function flagOf(body, name) {
@@ -88,6 +89,8 @@ export function outcomeOf(run, { refuse, review }) {
     reasoning: decision === refuse ? `Proposed by the agent, a person decides. ${reasoning}` : reasoning,
     agentId: result.agentId,
     missingChecks: result.approvalHold?.missing ?? [],
+    // a high score that rests on nothing that supports a refusal is no hurry
+    urgent: result.refusalSupported !== false,
     pattern: typeof result.pattern === 'string' ? result.pattern : null,
     riskFactors: (Array.isArray(result.riskFactors) ? result.riskFactors : []).map(f => f.factor),
   };
@@ -96,10 +99,10 @@ export function outcomeOf(run, { refuse, review }) {
 /** Names the buyer. The seller stands beside it and not in `sellerId`, because everything that rates sellers counts the cases there. */
 export async function openCase(db, { outcome, buyerId, sellerId, ...about }) {
   const caseId = `CASE-${randomUUID().substring(0, 8).toUpperCase()}`;
-  const { decision, riskScore, reasoning, agentId, pattern = null } = outcome;
+  const { decision, riskScore, reasoning, agentId, pattern = null, urgent = true } = outcome;
   await db.insert('cases', 'case_id', caseId, {
     caseId, ...about, subject: 'buyer', buyerId: buyerId ?? null, sellerId: null, relatedSellerId: sellerId ?? null, status: 'OPEN', decision, riskScore, reasoning, pattern, agentId,
-    priority: riskScore >= 80 ? 'CRITICAL' : riskScore >= 60 ? 'HIGH' : 'MEDIUM', createdAt: new Date().toISOString(),
+    priority: urgent && riskScore >= 80 ? 'CRITICAL' : urgent && riskScore >= 60 ? 'HIGH' : 'MEDIUM', createdAt: new Date().toISOString(),
   });
   return caseId;
 }
@@ -113,13 +116,33 @@ export async function oneAtATime(key, work) {
   try { return await mine; } finally { if (running.get(key) === settled) running.delete(key); }
 }
 
+/** How many queues are open. */
+export const queues = () => running.size;
+
+const limitOf = (name, usual, most) => { const ms = Number(process.env[name]); return Number.isFinite(ms) && ms > 0 ? Math.min(ms, most) : usual; };
 /** How long a run may take: BUYER_RUN_TIMEOUT_MS, 10 minutes, because a local model needs up to 2 minutes for one answer. */
-const runLimit = () => { const ms = Number(process.env.BUYER_RUN_TIMEOUT_MS); return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 3600000) : 600000; };
+export const runLimit = () => limitOf('BUYER_RUN_TIMEOUT_MS', 600000, 3600000);
+/** How long the database may take for one change: BUYER_DB_TIMEOUT_MS, 10 seconds. */
+const dbLimit = () => limitOf('BUYER_DB_TIMEOUT_MS', 10000, 60000);
+/** Ends the waiting, not the work: `late.expired` tells the work that nobody waits any more, so it must write nothing. */
+async function within(ms, message, work) {
+  const late = { expired: false };
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => { late.expired = true; reject(new RequestError(message(), 503)); }, ms); });
+  try { return await Promise.race([work(late), limit]); } finally { clearTimeout(timer); }
+}
 /** The run of an agent. It never throws and always ends; a failure is an answer that nobody approved. */
 export async function runOf(start) {
-  let timer;
-  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('the time limit was reached')), runLimit()); });
-  try { return await Promise.race([start(), limit]); } catch (error) { return { result: { success: false, error: error.message } }; } finally { clearTimeout(timer); }
+  try { return await within(runLimit(), () => 'the time limit was reached', start); } catch (error) { return { result: { success: false, error: error.message } }; }
+}
+/**
+ * For money: when the database does not answer, the lock stays, because the write may still arrive. The request and those that wait answer 503,
+ * and those that waited are never carried out.
+ */
+export function onceAtATime(key, work) {
+  let started = false;
+  const message = () => (started ? 'The database did not answer in time. The refund may still be paid: look at the payment before you try again' : 'An earlier refund of this payment is not finished. Nothing was refunded by this request');
+  return within(dbLimit(), message, late => oneAtATime(key, () => { if (late.expired) return null; started = true; return work(late); }));
 }
 
 /** The stored fields as they are shown: without the device, which needs a login, and with `stuck` when a run did not end, as after a restart. */
@@ -131,35 +154,63 @@ export function shown(row) {
 export const isStuck = (row) => row.status === 'EVALUATING' && !(Date.now() - Date.parse(row.createdAt) <= runLimit() + 60000);
 
 /**
- * Writes the result into the row, unless a person set the status in the meantime, and opens a case for everything that is not approved. A
- * result that cannot be written gets a case too, because the row alone would wait for ever.
+ * Reads a row and writes `change(row)`, in one statement that does nothing when status or updatedAt are no longer those that were read. So a
+ * write that arrives after the time limit overwrites nobody, also not from another gateway. Works on Postgres and SQLite.
+ */
+const changeIfSame = (db, { table, idField, id, notFound = `${id} is no longer stored` }, change) => oneAtATime(`${table}:${id}`, () =>
+  within(dbLimit(), () => 'The database did not answer in time; the change may still arrive', async (late) => {
+    for (let i = 0; i < 3; i++) {
+      const stored = await db.getById(table, idField, id);
+      if (late.expired) return null;
+      if (!stored) throw new RequestError(notFound, 404);
+      const row = rowData(stored);
+      const now = new Date().toISOString();
+      const data = { ...change(row), updatedAt: now };
+      const answer = await db.run(`UPDATE ${table} SET data = ?, updated_at = ? WHERE ${idField} = ? AND COALESCE(data->>'status', '') = ? AND COALESCE(data->>'updatedAt', '') = ?`,
+        [JSON.stringify(data), now, id, String(row.status ?? ''), String(row.updatedAt ?? '')]);
+      if (answer?.changes > 0) return data;
+      if (late.expired) return null;
+    }
+    throw new RequestError(`${id} could not be changed, or somebody else changed it at the same time. Read it again`, 409);
+  }));
+const withoutMark = ({ caseMissing: _mark, ...row }) => row;
+
+const TRIES = 3;
+/** Each try has an id of its own: a late one can give a second case, but it never overwrites a case that a person already works on. */
+async function openCaseSurely(db, about) {
+  for (let i = 1; ; i++) {
+    try { return await within(dbLimit(), () => 'the database did not answer in time', () => openCase(db, about)); } catch (error) {
+      if (i === TRIES) throw error;
+      await new Promise(r => setTimeout(r, 100 * i));
+    }
+  }
+}
+
+/**
+ * Writes the result into the row and keeps a status that a person set in the meantime. Everything that is not approved, and every result that
+ * cannot be written, gets a case. Until the case is there the row says caseMissing.
  */
 export async function settle(db, { table, idField, id, outcome, status, review, fields, about }) {
+  const where = { table, idField, id };
   let decidedByPerson = false;
   let failed = null;
   try {
-    decidedByPerson = await oneAtATime(`${table}:${id}`, async () => {
-      const stored = await db.getById(table, idField, id);
-      if (!stored) throw new Error(`${id} is no longer stored`);
-      const row = rowData(stored);
-      const open = row.status === 'EVALUATING';
-      await changeRow(db, table, idField, id, { ...row, ...fields, status: open ? status : row.status, updatedAt: new Date().toISOString() });
-      return !open;
+    await changeIfSame(db, where, (row) => {
+      decidedByPerson = row.status !== 'EVALUATING';
+      return { ...row, ...fields, ...(!decidedByPerson && { status, ...(!outcome.approved && { caseMissing: true }) }) };
     });
   } catch (error) { failed = error; }
   if (!failed && (outcome.approved || decidedByPerson)) return;
   const forPerson = failed ? { ...outcome, decision: outcome.approved ? review : outcome.decision, reasoning: `The result could not be stored (${failed.message}): a person has to look at it. The agent said: ${outcome.reasoning}` } : outcome;
-  try { await openCase(db, { ...about, outcome: forPerson }); } catch (error) { throw new Error([failed?.message, `no case could be opened: ${error.message}`].filter(Boolean).join('; ')); }
+  try { await openCaseSurely(db, { ...about, outcome: forPerson }); } catch (error) {
+    if (failed) await changeIfSame(db, where, row => ({ ...row, caseMissing: true })).catch(() => {});
+    throw new Error([failed?.message, `no case could be opened: ${error.message}`].filter(Boolean).join('; '));
+  }
   if (failed) throw failed;
+  await changeIfSame(db, where, withoutMark).catch(error => console.error(`[BuyerRequests] ${id} has a case, but is still marked as without one:`, error.message));
 }
-/** A person sets the status, never in the middle of a run that stores its result. */
-export const setStatus = (db, { table, idField, id, status, notFound }) => oneAtATime(`${table}:${id}`, async () => {
-  const stored = await db.getById(table, idField, id);
-  if (!stored) throw new RequestError(notFound, 404);
-  const data = { ...rowData(stored), status, updatedAt: new Date().toISOString() };
-  await changeRow(db, table, idField, id, data);
-  return shown(data);
-});
+/** A person sets the status. */
+export const setStatus = async (db, { status, ...where }) => shown(await changeIfSame(db, where, row => ({ ...withoutMark(row), status })));
 export async function changeRow(db, table, idField, id, data) {
   const answer = await db.update(table, idField, id, data);
   if (!(answer?.changes > 0)) throw new RequestError(`Nothing was changed: ${id} was not found`, 404);

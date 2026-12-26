@@ -30,7 +30,7 @@ router.get('/stats', handle(async (_req, res) => {
     if (record.riskScore > 0) flagged++;
     totalRefunds += Number.isFinite(record.refundAmount) ? record.refundAmount : 0;
   }
-  res.json({ success: true, data: { total: rows.length, byStatus, byReason, stuck: rows.filter(isStuck).length, flagged, totalRefunds } });
+  res.json({ success: true, data: { total: rows.length, byStatus, byReason, stuck: rows.filter(isStuck).length, caseMissing: rows.filter(r => r.caseMissing).length, flagged, totalRefunds } });
 }));
 
 // GET /:id — Get by ID, the key of the table: seeded rows carry it as returnId, others as return_id

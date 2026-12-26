@@ -2,7 +2,7 @@ import express from 'express';
 import { getDbOps } from '../../../shared/common/database-factory.js';
 import { requireSafetyAdmin } from '../../trust-safety/api/admin-auth.js';
 import { differsInCase, sameId } from '../../../agents/specialized/buyer-checks.js';
-import { amountOf, bodyOf, changeRow, handle, oneAtATime, readRows, RequestError, rowData, textOf } from '../buyer-requests.js';
+import { amountOf, bodyOf, changeRow, handle, onceAtATime, readRows, RequestError, rowData, textOf } from '../buyer-requests.js';
 
 const router = express.Router();
 
@@ -316,7 +316,7 @@ function refundedCents(value) {
 }
 const currencyWord = (v) => String(v).trim().toUpperCase();
 
-async function refund(db_ops, paymentId, body) {
+async function refund(db_ops, paymentId, body, late) {
   const found = await db_ops.getById('workflow_payments', 'payment_id', paymentId);
   if (!found) throw new RequestError('Payment not found', 404);
   const payment = rowData(found);
@@ -330,6 +330,8 @@ async function refund(db_ops, paymentId, body) {
   if (!complete) throw new RequestError('The earlier refunds could not all be read, so nothing can be refunded', 503);
   if (rows.some(r => differsInCase(r.paymentId, paymentId))) throw new RequestError('There is an earlier refund whose payment number differs only in upper and lower case, so nothing can be refunded', 409);
   const earlier = rows.filter(r => sameId(r.paymentId, paymentId));
+  const named = earlier.find(r => isGiven(r.currency))?.currency;
+  if (!isGiven(payment.currency) && named !== undefined) throw new RequestError(`The payment names no currency, but an earlier refund is in ${named}, so nothing can be refunded`, 409);
   if (earlier.some(r => isGiven(r.currency) && currencyWord(r.currency) !== currencyWord(payment.currency))) throw new RequestError('An earlier refund is in another currency than the payment, so nothing can be refunded', 409);
   // the payment and the refund records can differ when a write failed in between: the higher sum counts
   const noted = payment.refundedTotal ?? payment.refundAmount;
@@ -342,6 +344,7 @@ async function refund(db_ops, paymentId, body) {
   if (wanted <= 0) throw new RequestError('amount must be higher than 0');
   if (wanted > rest) throw new RequestError(`At most ${rest / 100} can be refunded`);
 
+  if (late.expired) throw new RequestError('The database did not answer in time. Nothing was refunded', 503);
   const now = new Date().toISOString();
   const refundId = `REF-${ts36()}`;
   const refundAmount = wanted / 100;
@@ -357,7 +360,7 @@ async function refund(db_ops, paymentId, body) {
 router.post('/:paymentId/refund', requireSafetyAdmin(), handle(async (req, res) => {
   const body = req.body === undefined ? {} : bodyOf(req);
   const { paymentId } = req.params;
-  res.json({ success: true, data: await oneAtATime(`workflow_payments:${paymentId}`, () => refund(getDbOps(), paymentId, body)) });
+  res.json({ success: true, data: await onceAtATime(`workflow_payments:${paymentId}`, late => refund(getDbOps(), paymentId, body, late)) });
 }));
 
 export default router;
