@@ -14,6 +14,8 @@ import { LayerSkippedError } from './constants.js';
 
 export const DEFAULT_JUDGE_MODEL = 'gpt-4o-mini';
 export const NOT_CALIBRATED = 'local model, not calibrated';
+export const NO_CREDIT = 'OpenAI has no credit';
+export const NO_KEY = 'no key for OpenAI';
 export const createOpenAI = (opts) => new OpenAI({ ...opts, fetch: createCreditAwareFetch() });
 
 let ownLocal = null;   // for a process without the platform's client
@@ -24,11 +26,12 @@ export function createSafetyLlm({ env = process.env, makeOpenAI = createOpenAI, 
   const model = env.SAFETY_JUDGE_MODEL || DEFAULT_JUDGE_MODEL;
   const key = openAiKey(env);
   let client;
-  if (!isHostedModelName(model)) client = createFallbackClient({ local: localClient(env) });
-  else if (key) client = createFallbackClient({ remote: makeOpenAI({ apiKey: key, timeout, maxRetries }) });
-  else if (localFallback()) client = createFallbackClient({ local: localClient(env) });
+  let why;   // the reason when the local model answers
+  if (!isHostedModelName(model)) [client, why] = [createFallbackClient({ local: localClient(env) }), 'chosen in the settings'];
+  else if (key) [client, why] = [createFallbackClient({ remote: makeOpenAI({ apiKey: key, timeout, maxRetries }) }), NO_CREDIT];
+  else if (localFallback()) [client, why] = [createFallbackClient({ local: localClient(env) }), NO_KEY];
   else return null;
-  const note = () => { const plan = client.plan(model); return plan.local ? `${NOT_CALIBRATED} (${plan.model})` : null; };
+  const note = () => { const plan = client.plan(model); return plan.local ? `${NOT_CALIBRATED} (${plan.model}, ${why})` : null; };
   return { client, model, note };
 }
 

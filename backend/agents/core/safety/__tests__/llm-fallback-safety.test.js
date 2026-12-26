@@ -192,6 +192,16 @@ describe('moderation', () => {
     expect(localFallback().moderation.snapshot().state).toBe('local');
     expect(localFallback().state.snapshot().state).toBe('openai');
   });
+  it('the status names the reason: no credit, no key, or nobody to answer', async () => {
+    enable();
+    const l = layer('safe');
+    const alone = new ModerationLayer({ client: openai(null, refuse()) });
+    expect([l.note(), alone.note()]).toEqual([null, null]);
+    await run(l, [mod('HATE', ['hate'])]);
+    expect(l.note()).toMatch(/^local model, not calibrated \(llama-guard3:8b, OpenAI has no credit; it stands in for hate, self-harm, sexual and illicit; harassment and violence are not available\)$/);
+    expect(alone.note()).toBe('not available: OpenAI has no credit and Llama Guard is not installed');
+    expect(new ModerationLayer({ client: null, standIn: l.standIn }).note()).toContain('(llama-guard3:8b, no key for OpenAI;');
+  });
   it('without the fallback the refusal comes through', async () => {
     const l = layer('safe');
     await expect(run(l, [mod('HATE', ['hate'])])).rejects.toMatchObject({ code: 'insufficient_quota' });
@@ -424,7 +434,7 @@ describe('what is installed', () => {
     const makeOpenAI = vi.fn();
     const { layers, layerStatus } = await buildLayers({ ...base(), makeOpenAI, env: { OPENAI_API_KEY: 'sk-test', SAFETY_JUDGE_MODEL: LOCAL } });
     expect(layers.map(l => l.name)).toEqual(expect.arrayContaining(['llm_judge', 'grounding']));
-    expect(layerStatus.find(s => s.name === 'llm_judge').reason).toBe(`local model, not calibrated (${LOCAL})`);
+    expect(layerStatus.find(s => s.name === 'llm_judge').reason).toBe(`local model, not calibrated (${LOCAL}, chosen in the settings)`);
     expect(makeOpenAI).not.toHaveBeenCalled();
   });
   it('the status changes with the state', async () => {
@@ -433,7 +443,7 @@ describe('what is installed', () => {
     const status = layerStatus.find(s => s.name === 'llm_judge');
     expect(status.reason).toBeNull();
     localFallback().state.outOfCredit(localFallback().state.begin());
-    expect(JSON.parse(JSON.stringify(status))).toEqual({ name: 'llm_judge', installed: true, reason: `local model, not calibrated (${LOCAL})` });
+    expect(JSON.parse(JSON.stringify(status))).toEqual({ name: 'llm_judge', installed: true, reason: `local model, not calibrated (${LOCAL}, OpenAI has no credit)` });
   });
   it('no key: local in the platform, not installed in a script', async () => {
     const names = async () => (await buildLayers({ ...base(), env: {} })).layers.map(l => l.name);
@@ -441,6 +451,8 @@ describe('what is installed', () => {
     expect(createTrajectoryJudge({ env: {}, budget, costTracker })).toBeNull();
     enable();
     expect(await names()).toContain('llm_judge');
+    const { layerStatus } = await buildLayers({ ...base(), env: {} });
+    expect(layerStatus.find(x => x.name === 'llm_judge').reason).toBe(`local model, not calibrated (${LOCAL}, no key for OpenAI)`);
     expect(createTrajectoryJudge({ env: {}, budget, costTracker })).not.toBeNull();
   });
 });

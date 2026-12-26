@@ -10,7 +10,7 @@
 import { toText, headTail } from '../constants.js';
 import { errorCode, isOutOfCredit, limitedRecheck, localFallback, openAiKey, reportOutOfCredit } from '../../llm-fallback.js';
 import { parseLlamaGuard } from './llama-guard-layer.js';
-import { createOpenAI } from '../llm-clients.js';
+import { NOT_CALIBRATED, NO_CREDIT, NO_KEY, createOpenAI } from '../llm-clients.js';
 
 /**
  * OpenAI category -> Llama Guard 3 hazards that mean the same. Left out on purpose, because no hazard matches: harassment (S5 is
@@ -54,9 +54,10 @@ export class ModerationLayer {
   /** For the layer status. */
   note() {
     if (!this._standInNow()) return null;
+    const why = this.client ? NO_CREDIT : NO_KEY;
     return this.standIn
-      ? `local model, not calibrated (${this.standIn.model} stands in for hate, self-harm, sexual and illicit; harassment and violence are not available)`
-      : 'not available: OpenAI moderation cannot be asked and Llama Guard is not installed';
+      ? `${NOT_CALIBRATED} (${this.standIn.model}, ${why}; it stands in for hate, self-harm, sexual and illicit; harassment and violence are not available)`
+      : `not available: ${why} and Llama Guard is not installed`;
   }
 
   async evaluate(content, { policies }) {
