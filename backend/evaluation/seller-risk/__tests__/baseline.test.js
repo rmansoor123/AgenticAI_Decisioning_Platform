@@ -142,6 +142,22 @@ it('every repetition of every setting and seed has its own random numbers', asyn
   expect(new Set(seeds).size).toBe(seeds.length);
 });
 
+it('counts a decision that changes in a later repetition only', async () => {
+  // in the third repetition the list of sellers stays empty, so nobody finds itself
+  let started = 0;
+  const seal = () => {
+    const m = sealMachine();
+    const { startRun, setSellers } = m;
+    m.startRun = (s) => { started++; startRun(s); };
+    m.setSellers = (rows) => setSellers(started === 3 ? [] : rows);
+    return m;
+  };
+  const { spread } = (await runBoth({ seeds: [1], count: 100, repetitions: 3, seal })).present.chosen.nothing;
+  expect(spread.repetitions).toBe(3);
+  expect(spread.decisionChanges.count).toBeGreaterThan(0);
+  expect(spread.approved.honest.max).toBeGreaterThan(spread.approved.honest.min);
+});
+
 describe('the path itself', () => {
   const withPath = async (work) => {
     const machine = sealMachine();
@@ -218,6 +234,12 @@ describe('what may run, and what is written', () => {
       all: { fraud: { nothing: { count: 1, of: 10 }, kycVerified: { count: 2 }, bankVerified: { count: 7 }, both: { count: 8, of: 10 }, bothAndIdScan: { count: 9 } }, honest: { nothing: { count: 2 }, both: { count: 9 } } },
       us: { fraud: { nothing: { count: 1, of: 2 } } }, other: { honest: { both: { count: 8, of: 16 } } },
     });
+    expect(Object.keys(report.hashes).sort()).toEqual([
+      'agents/core/base-agent.js', 'agents/core/threshold-manager.js', 'agents/specialized/seller-onboarding-agent.js', 'agents/tools/external-apis.js', 'agents/tools/fraud-databases.js', 'agents/tools/free-apis.js', 'agents/tools/ofac-screening.js',
+      'evaluation/kya/verification-eval.js', ...['baseline', 'honest', 'present', 'score', 'sealed'].map(f => `evaluation/seller-risk/${f}.js`), 'services/ato/simulator/rng.js',
+      'services/ml-platform/models/onboarding-feature-extractor.js', 'services/ml-platform/models/onboarding-risk-model.js', 'services/seller-risk/assess.js', 'services/seller-risk/checks/from-tool-result.js', 'services/seller-risk/checks/result.js',
+      'services/seller-risk/decision.js', 'services/seller-risk/simulator/catalog.js', 'services/seller-risk/simulator/plan.js', 'services/seller-risk/simulator/provider.js',
+    ]);
     for (const h of Object.values(report.hashes)) expect(h).toMatch(/^[0-9a-f]{64}$/);
     await expect(runBaseline({ reportFile, git: clean, run: asked })).rejects.toThrow('baseline_report_exists');
     expect(asked).toHaveBeenCalledTimes(1);
@@ -232,6 +254,8 @@ describe('what may run, and what is written', () => {
     expect(text).toContain('10 to 16 points of risk for a seller who states nothing');
     expect(text).toContain('5 of 6 sellers from the US and 1 of 24 from other countries');
     expect(text).toContain('25 points');
+    expect(text).toMatch(/stated ID scan: 20 points less for a valid one and 15 less for a matching face.*Nobody verifies/);
+    expect(text).toContain("`nothing` (the form's default)");
     expect(text).toContain('No decision changed in the repetitions');
     expect(text).toContain('API_MODE=simulation');
     expect(text).toContain('no fresh result');

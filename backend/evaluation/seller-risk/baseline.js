@@ -29,7 +29,7 @@ export const ABOUT = Object.freeze([
   'Nothing left the machine. Address, internet address, e-mail, business and fraud list results of the present path are what its tools make up when nobody answers.',
   'The sellers are simulated. Shares and error rates are assumptions (`assumptions`), no findings. The numbers say nothing about real sellers and are no statement on live accuracy.',
   'The main present setting is `chosen`: the checks that the rules of the agent pick for each seller. `full` (all checks) and `basic` (the basic ones) show the ends.',
-  'What a seller can state in the request, and nobody checks: `nothing` (the form), `kycVerified`, `bankVerified`, `both`, and `bothAndIdScan` (both and a valid ID scan with a matching face).',
+  'What a seller can state in the request, and nobody checks: `nothing` (the form\'s default), `kycVerified`, `bankVerified`, `both`, and `bothAndIdScan` (both and a valid ID scan with a matching face).',
   'The honest settings with the simulated provider were already computed on the seeds 5101-5106 when the simulator was built (S1 Task 4), so there they are no fresh result.',
   'The two decisions are no fair race: with a simulated provider the honest decision has answers that the present one does not have. Without a provider both see the same installation.',
 ]);
@@ -49,6 +49,7 @@ function aboutRun({ present, riskModel }) {
   const scores = low === high ? `about ${low}` : `${low} to ${high}`;
   return [
     `Why a statement changes so many approvals: it replaces the bank check. Without a provider that check is only the sum rule for nine-digit US bank codes. For sellers who state nothing it was passed by ${us.count} of ${us.of} sellers from the US and ${other.count} of ${other.of} from other countries. Whoever passes gets ${-bank.lowest} points less risk; everybody else gets ${bank.highest} points more, although a foreign bank code is no sign of fraud. Who states \`bankVerified\` skips the rule and gets the ${-bank.lowest} points less, a difference of ${bank.highest - bank.lowest} points for most sellers outside the US, with a limit of ${LIMIT_OF_APPROVAL} for an approval. The headline therefore shows the US and other countries apart. The rule separates countries, not fraud from honest sellers.`,
+    'The further step from `both` to `bothAndIdScan` comes from the stated ID scan: 20 points less for a valid one and 15 less for a matching face. Nobody verifies either of them.',
     `${changed === 0 ? 'No decision' : `${changed} decisions`} changed in the repetitions with other random numbers: with API_MODE=free they are used for waiting times and one value that no rule reads. The random answers of the tools belong to API_MODE=simulation and are not measured here.`,
     riskModel.trained
       ? `The risk model has weights from a file; its scores were ${scores} and its result means ${points}.`
