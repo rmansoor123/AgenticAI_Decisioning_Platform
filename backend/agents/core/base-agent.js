@@ -174,6 +174,21 @@ export class BaseAgent {
     this.agentJudge = null;
   }
 
+  /**
+   * The actions of an agent whose `result.decision` is an object and stays one when a later step changes it (reflection, citations, policy,
+   * judge, safety); its revisions and holds also survive a second round of investigation. null: a change writes the action as a text, and
+   * services rely on that, so an agent sets this only together with its service.
+   */
+  get decisionActions() { return null; }
+
+  /** `decision` with a new action, in the shape that this agent keeps. */
+  _changeDecision(decision, action, change) {
+    return this.decisionActions ? changeDecision(decision, action, change) : action;
+  }
+  _originalAction(result) {
+    return result?.recommendation?.action || (this.decisionActions ? actionOf(result?.decision) : result?.decision);
+  }
+
   // Parallel runs share the agent object, so these read and write the state of the surrounding run (run-state.js).
   get currentChain() { return this._runs.current.chain; }
   set currentChain(v) { this._runs.current.chain = v; }
@@ -255,7 +270,8 @@ export class BaseAgent {
       if (fd.enforcedAction) {
         thought.result.recommendation = { ...(thought.result.recommendation || {}), action: fd.enforcedAction, safetyOverride: true };
         const prior = thought.result.decision;
-        thought.result.decision = prior && typeof prior === 'object' ? { ...prior, action: fd.enforcedAction, safetyOverride: true } : fd.enforcedAction;
+        const changed = this.decisionActions ? changeDecision(prior, fd.enforcedAction, { by: 'safety', reason: fd.reason }) : prior;
+        thought.result.decision = prior && typeof prior === 'object' ? { ...changed, action: fd.enforcedAction, safetyOverride: true } : fd.enforcedAction;
         thought.result.safetyOverride = { originalAction: fd.originalAction, reason: fd.reason, verdictId: fd.verdict?.verdictId || null };
         this.emitEvent('agent:safety:override', {
           agentId: this.agentId,
@@ -265,6 +281,43 @@ export class BaseAgent {
           verdictId: fd.verdict?.verdictId || null
         });
       }
+  }
+
+  /** Writes the revision of a reflection into the result. `emit`: false when it was announced before. */
+  _applyRevision(result, reflection, { emit = true } = {}) {
+    const originalAction = this._originalAction(result);
+    result.recommendation = {
+      ...result.recommendation,
+      action: reflection.revisedAction,
+      originalAction,
+      revisedByReflection: true,
+      reflectionConcerns: reflection.concerns
+    };
+    result.confidence = reflection.revisedConfidence || (result.confidence || 0.8) * 0.8;
+    result.decision = this._changeDecision(result.decision, reflection.revisedAction, { by: 'reflection', reason: reflection.concerns.join('; '), confidence: result.confidence });
+    if (!emit) return;
+    this.emitEvent('agent:reflection:revision', {
+      agentId: this.agentId,
+      originalAction,
+      revisedAction: reflection.revisedAction,
+      concerns: reflection.concerns
+    });
+  }
+
+  /**
+   * A second observation decides anew. What the first round had held or revised is written into its result again, except that an earlier
+   * approval does not outweigh a new decision that is none: that one saw more evidence.
+   */
+  _keepAfterReobserving(result, hold, revision) {
+    const now = this._originalAction(result);
+    if (hold && now === 'APPROVE') {
+      result.decision = changeDecision(result.decision, 'REVIEW', hold);
+      if (result.recommendation) result.recommendation = { ...result.recommendation, action: 'REVIEW', originalAction: now, citationDowngrade: true };
+    }
+    if (!revision || revision.revisedAction === now) return;
+    // a word that is no action still says that the approval was not accepted, but it does not soften a rejection
+    const valid = this.decisionActions.includes(revision.revisedAction);
+    if (valid ? revision.revisedAction !== 'APPROVE' : now === 'APPROVE') this._applyRevision(result, revision, { emit: false });
   }
 
   // Core reasoning loop - "Think, Act, Observe"
@@ -631,6 +684,9 @@ export class BaseAgent {
         thought.result._rawConfidence = rawConfidence;
       }
 
+      // With decisionActions: why no later step may approve
+      let hold = null;
+
       // Extract citations from reasoning
       if (thought.result?.reasoning) {
         const citationTracker = getCitationTracker();
@@ -647,13 +703,14 @@ export class BaseAgent {
               thought.result._citationValidation = validation;
             }
             if (validation.shouldDowngrade) {
-              const originalDecision = actionOf(decision);
+              const originalDecision = this._originalAction(thought.result);
               if (thought.result.recommendation) {
                 thought.result.recommendation.action = 'REVIEW';
                 thought.result.recommendation.originalAction = originalDecision;
                 thought.result.recommendation.citationDowngrade = true;
               }
-              thought.result.decision = changeDecision(thought.result.decision, 'REVIEW', { by: 'citations', reason: `Too little cited evidence for ${originalDecision}` });
+              if (this.decisionActions) hold = { by: 'citations', reason: `Too little cited evidence for ${originalDecision}` };
+              thought.result.decision = this._changeDecision(thought.result.decision, 'REVIEW', hold);
               thought.result._citationDowngrade = true;
               thought.result._citationIssues = validation.issues;
               this.emitEvent('agent:citation:downgrade', {
@@ -701,24 +758,9 @@ export class BaseAgent {
         });
       }
 
-      if (reflection.shouldRevise && reflection.revisedAction) {
-        const originalAction = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
-        thought.result.recommendation = {
-          ...thought.result.recommendation,
-          action: reflection.revisedAction,
-          originalAction,
-          revisedByReflection: true,
-          reflectionConcerns: reflection.concerns
-        };
-        thought.result.confidence = reflection.revisedConfidence || (thought.result.confidence || 0.8) * 0.8;
-        thought.result.decision = changeDecision(thought.result.decision, reflection.revisedAction, { by: 'reflection', reason: reflection.concerns.join('; '), confidence: thought.result.confidence });
-        this.emitEvent('agent:reflection:revision', {
-          agentId: this.agentId,
-          originalAction,
-          revisedAction: reflection.revisedAction,
-          concerns: reflection.concerns
-        });
-      }
+      const revises = (r) => r.shouldRevise && r.revisedAction && !(hold && r.revisedAction === 'APPROVE');
+      const firstRevision = revises(reflection) ? reflection : null;
+      if (firstRevision) this._applyRevision(thought.result, firstRevision);
 
       this.traceCollector.endSpan(traceId, 'reflection', {
         shouldRevise: reflection.shouldRevise,
@@ -784,6 +826,8 @@ export class BaseAgent {
           investigationRound: this._investigationRound
         });
 
+        if (this.decisionActions) this._keepAfterReobserving(thought.result, hold, firstRevision);
+
         // Re-reflect on updated findings
         this.emitEvent('agent:step:start', {
           agentId: this.agentId, step: 'REFLECT',
@@ -793,6 +837,11 @@ export class BaseAgent {
         reflection = await this.reflect(thought.result, thought.actions, input, context);
         thought.reflection = reflection;
         thought.result._investigationRounds = this._investigationRound;
+        // the last revision counts, but a word that is no action does not replace a valid earlier one
+        const isAction = (r) => this.decisionActions.includes(r.revisedAction);
+        if (this.decisionActions && revises(reflection) && (isAction(reflection) || !firstRevision || !isAction(firstRevision))) {
+          this._applyRevision(thought.result, reflection);
+        }
 
         this.emitEvent('agent:step:complete', {
           agentId: this.agentId, step: 'REFLECT',
@@ -882,7 +931,7 @@ export class BaseAgent {
         // Apply policy enforcement
         if (!policyResult.allowed) {
           thought.result.recommendation = policyResult.enforcedDecision;
-          thought.result.decision = changeDecision(thought.result.decision, policyResult.enforcedDecision.action, { by: 'policy', reason: policyResult.violations.map(v => v.message).join('; ') });
+          thought.result.decision = this._changeDecision(thought.result.decision, policyResult.enforcedDecision.action, { by: 'policy', reason: policyResult.violations.map(v => v.message).join('; ') });
           thought.result.policyOverride = true;
           thought.result.policyViolations = policyResult.violations;
           this.emitEvent('agent:policy:override', {
@@ -939,7 +988,7 @@ export class BaseAgent {
               thought.result.recommendation.originalAction = originalAction;
               thought.result.recommendation.judgeOverturned = true;
             }
-            thought.result.decision = changeDecision(thought.result.decision, 'REVIEW', { by: 'judge', reason: review.reasoning || review.issues?.join('; ') });
+            thought.result.decision = this._changeDecision(thought.result.decision, 'REVIEW', { by: 'judge', reason: review.reasoning || review.issues?.join('; ') });
             thought.result._judgeOverturned = true;
             this.emitEvent('agent:judge:overturn', {
               agentId: this.agentId,
@@ -984,7 +1033,7 @@ export class BaseAgent {
 
       // Save investigation episode for replay
       try {
-        const episodeDecision = thought.result?.recommendation?.action || thought.result?.decision;
+        const episodeDecision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
         Promise.resolve(this.memoryStore.saveEpisode(this.agentId, {
           input: this.sanitizeInput(input),
           decision: episodeDecision,
@@ -1004,7 +1053,7 @@ export class BaseAgent {
       }
 
       // Step 7.5: Schedule simulated outcome for feedback loop
-      const decision = thought.result?.recommendation?.action || thought.result?.decision;
+      const decision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
       if (decision) {
         const decisionId = `DEC-${this.agentId}-${Date.now().toString(36)}`;
         const decisionConfidence = thought.result?.confidence || 0.5;
@@ -1617,7 +1666,7 @@ Select follow-up tools to investigate the concerns.`;
     })).catch(() => {});
 
     // Save structured insight to long-term memory
-    const decision = thought.result?.recommendation?.action || thought.result?.decision;
+    const decision = thought.result?.recommendation?.action || actionOf(thought.result?.decision);
     if (decision) {
       const riskScore = thought.result?.overallRisk?.score || thought.result?.riskScore || 0;
       const isUnusual = (decision === 'APPROVE' && riskScore > 50) || (decision === 'REJECT' && riskScore < 30);
@@ -1763,7 +1812,7 @@ Select follow-up tools to investigate the concerns.`;
    * Called after observe() in the reason() loop.
    */
   async writeBackKnowledge(input, result) {
-    const decision = result?.recommendation?.action || result?.decision;
+    const decision = result?.recommendation?.action || actionOf(result?.decision);
     if (!decision) return;
 
     const domain = input?.domain || 'transactions';

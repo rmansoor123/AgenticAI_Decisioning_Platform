@@ -20,10 +20,12 @@ vi.mock('../../../agents/core/vector-backend.js', () => ({ vectorIngest: async (
 vi.mock('../../../agents/core/memory-factory.js', async (original) => ({ ...(await original()), getMemoryBackend: async () => ({ getShortTerm: async () => [], queryLongTerm: async () => [], saveShortTerm: async () => {}, saveLongTerm: async () => {}, saveEpisode: async () => {}, consolidatePatterns: async () => {} }) }));
 vi.mock('../../../agents/core/agent-rate-limiter.js', () => ({ getAgentRateLimiter: () => ({ checkLimit: () => ({ allowed: true }) }) }));
 vi.mock('../../../agents/core/llm-client.js', async (original) => {
+  // a list is answered one by one, the last answer again and again
+  const next = (what) => { const s = state.script[what]; return Array.isArray(s) ? (s.length > 1 ? s.shift() : s[0]) : s; };
   const answerTo = (system, user) => {
-    if (user.includes('<past_experience>')) return { goal: 'g', actions: [{ tool: 'screen_watchlist', params: {} }, { tool: 'verify_email', params: {} }] };
-    if (user.startsWith('Risk score:')) return state.script.decision;
-    if (user.includes('<proposed_decision>')) return state.script.reflection;
+    if (user.includes('<past_experience>')) return { goal: 'g', actions: ['screen_watchlist', 'verify_email', ...(state.script.also ?? [])].map(tool => ({ tool, params: {} })) };
+    if (user.startsWith('Risk score:')) return next('decision');
+    if (user.includes('<proposed_decision>')) return next('reflection');
     if (system.includes('independent judge')) return state.script.judge;
     return {};
   };
@@ -39,6 +41,8 @@ const { default: router } = await import('../seller-onboarding/index.js');
 const { createTestSellersWithConnections } = await import('../seller-onboarding/test-connections.js');
 const { getPlatformIntegrator } = await import('../../../agents/core/platform-integrator.js');
 const { getOutcomeSimulator } = await import('../../../agents/core/outcome-simulator.js');
+const { getCitationTracker } = await import('../../../agents/core/citation-tracker.js');
+const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
 const { getConfidenceCalibrator } = await import('../../../agents/core/confidence-calibrator.js');
 vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ enrichedRiskFactors: [], triggeredRules: [], mlScore: null, platformLatencyMs: 0 }));
 vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation(() => null);
@@ -46,12 +50,14 @@ vi.spyOn(getConfidenceCalibrator(), 'getCalibratedConfidence').mockImplementatio
 for (const m of ['log', 'warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
 agent.evalTracker = { evaluateDecision: async () => {} };
 agent.reasoningCheckpoint = { save: () => {}, clear: () => {} };
-agent._shouldDeepenInvestigation = () => false;
+const deepens = agent._shouldDeepenInvestigation.bind(agent);
+agent._shouldDeepenInvestigation = (...a) => state.script.deepen === true && deepens(...a);
 
 const CLEAN = {
   screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
 };
+const UNVERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: false } } };
 const LISTED = { ...CLEAN, screen_watchlist: { success: true, data: { sanctionsMatch: true, pepMatch: false, matches: [] } } };
 const toolsAnswer = (answers) => { for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async () => structuredClone(answers[name] ?? { success: true, data: {} }) }); };
 
@@ -81,6 +87,7 @@ describe('a changed decision of the onboarding agent', () => {
     const r = await onboard({ decision: APPROVE, reflection: { shouldRevise: true, revisedAction: 'REJECT', revisedConfidence: 0.6, concerns: ['the e-mail is new', 'no register entry'] } });
     expect(r.result.decision).toEqual({ action: 'REJECT', originalAction: 'APPROVE', changedBy: 'reflection', confidence: 0.6, reason: 'the e-mail is new; no register entry', llmEnhanced: true });
     expect([r.status, r.stored.decision, r.stored.confidence]).toEqual(['BLOCKED', 'REJECT', 0.6]);
+    expect(r.result.recommendation.originalAction).toBe('APPROVE');
     expect(r.stored.reasoning).toMatch(/^Decision changed from APPROVE to REJECT by reflection: the e-mail is new; no register entry/);
     expect(r.announced).toMatchObject({ decision: 'REJECT', confidence: 0.6, reasoning: 'the e-mail is new; no register entry' });
     expect(state.risk.map(e => e.eventType)).toContain('SELLER_BLOCKED');
@@ -93,14 +100,23 @@ describe('a changed decision of the onboarding agent', () => {
     expect(r.result.decision).toMatchObject({ action: 'APPROVE', confidence: 0.7, reason: 'all clean' });
   });
 
-  it('policy: an approval against a sanctions match becomes REVIEW', async () => {
-    toolsAnswer(LISTED);
-    vi.spyOn(agent, 'reflect').mockResolvedValueOnce({ shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.8, concerns: ['a namesake'] });
-    const r = await onboard({ decision: REJECT });
+  // POL-002 as an example. It works on what a reflection revised, because that step writes a text for the policies to read.
+  it('policy: a revised approval of a seller whose identity check failed becomes REVIEW', async () => {
+    toolsAnswer(UNVERIFIED);
+    const r = await onboard({ also: ['verify_identity'], decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' }, reflection: { shouldRevise: true, revisedAction: 'APPROVE', revisedConfidence: 0.8, concerns: ['too strict'] } });
     expect(r.result.policyOverride).toBe(true);
     expect(r.result.decision).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'policy', confidence: null });
-    expect(r.result.decision.reason).toContain('sanctions/watchlist match');
+    expect(r.result.decision.reason).toContain('KYC verification failed');
     expect([r.status, r.stored.decision]).toEqual(['UNDER_REVIEW', 'REVIEW']);
+  });
+
+  // KNOWN GAP, not wanted behaviour: base-agent hands the policies the whole decision object as `action`, so POL-001, 002, 003 and 005 never
+  // see an APPROVE that no reflection revised. Closing it switches these policies on for onboarding, which the user decides. Then this
+  // test has to change.
+  it('KNOWN GAP: the same approval without a revision passes the policies', async () => {
+    toolsAnswer(UNVERIFIED);
+    const r = await onboard({ also: ['verify_identity'], decision: APPROVE });
+    expect([r.status, r.result.policyOverride]).toEqual(['ACTIVE', undefined]);
   });
 
   it('judge: an overturned REJECT becomes REVIEW', async () => {
@@ -109,13 +125,77 @@ describe('a changed decision of the onboarding agent', () => {
     expect([r.status, r.stored.decision, r.stored.confidence]).toEqual(['UNDER_REVIEW', 'REVIEW', null]);
   });
 
-  it('citations: a downgrade keeps the shape', async () => {
-    vi.spyOn(agent, 'generateOnboardingReasoning').mockReturnValueOnce('log').mockReturnValueOnce('bad [source:verify_email:1]');
-    const { getCitationTracker } = await import('../../../agents/core/citation-tracker.js');
-    vi.spyOn(getCitationTracker(), 'validateCitations').mockReturnValueOnce({ valid: false, issues: [], shouldDowngrade: true });
-    const r = await onboard({ decision: REJECT });
-    expect(r.result.decision).toMatchObject({ action: 'REVIEW', originalAction: 'REJECT', changedBy: 'citations' });
-    expect(r.stored.decision).toBe('REVIEW');
+  // The gate itself never downgrades an onboarding decision, for the same reason as the policies: it is asked about an object. So its
+  // answer is made up here; what is tested is what the agent does with it.
+  describe('after a citation downgrade', () => {
+    const downgraded = (script) => {
+      vi.spyOn(agent, 'generateOnboardingReasoning').mockReturnValueOnce('log').mockReturnValueOnce('bad [source:verify_email:1]');
+      vi.spyOn(getCitationTracker(), 'validateCitations').mockReturnValueOnce({ valid: false, issues: [], shouldDowngrade: true });
+      return onboard(script);
+    };
+    const events = vi.spyOn(agent, 'emitEvent');
+
+    it('the decision keeps the shape', async () => {
+      events.mockClear();
+      const r = await downgraded({ decision: REJECT });
+      expect(r.result.decision).toMatchObject({ action: 'REVIEW', originalAction: 'REJECT', changedBy: 'citations', reason: 'Too little cited evidence for REJECT' });
+      expect(events.mock.calls.find(([t]) => t === 'agent:citation:downgrade')[1].originalDecision).toBe('REJECT');
+      expect(r.stored.decision).toBe('REVIEW');
+    });
+
+    it('no reflection and no second round makes it an approval; a rejection is possible', async () => {
+      const revise = (revisedAction, concerns = ['c']) => ({ shouldRevise: true, revisedAction, concerns });
+      const MANY = ['1', '2', '3'];
+      const none = { shouldRevise: false, concerns: MANY };
+      for (const script of [{ decision: REJECT, reflection: revise('APPROVE') }, { decision: APPROVE, reflection: none, deepen: true }, { decision: APPROVE, reflection: revise('APPROVE', MANY), deepen: true }]) {
+        const r = await downgraded(script);
+        expect([r.status, r.result.decision.changedBy]).toEqual(['UNDER_REVIEW', 'citations']);
+        expect(r.result.recommendation?.action ?? 'REVIEW').toBe('REVIEW');
+      }
+      expect((await downgraded({ decision: APPROVE, reflection: revise('REJECT'), judge: { quality: 0.9, recommendation: 'uphold' } })).status).toBe('BLOCKED');
+    });
+  });
+
+  describe('with a second round of investigation', () => {
+    const revise = (revisedAction) => ({ shouldRevise: true, revisedAction, revisedConfidence: 0.6, concerns: ['1', '2', '3'] });
+    const NOTHING = { shouldRevise: false, concerns: ['fine now'] };
+    const REVIEW = { action: 'REVIEW', confidence: 0.6, reason: 'r' };
+    const CASES = [
+      ['the first revision is kept when the second reflection has none', [APPROVE], [revise('REJECT'), NOTHING], 'BLOCKED', 'reflection'],
+      ['the second one wins', [APPROVE], [revise('REJECT'), revise('REVIEW')], 'UNDER_REVIEW', 'reflection'],
+      ['the second one alone counts too', [APPROVE], [{ ...NOTHING, concerns: ['1', '2', '3'] }, revise('REJECT')], 'BLOCKED', 'reflection'],
+      ['a second one that is no action does not replace a valid first one', [APPROVE], [revise('REJECT'), revise('HOLD')], 'BLOCKED', 'reflection'],
+      ['a first one that is no action does not end in an approval', [APPROVE], [revise('HOLD'), NOTHING], 'UNDER_REVIEW', undefined],
+      ['a kept approval stands when the second round agrees', [REVIEW, APPROVE], [revise('APPROVE'), NOTHING], 'ACTIVE', undefined],
+      ['a kept approval does not outweigh a second round that found more', [REVIEW, REJECT], [revise('APPROVE'), NOTHING], 'BLOCKED', undefined],
+    ];
+    for (const [label, decision, reflection, status, by] of CASES) {
+      it(label, async () => {
+        const r = await onboard({ deepen: true, decision, reflection });
+        expect(r.result._investigationRounds).toBe(1);
+        expect([r.status, r.stored.reasoning.match(/^Decision changed from \w+ to \w+ by (\w+)/)?.[1]]).toEqual([status, by]);
+      });
+    }
+  });
+
+  describe('a safety hold', () => {
+    const held = async (script) => {
+      const checkFinalDecision = vi.fn(async ({ thought }) => ({ originalAction: thought.result.recommendation?.action ?? thought.result.decision.action, enforcedAction: 'REVIEW', reason: 'tier3_untrusted_evidence', requiresHumanApproval: true, verdict: null }));
+      setSafetyRuntime({ hooks: { checkFinalDecision, checkAgentInput: async () => ({ blocked: false, verdict: { policyResults: [] } }), prepareInput: async ({ input, context }) => ({ input, context, quarantined: [], applied: false }), beforeTool: async ({ params }) => ({ allowed: true, params }),
+        runInToolContext: (_c, fn) => fn(), afterTool: async ({ result }) => ({ result }), checkLlmOutput: async ({ content }) => ({ content }), checkMemoryWrite: async () => ({ allowed: true }), stampProvenance: (e) => e, labelRetrieved: async ({ items }) => items } });
+      try { return await onboard(script); } finally { setSafetyRuntime(null); }
+    };
+
+    it('states its own reason, not the one of the approval', async () => {
+      const r = await held({ decision: APPROVE });
+      expect(r.result.decision).toEqual({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'safety', confidence: null, reason: 'tier3_untrusted_evidence', llmEnhanced: true, safetyOverride: true });
+      expect([r.status, r.stored.confidence]).toEqual(['UNDER_REVIEW', null]);
+    });
+
+    it('after a revision it is a change by safety, not one from REVIEW to REVIEW', async () => {
+      const r = await held({ decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' }, reflection: { shouldRevise: true, revisedAction: 'APPROVE', concerns: ['too strict'] } });
+      expect(r.stored.reasoning).toMatch(/^Decision changed from APPROVE to REVIEW by safety: tier3_untrusted_evidence/);
+    });
   });
 
   it('an unknown or missing action is stored as REVIEW', async () => {
@@ -147,5 +227,9 @@ describe('changeDecision', () => {
     for (const prior of ['BLOCK', undefined, null]) expect(changeDecision(prior, 'REVIEW', { by: 'judge', reason: 'r', confidence: 0.4 })).toBe('REVIEW');
     const prior = Object.freeze({ action: 'REJECT', confidence: 0.9, reason: 'old' });
     expect(changeDecision(prior, 'REVIEW', { by: 'judge' })).toEqual({ action: 'REVIEW', originalAction: 'REJECT', changedBy: 'judge', confidence: null, reason: 'Changed from REJECT to REVIEW by judge' });
+    // the same action again is no change: who made the last one stays
+    const changed = changeDecision(prior, 'REVIEW', { by: 'citations', reason: 'thin' });
+    expect(changeDecision(changed, 'REVIEW', { by: 'reflection', reason: 'x', confidence: 0.7 })).toEqual({ ...changed, confidence: 0.7 });
+    expect(changeDecision(prior, 'REJECT', { by: 'reflection' })).toEqual(prior);
   });
 });

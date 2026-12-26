@@ -92,6 +92,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     this._thresholdManager = getThresholdManager();
   }
 
+  // seller-onboarding/index.js reads the decision as an object, also after a change
+  get decisionActions() { return ['APPROVE', 'REVIEW', 'REJECT']; }
+
   get autonomyThresholds() {
     return this._thresholdManager.getThresholds(this.agentId);
   }

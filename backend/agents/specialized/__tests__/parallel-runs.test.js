@@ -1,5 +1,6 @@
 // Parallel runs of one agent keep their own state: chain of thought, correlation id, counters, status. Seen live: 7 of 12 runs with
 // 4 parallel clients ended with "Cannot read properties of null (reading 'recordEvidence')".
+/* global WeakRef */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const events = vi.hoisted(() => []);
@@ -13,6 +14,7 @@ vi.mock('../../core/agent-rate-limiter.js', () => ({ getAgentRateLimiter: () => 
 
 const { BaseAgent } = await import('../../core/base-agent.js');
 const { SellerOnboardingAgent } = await import('../seller-onboarding-agent.js');
+const { AgentRuns } = await import('../../core/run-state.js');
 const { buildDefaultGraph } = await import('../../core/reasoning-graph.js');
 const { getPlatformIntegrator } = await import('../../core/platform-integrator.js');
 const { getOutcomeSimulator } = await import('../../core/outcome-simulator.js');
@@ -144,16 +146,51 @@ describe('nested runs and what comes after a run', () => {
     const late = [];
     const agent = new Small('RUN_LATE', async (params) => {
       setTimeout(async () => {
-        late.push(agent.currentChain, agent._correlationId, agent._runs.current.parent);
+        late.push(agent.currentChain, agent._correlationId, agent._runs.current.around.length);
         if (params.n < 3) await agent.reason({ n: params.n + 1 }, { input: { n: params.n + 1 }, _correlationId: `L${params.n + 1}` });
       }, 30);
       return { success: true, data: {} };
     });
     await agent.reason({ n: 1 }, { input: { n: 1 }, _correlationId: 'L1' });
     await until(() => late.length === 9);
-    expect(late).toEqual([null, 'L1', null, null, 'L2', null, null, 'L3', null]);
+    expect(late).toEqual([null, 'L1', 0, null, 'L2', 0, null, 'L3', 0]);
     expect(agent._runs.active.size).toBe(0);
     expect([agent.currentChain, agent._correlationId, agent._replanCount]).toEqual([null, null, 0]);
+  });
+
+  it('inside the run of another agent an agent still finds its own', async () => {
+    const [a, b, c] = [new AgentRuns(), new AgentRuns(), new AgentRuns()];
+    await a.start(async () => {
+      const own = a.current;
+      await b.start(async () => {
+        expect(a.current).toBe(own);
+        expect(b.current).not.toBe(own);
+        expect(c.current).toBe(c.outside);
+        const inB = b.current;
+        await c.start(async () => { expect([a.current === own, b.current === inB, c.current === c.outside]).toEqual([true, true, false]); });
+        await a.start(async () => { expect(a.current).not.toBe(own); });
+        expect(a.current).toBe(own);
+      });
+      expect(b.current).toBe(b.outside);
+    });
+    expect(a.current).toBe(a.outside);
+  });
+
+  it('runs that start the next one before they end do not hold the ones before them', async () => {
+    const [a, b] = [new AgentRuns(), new AgentRuns()];
+    let last;
+    const next = (n) => [a, b][n % 2].start(async () => {
+      last = [a, b][n % 2].current;
+      if (n < 200) void next(n + 1);
+      await wait(1);
+    });
+    await next(1);
+    await until(() => a.active.size + b.active.size === 0);
+    const reached = new Set();
+    const visit = (v) => { if (v === null || typeof v !== 'object' || v instanceof WeakRef || v instanceof AgentRuns || reached.has(v)) return; reached.add(v); Object.values(v).forEach(visit); };
+    visit(last);
+    expect([...reached].filter(v => 'owner' in v)).toEqual([last]);
+    expect(last.around.length).toBeLessThanOrEqual(1);
   });
 
   it('outside a run the fields can be read and set as before', () => {
