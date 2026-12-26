@@ -22,7 +22,6 @@ export function fakeDb() {
     /** Lets the hanging queries end. */
     release() { broken.clear(); waiting.splice(0).forEach(end => end()); },
     put(table, id, data) { db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, NULL)`).run(id, JSON.stringify(data), String(n++).padStart(8, '0')); },
-    getById: (table, idField, id) => read(table, () => parse(table, db.prepare(`SELECT * FROM ${table} WHERE ${idField} = ?`).get(id))),
     query: (table, where, params, limit) => read(table, () => {
       if (!where) throw new Error('a query without a key');
       const asText = where.replace(/data->>'(\w+)'/g, "CAST(data->>'$1' AS TEXT)");   // in Postgres ->> always gives text

@@ -14,15 +14,15 @@ const init = read(`${COMMON}init-postgres.sql`);
 describe('queries of the facts', () => {
   it('each is by key, limited, and has an index on that key', () => {
     for (const [name, q] of Object.entries(QUERIES)) {
-      if (!q.key) { expect(q.index, name).toBe(`${q.table}_pkey`); continue; }
       expect(q.limit, name).toBeGreaterThan(0);
+      if (!q.key) { expect(q.index, name).toBe(`${q.table}_pkey`); continue; }
       const line = `${init}\n${pg}`.split('\n').find(l => l.includes(` ${q.index} ON ${q.table} (`));
       expect(line, name).toContain(`((data->>'${q.key}')`);
     }
   });
   it('the limits are these, so that a change is seen', () => {
-    expect(Object.fromEntries(Object.entries(QUERIES).filter(([, q]) => q.key).map(([name, q]) => [name, q.limit]))).toEqual({
-      transactionsOfBuyer: 500, shipmentsOfOrder: 50, shipmentsOfTransaction: 50, returnsOfOrder: 50, returnsOfTransaction: 50, returnsOfBuyer: 500, checkoutsOfBuyer: 200, disputesOfCheckouts: 1000, lossesOfCheckouts: 1000,
+    expect(Object.fromEntries(Object.entries(QUERIES).map(([name, q]) => [name, q.limit]))).toEqual({
+      transactions: 50, transactionsOfOrder: 50, transactionsAbout: 50, transactionsOfBuyer: 500, shipmentsOfOrder: 50, shipmentsOfTransaction: 50, returnsOfOrder: 50, returnsOfTransaction: 50, returnsOfBuyer: 500, checkoutsOfBuyer: 200, disputesOfCheckouts: 1000, lossesOfCheckouts: 1000,
     });
   });
   it('without a word about the database nothing is asked unless it is Postgres', async () => {
@@ -30,18 +30,20 @@ describe('queries of the facts', () => {
     expect(answer).toMatchObject({ ok: false, reason: 'not_postgres' });
   });
   it('a row without readable fields is a failure', async () => {
-    const answer = await createSources({ db: { getById: async () => ({ data: null }) }, now: Date.now, isPostgres: () => true }).read('transaction', 'T');
+    const answer = await createSources({ db: { query: async () => [{ transaction_id: 'T', data: null }] }, now: Date.now, isPostgres: () => true }).read('transactions', ['T']);
     expect(answer).toMatchObject({ ok: false, reason: 'source_failed' });
   });
   it('values are parameters', async () => {
     const seen = [];
     const evil = "x' OR '1'='1";
-    const sources = createSources({ db: { query: async (...a) => { seen.push(a); return []; }, getById: async (...a) => { seen.push(a); return null; } }, now: Date.now, isPostgres: () => true });
+    const sources = createSources({ db: { query: async (...a) => { seen.push(a); return []; } }, now: Date.now, isPostgres: () => true });
     for (const [name, q] of Object.entries(QUERIES)) await sources.read(name, q.many ? [evil, 'y'] : evil);
     expect(seen).toHaveLength(Object.keys(QUERIES).length);
     for (const [, where, params, limit] of seen) {
       expect(where).not.toContain('OR');
-      if (limit !== undefined) { expect(params).toContain(evil); expect(where).toMatch(/^data->>'\w+' (= \?|IN \(\?, \?\))$/); }
+      expect(limit).toBeGreaterThan(1);
+      expect(params).toContain(evil);
+      expect(where).toMatch(/^(data->>'\w+'|transaction_id) (= \?|IN \(\?, \?\))$/);
     }
   });
   it('the module writes nothing and names no table of labels', () => {

@@ -6,6 +6,8 @@
  */
 export const INDEXES = [
   ['idx_transactions_buyer', 'transactions', 'buyerId', true],
+  ['idx_transactions_order', 'transactions', 'orderId'],
+  ['idx_transactions_original', 'transactions', 'originalTransactionId'],
   ['idx_shipments_order', 'shipments', 'orderId'],
   ['idx_shipments_transaction', 'shipments', 'transactionId'],
   ['idx_returns_order', 'returns', 'orderId'],

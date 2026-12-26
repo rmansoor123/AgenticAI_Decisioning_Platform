@@ -3,7 +3,7 @@
 export const DAY = 86400000;
 const CLOCK_SKEW = 5 * 60000;
 const ID_MAX = 200;
-/** As in agents/specialized/buyer-checks.js; `none`, guests and anonymous buyers are added, because they are many people under one name. */
+/** The list of agents/specialized/buyer-checks.js (B1): guests and anonymous buyers are many people under one name. */
 const NO_ID = new Set(['undefined', 'null', 'unknown', 'n/a', 'none', 'guest', 'anonymous']);
 /** Older dates are empty fields (1970-01-01), not events. */
 const EARLIEST = Date.UTC(2000, 0, 1);
@@ -67,17 +67,25 @@ const REASONS = new Map(Object.entries({
 /** What the buyer gives as the reason, as one of our words. */
 export const reasonOf = (v) => (wordOf(v) ? REASONS.get(wordOf(v)) ?? 'other' : 'none');
 
-/** The words, their order and the types are those of isPaid and isPurchase in agents/specialized/buyer-checks.js (B1). */
-const PAID = new Set(['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED', 'DISPUTED', 'CHARGEBACK']);
+/** The words, their order and the marks are those of isPaid, isPurchase and isContested in agents/specialized/buyer-checks.js (B1). */
+const APPROVED = new Set(['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED']);
 const REFUSED = new Set(['BLOCK', 'BLOCKED']);
-const NOT_A_PURCHASE = new Set(['REFUND', 'PAYOUT', 'ADJUSTMENT']);
-/** `status` is what a person can change later, so it stands before `decision`. */
+const NOT_AN_ORDER = new Set(['REFUND', 'PAYOUT', 'ADJUSTMENT', 'CHARGEBACK']);
+/** `status` is what a person can change later, so it stands before `decision`, which can be an object with the word in `action`. */
+const statusOf = (tx) => { const v = tx.status ?? tx.decision; return wordOf(v !== null && typeof v === 'object' ? v.action : v); };
+export const isDisputed = (tx) => statusOf(tx) === 'DISPUTED' || Boolean(tx.disputed);
+export const isChargeback = (tx) => statusOf(tx) === 'CHARGEBACK' || wordOf(tx.type) === 'CHARGEBACK' || Boolean(tx.chargedBack);
+/** A row of its own about money that went back. */
+export const isRefundRow = (tx) => wordOf(tx.type) === 'REFUND';
+/** A purchase; refunds, payouts, adjustments and chargebacks are rows about one. */
+export const isOrder = (tx) => !NOT_AN_ORDER.has(wordOf(tx.type));
+/** Of this row alone; a chargeback or refund can also be a row of its own beside it. */
 export function decisionOf(tx) {
-  const word = wordOf(tx.status ?? tx.decision);
-  if (PAID.has(word)) return 'approved';
+  if (isDisputed(tx) || isChargeback(tx)) return 'contested';
+  const word = statusOf(tx);
+  if (APPROVED.has(word)) return 'approved';
   return REFUSED.has(word) ? 'refused' : 'undecided';
 }
-export const isPurchase = (tx) => !NOT_A_PURCHASE.has(wordOf(tx.type));
 export const isRefunded = (ret) => wordOf(ret.status) === 'REFUNDED';
 /** What was asked for: no row says what was paid back. `amount` in rows without refundAmount is the same (returns-abuse-agent.js). */
 export const refundOf = (ret) => ret.refundAmount ?? ret.amount;

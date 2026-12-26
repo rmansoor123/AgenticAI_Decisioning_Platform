@@ -1,47 +1,102 @@
-// backend/services/buyer-risk/facts/order.js — which order a return is about. The number of an order is no unique key (shipments hold it,
-// transactions do not), so records under one number that belong to more than one transaction or seller give no order at all: none is picked.
-import { idOf, isPurchase } from './read.js';
+// backend/services/buyer-risk/facts/order.js — which order a return is about. An order has several numbers (transaction id, order id, those
+// of its shipments and of later rows about it); records count under every one of them, as in agents/specialized/return-order.js (B1). An order
+// number is no unique key, so records that belong to more than one approved transaction or seller give no order at all: none is picked.
+import { decisionOf, idOf, isOrder } from './read.js';
 import { missing } from './sources.js';
 
-const NOTHING = { ok: true, rows: [], cutOff: false };
+/** Order number -> shipment -> transaction -> rows about it -> nothing new are four rounds; one is spare. */
+const MAX_ROUNDS = 5;
+const SEARCHES = ['transactions', 'transactionsOfOrder', 'transactionsAbout', 'shipmentsOfOrder', 'shipmentsOfTransaction'];
 const unknown = (reason, source) => missing('unknown', reason, source);
 const distinct = (rows, field) => new Set(rows.map(r => idOf(r.data[field])).filter(Boolean));
+const numbersOf = ({ table, id, data }) => [table === 'transactions' ? id : null, data.transactionId, data.orderId, data.originalTransactionId].map(idOf).filter(Boolean);
 
-/** -> { known: true | missing(...), transactionId, numbers, tx: row | missing(...), shipments: { ok, rows, cutOff } | missing(...), unread }
- *  numbers: every number that a return of this order may carry; unread: the source that failed although the order is known, so that a
- *  contradiction in it was not seen. */
-export async function findOrder({ orderId, transactionId }, { read }) {
-  const stated = [orderId, transactionId].filter(Boolean);
-  const all = (why) => ({ known: why, transactionId, numbers: stated, tx: why, shipments: why, unread: null });
-  const first = transactionId ?? orderId;   // some callers give the transaction id as the number of the order
-  if (!first) return all(unknown('order_not_stated', 'returns'));
-
-  let id = first;
-  let [tx, byOrder, byTx] = await Promise.all([read('transaction', first), orderId ? read('shipmentsOfOrder', orderId) : NOTHING, read('shipmentsOfTransaction', first)]);
-  const named = distinct(byOrder.rows, 'transactionId');
-  if (!transactionId && !tx.rows.length) {
-    id = named.size === 1 ? [...named][0] : null;
-    if (id) [tx, byTx] = await Promise.all([read('transaction', id), read('shipmentsOfTransaction', id)]);
+/** Reads every record under every number, also under those found on the way -> { numbers, rows, failed, cutOff, ended }. */
+async function collect(stated, read) {
+  const [numbers, asked, rows, failed, cutOff] = [new Set(stated), new Set(), new Map(), new Map(), new Set()];
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const fresh = [...numbers].filter(n => !asked.has(n));
+    if (!fresh.length) return { numbers, rows: [...rows.values()], failed: [...failed.values()], cutOff, ended: true };
+    fresh.forEach(n => asked.add(n));
+    // a source that failed once is not asked again, so the time stays short
+    const names = SEARCHES.filter(name => !failed.has(name));
+    const answers = await Promise.all(names.map(name => read(name, fresh)));
+    answers.forEach((answer, i) => {
+      if (!answer.ok) failed.set(names[i], answer);
+      if (answer.cutOff) cutOff.add(answer.source);
+      for (const row of answer.rows) {
+        rows.set(`${row.table} ${row.id}`, row);
+        numbersOf(row).forEach(n => numbers.add(n));
+      }
+    });
   }
+  return { ended: false };
+}
 
-  const shipments = [...new Map([...byTx.rows, ...byOrder.rows].map(r => [r.id, r])).values()];
-  const transactions = new Set([...named, ...(id ? [id] : [])]);
-  const numbers = distinct(byTx.rows, 'orderId');
-  if (transactionId && orderId && orderId !== transactionId && ((named.size === 1 && !named.has(transactionId)) || (numbers.size && !numbers.has(orderId)))) return all(unknown('numbers_do_not_match', 'shipments'));
-  if (transactions.size > 1 || distinct([...shipments, ...tx.rows], 'sellerId').size > 1) return all(unknown('several_orders', 'shipments'));
-  const failed = [tx, byOrder, byTx].find(r => !r.ok);
-  if (!shipments.length && !tx.rows.length) return all(failed ?? unknown('no_record', 'transactions'));
-  if (tx.rows.length && !isPurchase(tx.rows[0].data)) return all(unknown('not_a_purchase', 'transactions'));
+/** The numbers that the records themselves tie to this one, without the word of the return, and the records that do it. */
+function tiedTo(number, rows) {
+  const numbers = new Set([number]);
+  const found = new Set();
+  for (let before = -1; before < found.size;) {
+    before = found.size;
+    for (const row of rows) {
+      const own = numbersOf(row);
+      if (!found.has(row) && own.some(n => numbers.has(n))) { found.add(row); own.forEach(n => numbers.add(n)); }
+    }
+  }
+  return { numbers, rows: [...found] };
+}
 
-  const failedShipments = [byOrder, byTx].find(r => !r.ok);
+const ofTable = (rows, table) => rows.filter(r => r.table === table);
+const ordersIn = (rows) => ofTable(rows, 'transactions').filter(r => isOrder(r.data));
+
+/** The return names an order and a transaction, and by the records one of them belongs to something else. */
+function contradicts(orderId, transactionId, rows) {
+  const [order, transaction] = [tiedTo(orderId, rows), tiedTo(transactionId, rows)];
+  if (order.numbers.has(transactionId)) return false;
+  const ids = new Set([transactionId, ...ofTable(transaction.rows, 'transactions').map(r => r.id)]);
+  return ordersIn(order.rows).length > 0 || distinct(ofTable(order.rows, 'shipments'), 'transactionId').size > 0 || [...distinct(transaction.rows, 'orderId')].some(n => !ids.has(n));
+}
+
+/** The one transaction of the order: null when there is none, undefined when nobody can tell which. A refused attempt beside it does not count. */
+function pickOrder(orders, stated) {
+  if (orders.length < 2) return orders[0] ?? null;
+  const taken = orders.filter(r => ['approved', 'contested'].includes(decisionOf(r.data)));
+  return taken.length === 1 && !orders.some(r => r !== taken[0] && stated.includes(r.id)) ? taken[0] : undefined;
+}
+
+/** -> { known: true | missing(...), transactionId, numbers, tx: row | missing(...), payments, cutOff, shipments: { ok, rows, cutOff, tied } | missing(...), unread }
+ *  numbers: every number that a return of this order may carry; payments: all rows of `transactions` about it, `cutOff` when there are more;
+ *  tied: every shipment has a number that the transaction itself has; unread: the source that failed although the order is known, so
+ *  that a contradiction in it was not seen. */
+export async function findOrder({ orderId, transactionId }, { read }) {
+  const stated = [...new Set([orderId, transactionId].filter(Boolean))];
+  const all = (why) => ({ known: why, transactionId, numbers: stated, tx: why, payments: [], cutOff: false, shipments: why, unread: null });
+  if (!stated.length) return all(unknown('order_not_stated', 'returns'));
+
+  const { numbers, rows, failed, cutOff, ended } = await collect(stated, read);
+  if (!ended) return all(unknown('too_many_records', 'transactions'));
+  if (!rows.length) return all(failed[0] ?? unknown('no_record', 'transactions'));
+  if (stated.length === 2 && contradicts(orderId, transactionId, rows)) return all(unknown('numbers_do_not_match', 'shipments'));
+
+  const [payments, shipments] = [ofTable(rows, 'transactions'), ofTable(rows, 'shipments')];
+  const tx = pickOrder(ordersIn(rows), stated);
+  const named = distinct(shipments, 'transactionId');
+  if (tx === undefined || distinct(rows, 'sellerId').size > 1 || new Set([...named, ...(tx ? [tx.id] : [])]).size > 1) return all(unknown('several_orders', 'transactions'));
+  if (!tx && payments.some(p => !shipments.length || named.has(p.id) || stated.includes(p.id))) return all(unknown('not_a_purchase', 'transactions'));
+
+  const failedIn = (table) => failed.find(f => f.source === table);
+  const own = tx ? numbersOf(tx) : [];
   return {
     known: true,
-    transactionId: id,
-    numbers: [...new Set([...stated, ...(id ? [id] : []), ...distinct(shipments, 'orderId')])],
-    unread: failed ?? null,
-    tx: tx.rows[0] ?? (tx.ok ? unknown('no_transaction', 'transactions') : tx),
-    shipments: failedShipments ?? (shipments.length
-      ? { ok: true, rows: shipments, cutOff: byOrder.cutOff || byTx.cutOff, matchedBy: shipments.every(s => idOf(s.data.transactionId)) ? 'transaction_id' : 'order_id' }
+    transactionId: tx?.id ?? [...named][0] ?? transactionId,
+    numbers: [...numbers],
+    unread: failedIn('transactions') ?? failedIn('shipments') ?? null,
+    tx: tx ?? failedIn('transactions') ?? unknown('no_transaction', 'transactions'),
+    payments,
+    cutOff: cutOff.has('transactions'),
+    shipments: failedIn('shipments') ?? (shipments.length
+      ? { ok: true, rows: shipments, cutOff: cutOff.has('shipments'), matchedBy: shipments.every(s => idOf(s.data.transactionId)) ? 'transaction_id' : 'order_id', tied: shipments.every(s => numbersOf(s).some(n => own.includes(n))) }
       : unknown('no_shipment', 'shipments')),
   };
 }

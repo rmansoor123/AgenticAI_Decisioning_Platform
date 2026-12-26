@@ -21,7 +21,7 @@ describe('returnFacts: a complete order', () => {
     expect(f.order_known).toMatchObject({ answer: 'yes', source: 'transactions', rows: 1, since: day(-20), reason: null, simulated: false, cutOff: false });
     expect(f.order_of_buyer.answer).toBe('yes');
     expect(f.order_of_seller.answer).toBe('yes');
-    expect(f.amount_paid).toMatchObject({ answer: 'yes', value: { amount: 50, currency: 'USD' } });
+    expect(f.approved_amount).toMatchObject({ answer: 'yes', value: { amount: 50, currency: 'USD' } });
     expect(f.shipped).toMatchObject({ answer: 'yes', source: 'shipments', value: { shipments: 1, shipped: 1, matchedBy: 'transaction_id' } });
     expect(f.delivered).toMatchObject({ answer: 'yes', value: { shipments: 1, delivered: 1, lastAt: day(-10) } });
     expect(f.returned_after_delivery).toMatchObject({ answer: 'yes', value: { days: 8 } });
@@ -33,7 +33,7 @@ describe('returnFacts: a complete order', () => {
     tx(); ship();
     const f = await facts();
     for (const code of ['delivered', 'claim_agrees_with_record']) expect(f[code].text).toMatch(/does not prove that the buyer has it/);
-    expect(f.amount_paid.text).toMatch(/not recorded whether the money was collected/);
+    expect(f.approved_amount.text).toMatch(/not recorded whether the money was collected/);
   });
 
   it('what a return never holds is unknown, not good', async () => {
@@ -54,7 +54,7 @@ describe('returnFacts: which order', () => {
   it.each([[{ orderId: undefined, transactionId: undefined }], [{ orderId: 'undefined', transactionId: 'null' }], [{ orderId: '', transactionId: ' ' }]])('no usable id %j: unknown, and nothing is asked', async (over) => {
     db.put('transactions', 'undefined', { ...TX, transactionId: 'undefined' });
     const f = await facts(over);
-    for (const code of ['order_known', 'order_of_buyer', 'amount_paid', 'shipped', 'delivered', 'other_refund_on_order']) expect(f[code]).toMatchObject({ answer: 'unknown', reason: 'order_not_stated' });
+    for (const code of ['order_known', 'order_of_buyer', 'approved_amount', 'shipped', 'delivered', 'other_refund_on_order']) expect(f[code]).toMatchObject({ answer: 'unknown', reason: 'order_not_stated' });
     expect(db.calls).toEqual([]);
   });
 
@@ -100,7 +100,7 @@ describe('returnFacts: which order', () => {
 
   it('an order number that is a transaction id', async () => {
     tx();
-    expect((await facts({ transactionId: undefined, orderId: 'T1' })).amount_paid.answer).toBe('yes');
+    expect((await facts({ transactionId: undefined, orderId: 'T1' })).approved_amount.answer).toBe('yes');
   });
 
   it('a shipment without a transaction: the order is known, its buyer and amount are not', async () => {
@@ -108,7 +108,7 @@ describe('returnFacts: which order', () => {
     const f = await facts({ transactionId: undefined });
     expect(f.order_known).toMatchObject({ answer: 'yes', source: 'shipments' });
     expect(f.order_of_buyer).toMatchObject({ answer: 'unknown', reason: 'no_transaction' });
-    expect(f.amount_paid.answer).toBe('unknown');
+    expect(f.approved_amount.answer).toBe('unknown');
     expect(f.order_of_seller).toMatchObject({ answer: 'yes', source: 'shipments' });
     expect(f.delivered.answer).toBe('yes');
     expect(f.shipped.value.matchedBy).toBe('order_id');
@@ -130,7 +130,7 @@ describe('returnFacts: which order', () => {
   ])('one order number, %s: no order is picked', async (_name, fill, over) => {
     fill(); ret({ returnId: 'R2', status: 'REFUNDED' });
     const f = await facts(over);
-    for (const code of ['order_known', 'order_of_buyer', 'amount_paid', 'delivered', 'claim_agrees_with_record', 'other_refund_on_order']) expect(f[code]).toMatchObject({ answer: 'unknown', reason: 'several_orders' });
+    for (const code of ['order_known', 'order_of_buyer', 'approved_amount', 'delivered', 'claim_agrees_with_record', 'other_refund_on_order']) expect(f[code]).toMatchObject({ answer: 'unknown', reason: 'several_orders' });
   });
 
   it.each([
@@ -181,15 +181,11 @@ describe('returnFacts: which order', () => {
     expect((await facts()).order_of_buyer).toMatchObject({ answer: 'unknown', reason: 'not_on_record' });
   });
 
-  it.each(['PAYOUT', 'REFUND', 'adjustment'])('a %s is not an order', async (type) => {
+  it.each(['PAYOUT', 'REFUND', 'adjustment', 'CHARGEBACK'])('a %s is not an order', async (type) => {
     tx({ type });
     const f = await facts();
     expect(f.order_known).toMatchObject({ answer: 'unknown', reason: 'not_a_purchase' });
-    expect(f.amount_paid.answer).toBe('unknown');
-  });
-  it('a purchase that was charged back is one, as in B1', async () => {
-    tx({ type: 'CHARGEBACK' });
-    expect((await facts()).amount_paid.answer).toBe('yes');
+    expect(f.approved_amount.answer).toBe('unknown');
   });
 });
 
@@ -197,20 +193,152 @@ describe('returnFacts: amount', () => {
   it.each([
     [{ decision: 'BLOCKED' }, 'no', null], [{ decision: undefined, status: 'BLOCK' }, 'no', null],
     [{ decision: 'REVIEW' }, 'unknown', 'not_decided'], [{ decision: undefined, status: 'EVALUATING' }, 'unknown', 'not_decided'], [{ decision: undefined }, 'unknown', 'not_decided'],
-    [{ decision: 'APPROVED', status: 'BLOCK' }, 'no', null], [{ decision: 'BLOCKED', status: 'APPROVE' }, 'yes', null], [{ status: 'COMPLETED' }, 'yes', null], [{ status: 'DISPUTED' }, 'yes', null], [{ status: 'whatever' }, 'unknown', 'not_decided'], [{ amount: 0 }, 'unknown', 'amount_zero'],
+    [{ decision: 'APPROVED', status: 'BLOCK' }, 'no', null], [{ decision: 'BLOCKED', status: 'APPROVE' }, 'yes', null], [{ status: 'COMPLETED' }, 'yes', null], [{ decision: { action: 'APPROVE' } }, 'yes', null], [{ status: 'DISPUTED' }, 'unknown', 'contested'], [{ status: 'chargeback' }, 'unknown', 'contested'], [{ status: 'BLOCKED', disputed: true }, 'unknown', 'contested'], [{ status: 'whatever' }, 'unknown', 'not_decided'], [{ amount: 0 }, 'unknown', 'amount_zero'],
     [{ decision: undefined, status: 'APPROVE' }, 'yes', null], [{ amount: '50' }, 'unknown', 'amount_unreadable'], [{ amount: -5 }, 'unknown', 'amount_unreadable'],
   ])('%j: %s', async (over, answer, reason) => {
     tx(over);
-    expect((await facts()).amount_paid).toMatchObject({ answer, reason });
+    expect((await facts()).approved_amount).toMatchObject({ answer, reason });
   });
   it('the amount the caller states never fills the gap', async () => {
     expect(JSON.stringify(await facts())).not.toContain('999');
   });
   it('a missing currency stays missing', async () => {
     tx({ currency: undefined });
-    expect((await facts()).amount_paid.value).toEqual({ amount: 50, currency: null });
+    expect((await facts()).approved_amount.value).toEqual({ amount: 50, currency: null });
     db.sqlite.exec('DELETE FROM transactions'); tx({ currency: 'Dollar' });
-    expect((await facts()).amount_paid.value.currency).toBe(null);
+    expect((await facts()).approved_amount.value.currency).toBe(null);
+  });
+});
+
+describe('returnFacts: disputed, charged back, refunded in transactions', () => {
+  it('nothing of the kind: no, and the text names its limit', async () => {
+    tx(); ship();
+    const f = (await facts()).order_contested;
+    expect(f).toMatchObject({ answer: 'no', source: 'transactions', rows: 1, value: null });
+    expect(f.text).toMatch(/Payments/);
+  });
+  it.each([
+    ['status DISPUTED', { status: 'DISPUTED' }, { disputed: true, chargedBack: false, refunded: false }],
+    ['mark disputed', { disputed: true }, { disputed: true, chargedBack: false, refunded: false }],
+    ['decision CHARGEBACK', { decision: 'CHARGEBACK' }, { disputed: false, chargedBack: true, refunded: false }],
+    ['mark chargedBack', { chargedBack: true }, { disputed: false, chargedBack: true, refunded: false }],
+  ])('%s on the order itself: a fact of its own, and the amount is no plain "yes"', async (_name, over, value) => {
+    tx(over); ship();
+    const f = await facts();
+    expect(f.order_known.answer).toBe('yes');
+    expect(f.order_contested).toMatchObject({ answer: 'yes', value });
+    expect(f.order_contested.text).toMatch(/no proof against the buyer/);
+    expect(f.approved_amount).toMatchObject({ answer: 'unknown', reason: 'contested', value: { amount: 50, currency: 'USD' } });
+  });
+  it.each([
+    ['CHARGEBACK', { originalTransactionId: 'T1' }, 'chargedBack'], ['CHARGEBACK', { orderId: 'O1' }, 'chargedBack'], ['REFUND', { originalTransactionId: 'T1' }, 'refunded'],
+    ['REFUND', { orderId: 'O1' }, 'refunded'], ['REFUND', { orderId: 'T1' }, 'refunded'],
+  ])('a separate row %s with %j', async (type, link, field) => {
+    tx(); ship(); tx({ transactionId: 'X1', type, ...link });
+    for (const mine of [{}, { transactionId: undefined }, { orderId: undefined }]) {
+      const f = await facts(mine);
+      expect(f.order_known).toMatchObject({ answer: 'yes', rows: 1 });
+      expect(f.order_contested).toMatchObject({ answer: 'yes', rows: 1, value: { disputed: false, chargedBack: false, refunded: false, [field]: true } });
+      expect(f.approved_amount).toMatchObject({ answer: 'unknown', reason: 'contested' });
+    }
+  });
+  it('a row of another order does not count', async () => {
+    tx(); ship(); tx({ transactionId: 'X1', type: 'REFUND', originalTransactionId: 'T9' });
+    expect((await facts()).order_contested.answer).toBe('no');
+  });
+  it('a refused order has no amount, contested or not known', async () => {
+    tx({ decision: 'REVIEW' }); tx({ transactionId: 'X1', type: 'REFUND', originalTransactionId: 'T1' });
+    expect((await facts()).approved_amount.reason).toBe('contested');
+    db.sqlite.exec('DELETE FROM transactions'); tx({ decision: 'BLOCKED' }); tx({ transactionId: 'X1', type: 'REFUND', originalTransactionId: 'T1' });
+    expect((await facts()).approved_amount.answer).toBe('no');
+  });
+  it('without the transaction nothing is known about it', async () => {
+    ship({ transactionId: undefined });
+    expect((await facts({ transactionId: undefined })).order_contested).toMatchObject({ answer: 'unknown', reason: 'no_transaction' });
+    db.broken.set('transactions', 'fail');
+    expect((await facts({ transactionId: undefined })).order_contested).toMatchObject({ answer: 'unavailable', source: 'transactions' });
+  });
+  it('shipments cannot be read: numbers may be missing, so there is no "no"', async () => {
+    tx(); db.broken.set('shipments', 'fail');
+    expect((await facts()).order_contested).toMatchObject({ answer: 'unavailable', source: 'shipments' });
+  });
+  it('more rows than are read: no "no"', async () => {
+    tx(); for (let i = 0; i < 51; i++) tx({ transactionId: `A${i}`, type: 'ADJUSTMENT', orderId: 'O1' });
+    expect((await facts()).order_contested).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
+  });
+});
+
+describe('returnFacts: numbers of an order in transactions', () => {
+  it('the order number stands in the transaction', async () => {
+    tx({ orderId: 'O1' });
+    expect((await facts({ transactionId: undefined })).approved_amount.answer).toBe('yes');
+  });
+  it('a refused attempt beside the approved one under the same number', async () => {
+    tx({ transactionId: 'T0', orderId: 'O1', decision: 'BLOCKED', amount: 70 }); tx({ orderId: 'O1' });
+    expect((await facts({ transactionId: undefined })).approved_amount).toMatchObject({ answer: 'yes', value: { amount: 50 } });
+    expect((await facts({ transactionId: 'T0' })).order_known).toMatchObject({ answer: 'unknown', reason: 'several_orders' });
+  });
+  it('two approved ones under the same number', async () => {
+    tx({ orderId: 'O1' }); tx({ transactionId: 'T2', orderId: 'O1' });
+    expect((await facts({ transactionId: undefined })).order_known.reason).toBe('several_orders');
+  });
+  it('the shipment is found through the order number in the transaction, and the records tie them', async () => {
+    tx({ orderId: 'O1' }); ship({ transactionId: undefined });
+    const f = await facts({ orderId: undefined });
+    expect(f.delivered.answer).toBe('yes');
+    expect(f.claim_agrees_with_record.answer).toBe('no');
+  });
+  it('the stated number is that of the refund: the order is found through it', async () => {
+    tx(); tx({ transactionId: 'X1', type: 'REFUND', originalTransactionId: 'T1' });
+    const f = await facts({ orderId: undefined, transactionId: 'X1' });
+    expect(f.order_known.answer).toBe('yes');
+    expect(f.order_contested.answer).toBe('yes');
+  });
+  it.each([
+    ['the order number belongs to another transaction', () => { tx({ orderId: 'O2' }); tx({ transactionId: 'T2', orderId: 'O1' }); }],
+    ['the transaction has another order number', () => { tx({ orderId: 'O2' }); ship({ transactionId: undefined }); }],
+  ])('stated numbers that do not belong together by the transactions: %s', async (_name, fill) => {
+    fill();
+    expect((await facts()).order_known).toMatchObject({ answer: 'unknown', reason: 'numbers_do_not_match' });
+  });
+  it('a shipment and a refund row, but no order in the transactions', async () => {
+    ship({ transactionId: undefined }); tx({ transactionId: 'X1', type: 'REFUND', orderId: 'O1' });
+    const f = await facts({ transactionId: undefined });
+    expect(f.order_known).toMatchObject({ answer: 'yes', source: 'shipments' });
+    expect(f.order_contested).toMatchObject({ answer: 'yes', value: { refunded: true } });
+    expect(f.approved_amount).toMatchObject({ answer: 'unknown', reason: 'no_transaction' });
+  });
+  it('a list that is cut off is said beside order and amount, and there is no "no other refund"', async () => {
+    tx(); for (let i = 0; i < 51; i++) tx({ transactionId: `A${i}`, type: 'ADJUSTMENT', orderId: 'O1' });
+    const f = await facts();
+    for (const code of ['order_known', 'approved_amount']) expect(f[code]).toMatchObject({ answer: 'yes', cutOff: true });
+    expect(f.other_refund_on_order).toMatchObject({ answer: 'unknown', reason: 'cut_off', source: 'transactions' });
+  });
+  it('a failed read is not repeated for the numbers found later', async () => {
+    tx(); ship(); db.broken.set('transactions', 'fail');
+    await facts({ transactionId: undefined });
+    expect(db.calls.filter(t => t === 'transactions')).toHaveLength(3);
+  });
+  it('disputed first and refunded later: both are said', async () => {
+    tx({ disputed: true }); ship(); tx({ transactionId: 'X1', type: 'REFUND', originalTransactionId: 'T1' });
+    expect((await facts()).order_contested).toMatchObject({ rows: 2, value: { disputed: true, chargedBack: false, refunded: true } });
+  });
+  it.each([['named by the shipment', { transactionId: undefined }], ['stated by the return', {}]])('a payout %s is no order, also beside a shipment', async (_name, mine) => {
+    tx({ type: 'PAYOUT' }); ship(mine.transactionId === undefined && 'transactionId' in mine ? {} : { transactionId: undefined });
+    expect((await facts(mine)).order_known).toMatchObject({ answer: 'unknown', reason: 'not_a_purchase' });
+  });
+  it('the shipment names another transaction than the one that has the order number', async () => {
+    tx({ orderId: 'O1' }); ship({ transactionId: 'T8' });
+    expect((await facts({ transactionId: undefined })).order_known.reason).toBe('several_orders');
+  });
+  it('a refunded return that names the transaction counts whatever seller it names', async () => {
+    tx(); ret({ returnId: 'R2', status: 'REFUNDED', sellerId: 'S2' });
+    expect((await facts()).other_refund_on_order.answer).toBe('yes');
+  });
+  it('a chain of records without end is not followed', async () => {
+    for (let i = 0; i < 30; i++) tx({ transactionId: `C${i}`, type: 'ADJUSTMENT', originalTransactionId: `C${i + 1}` });
+    expect((await facts({ orderId: undefined, transactionId: 'C0' })).order_known).toMatchObject({ answer: 'unknown', reason: 'too_many_records' });
+    expect(db.calls.length).toBeLessThan(30);
   });
 });
 
@@ -384,6 +512,10 @@ describe('returnFacts: other refunds on the order', () => {
     tx(); ship(); ret({ returnId: 'R2', status: 'REFUNDED', ...theirs });
     expect((await facts(mine)).other_refund_on_order).toMatchObject({ answer: 'yes', value: { refunds: 1 } });
   });
+  it('a return that has an order number in the field of the transaction', async () => {
+    tx(); ship(); ret({ returnId: 'R2', status: 'REFUNDED', orderId: undefined, transactionId: 'O1' });
+    expect((await facts()).other_refund_on_order.answer).toBe('yes');
+  });
   it('the same number with another transaction is not taken for the same order', async () => {
     tx(); ret({ returnId: 'R2', status: 'REFUNDED', transactionId: 'T9' });
     expect((await facts()).other_refund_on_order).toMatchObject({ answer: 'unknown', reason: 'refund_of_unclear_order' });
@@ -457,7 +589,7 @@ describe('returnFacts: sources that fail', () => {
     tx(); ship(); db.broken.set('shipments', how);
     const f = await facts();
     for (const code of ['shipped', 'delivered', 'returned_after_delivery', 'claim_agrees_with_record']) expect(f[code]).toMatchObject({ answer: 'unavailable', reason, source: 'shipments', value: null, rows: 0 });
-    for (const code of ['order_known', 'order_of_buyer', 'amount_paid']) expect(f[code]).toMatchObject({ answer: 'yes', unread: 'shipments' });
+    for (const code of ['order_known', 'order_of_buyer', 'approved_amount']) expect(f[code]).toMatchObject({ answer: 'yes', unread: 'shipments' });
     expect(f.order_known.text).toMatch(/would not be seen/);
     expect(JSON.stringify(f)).not.toContain('secret');
   });
@@ -466,7 +598,7 @@ describe('returnFacts: sources that fail', () => {
     const f = await facts();
     expect(f.order_known.answer).toBe('yes');
     expect(f.delivered).toMatchObject({ answer: 'yes', unread: 'transactions' });
-    for (const code of ['order_of_buyer', 'amount_paid', 'claim_agrees_with_record']) expect(f[code]).toMatchObject({ answer: 'unavailable', source: 'transactions' });
+    for (const code of ['order_of_buyer', 'approved_amount', 'claim_agrees_with_record']) expect(f[code]).toMatchObject({ answer: 'unavailable', source: 'transactions' });
   });
   it('nothing found while a source failed is unavailable, not unknown', async () => {
     db.broken.set('shipments', 'fail');
@@ -502,8 +634,8 @@ describe('returnFacts: stated, simulated, private', () => {
   it('a simulated row says so', async () => {
     tx({ simulated: true }); ship();
     const f = await facts();
-    expect(f.amount_paid).toMatchObject({ simulated: true });
-    expect(f.amount_paid.text).toMatch(/simulated/);
+    expect(f.approved_amount).toMatchObject({ simulated: true });
+    expect(f.approved_amount.text).toMatch(/simulated/);
     expect(f.delivered.simulated).toBe(false);
     db.sqlite.exec('DELETE FROM transactions'); tx();
     expect((await facts()).claim_agrees_with_record.simulated).toBe(false);

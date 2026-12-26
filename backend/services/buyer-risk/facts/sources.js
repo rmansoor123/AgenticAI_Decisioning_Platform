@@ -7,19 +7,21 @@ import { idOf, pastTimeOf } from './read.js';
 
 export const TIMEOUT_MS = 2000;
 /** Queries of this process at a time. db_ops cannot cancel one, so a query that was given up still holds a connection of the pool that the
- *  whole platform shares (20): it counts until it really ends. Beyond the limit a read is not made. One buyer and one return take 7. */
-export const MAX_OPEN = 8;
+ *  whole platform shares (20): it counts until it really ends. Beyond the limit a read is not made. One buyer and one return take 9. */
+export const MAX_OPEN = 10;
 let open = 0;
 export const openReads = () => open;
 
-/** index: what the query needs to be quick; 037 makes those that no earlier migration has. */
+/** Without `key` the key of the table is asked. index: what the query needs to be quick; 037 makes those that no earlier migration has. */
 export const QUERIES = Object.freeze({
-  transaction: { table: 'transactions', index: 'transactions_pkey' },
+  transactions: { table: 'transactions', many: true, limit: 50, index: 'transactions_pkey' },
+  transactionsOfOrder: { table: 'transactions', key: 'orderId', many: true, limit: 50, index: 'idx_transactions_order' },
+  transactionsAbout: { table: 'transactions', key: 'originalTransactionId', many: true, limit: 50, index: 'idx_transactions_original' },
   transactionsOfBuyer: { table: 'transactions', key: 'buyerId', limit: 500, index: 'idx_transactions_buyer' },
-  shipmentsOfOrder: { table: 'shipments', key: 'orderId', limit: 50, index: 'idx_shipments_order' },
-  shipmentsOfTransaction: { table: 'shipments', key: 'transactionId', limit: 50, index: 'idx_shipments_transaction' },
+  shipmentsOfOrder: { table: 'shipments', key: 'orderId', many: true, limit: 50, index: 'idx_shipments_order' },
+  shipmentsOfTransaction: { table: 'shipments', key: 'transactionId', many: true, limit: 50, index: 'idx_shipments_transaction' },
   returnsOfOrder: { table: 'returns', key: 'orderId', many: true, limit: 50, index: 'idx_returns_order' },
-  returnsOfTransaction: { table: 'returns', key: 'transactionId', limit: 50, index: 'idx_returns_transaction' },
+  returnsOfTransaction: { table: 'returns', key: 'transactionId', many: true, limit: 50, index: 'idx_returns_transaction' },
   returnsOfBuyer: { table: 'returns', key: 'buyerId', limit: 500, index: 'idx_returns_buyer' },
   checkoutsOfBuyer: { table: 'pay_checkouts', key: 'buyerId', limit: 200, index: 'idx_pay_checkouts_buyer_ts' },
   disputesOfCheckouts: { table: 'pay_disputes', key: 'checkoutId', many: true, limit: 1000, index: 'idx_pay_disputes_checkout' },
@@ -64,19 +66,15 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
     if (!isPostgres()) return fail('not_postgres');
     if (open >= MAX_OPEN) return fail('busy');
     try {
-      if (!key) {
-        const row = await inTime(() => db.getById(table, TABLES[table].pk, value));
-        if (row === LATE) return fail('source_timeout');
-        return { ok: true, rows: row ? [rowOf(table, row)] : [], cutOff: false, source: table };
-      }
       const values = many ? value : [value];
-      const where = many ? `data->>'${key}' IN (${values.map(() => '?').join(', ')})` : `data->>'${key}' = ?`;
+      const column = key ? `data->>'${key}'` : TABLES[table].pk;
+      const where = many ? `${column} IN (${values.map(() => '?').join(', ')})` : `${column} = ?`;
       const found = await inTime(() => db.query(table, where, values, limit + 1));
       if (found === LATE) return fail('source_timeout');
       const rows = found.map(r => rowOf(table, r));
       const asked = new Set(values);
       // A row that was not asked for means that the filter did not work: then nothing of the answer can be trusted.
-      if (!rows.every(r => asked.has(idOf(r.data[key])))) return fail('source_failed');
+      if (!rows.every(r => asked.has(key ? idOf(r.data[key]) : r.id))) return fail('source_failed');
       return { ok: true, rows: rows.slice(0, limit), cutOff: rows.length > limit, source: table };
     } catch {
       return fail('source_failed');   // the error itself could hold values
