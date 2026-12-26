@@ -76,7 +76,6 @@ describe('a local call', () => {
       const send = (content, count, context = 32768) => codeOf(client(server(async () => reply('ok', { prompt_eval_count: count, eval_count: 5 }), context)).chat.completions.create({ model: 'gpt-4o-mini', max_tokens: 50, messages: [{ role: 'user', content }] }));
       it('a count far too low for the text sent is not believed, whatever the context', async () => {
         for (const context of [32768, 4096, null]) expect(await send('word '.repeat(9000), 1100, context)).toBe('local_prompt_cut');
-        expect(await send('身份验证失败'.repeat(1500), 1500)).toBe('local_prompt_cut');
       });
       it.each([
         ['prose, 5.5 letters a token', 'The seller has shipped every order on time. '.repeat(300), 13200 / 5.5],
@@ -86,6 +85,15 @@ describe('a local call', () => {
         ['Emoji', '😀'.repeat(500), 500],
         ['indented JSON', JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ a: { b: { c: i } } })), null, 16), 5000],
         ['lines and gaps, up to 100 signs a token', `${'-'.repeat(400)}\n${' '.repeat(400)}\n`.repeat(20), 200],
+        // Token counts of the tokenizer of Qwen2.5-7B; a sender must not be able to have his message left unjudged with such a text.
+        ['one long word again and again', ' responsibilities'.repeat(400), 400],
+        ['signs', '=-'.repeat(2000), 250],
+        ['control words that are one token each', '<|object_ref_start|><|im_start|></tool_call>'.repeat(200), 600],
+        ['marks inside a word', ' của'.repeat(500).normalize('NFD'), 500],
+        ['Hindi, marks between the letters', ' विक्रेता'.repeat(300), 300],
+        ['Japanese, 11 signs a token', 'ありがとうございました'.repeat(300), 300],
+        ['long names in code', ' dequeueReusableCellWithIdentifier'.repeat(100), 100],
+        ['digits, three a token', '123456789'.repeat(200), 600],
         ['a short prompt', 'hi', 12]
       ])('no false refusal: %s', async (_n, text, tokens) => {
         expect(await send(text, Math.floor(tokens))).toBeNull();

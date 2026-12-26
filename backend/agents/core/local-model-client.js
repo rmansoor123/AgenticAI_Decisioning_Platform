@@ -170,17 +170,17 @@ const SMALLEST_CONTEXT = 2048;
 const hasImage = (messages) => messages.some(m => Array.isArray(m?.content) && m.content.some(p => p?.type === 'image_url'));
 const textOf = (content) => (Array.isArray(content) ? content.map(p => p?.text ?? '').join('\n') : String(content ?? ''));
 
-/** Signs whose UTF-8 form has three bytes and that take about a token for every one or two of them. */
-const DENSE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
-/** Fewer tokens than this for these messages means that the server cut them without saying so. Ordinary text has 3 to 6 letters a token;
- *  8 leaves room. Runs of one sign and gaps are single tokens, so they count little. */
+/** Fewer tokens than this for these messages means that the server cut them without saying so. A tokenizer starts a new token at each
+ *  word (letters with their marks) and takes at most three digits at once, so this is never above the real count; signs, long words and
+ *  scripts without spaces add nothing. <...> may be one control token. It must stay on the safe side: a sender could else write a text
+ *  whose check is refused. Checked with the tokenizer of Qwen2.5-7B, on each entry of its vocabulary repeated and on random mixes. */
 function fewestTokens(messages) {
   let units = 0;
   for (const { content } of messages) {
-    const text = content.replace(/\s+/g, ' ').replace(/(.)\1{3,}/gsu, '$1');
-    units += text.length + 2 * (text.match(DENSE) || []).length;
+    const text = content.replace(/<[^<>\s]{1,60}>/g, ' ');
+    units += (text.match(/[\p{L}\p{M}\u200c\u200d]+/gu) || []).length + (text.match(/\p{N}/gu) || []).length / 3;
   }
-  return Math.floor(units / 8);
+  return Math.floor(0.9 * units);
 }
 
 export function createLocalModelClient({ baseUrl = DEFAULT_OLLAMA_URL, model = DEFAULT_LOCAL_MODEL, line = new LocalLine(), fetchFn = (...a) => fetch(...a), timeoutMs = 120000, contextTokens = null } = {}) {
