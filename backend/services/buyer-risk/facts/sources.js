@@ -6,6 +6,11 @@ import { rowData } from '../../../agents/core/account-security/fields.js';
 import { idOf, pastTimeOf } from './read.js';
 
 export const TIMEOUT_MS = 2000;
+/** Queries of this process at a time. db_ops cannot cancel one, so a query that was given up still holds a connection of the pool that the
+ *  whole platform shares (20): it counts until it really ends. Beyond the limit a read is not made. One buyer and one return take 7. */
+export const MAX_OPEN = 8;
+let open = 0;
+export const openReads = () => open;
 
 /** index: what the query needs to be quick; 037 makes those that no earlier migration has. */
 export const QUERIES = Object.freeze({
@@ -13,7 +18,7 @@ export const QUERIES = Object.freeze({
   transactionsOfBuyer: { table: 'transactions', key: 'buyerId', limit: 500, index: 'idx_transactions_buyer' },
   shipmentsOfOrder: { table: 'shipments', key: 'orderId', limit: 50, index: 'idx_shipments_order' },
   shipmentsOfTransaction: { table: 'shipments', key: 'transactionId', limit: 50, index: 'idx_shipments_transaction' },
-  returnsOfOrder: { table: 'returns', key: 'orderId', limit: 50, index: 'idx_returns_order' },
+  returnsOfOrder: { table: 'returns', key: 'orderId', many: true, limit: 50, index: 'idx_returns_order' },
   returnsOfTransaction: { table: 'returns', key: 'transactionId', limit: 50, index: 'idx_returns_transaction' },
   returnsOfBuyer: { table: 'returns', key: 'buyerId', limit: 500, index: 'idx_returns_buyer' },
   checkoutsOfBuyer: { table: 'pay_checkouts', key: 'buyerId', limit: 200, index: 'idx_pay_checkouts_buyer_ts' },
@@ -41,7 +46,9 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
   async function inTime(ask) {
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), timeoutMs); });
-    try { return await Promise.race([Promise.resolve().then(ask), late]); } finally { clearTimeout(timer); }
+    open++;
+    const asked = Promise.resolve().then(ask).finally(() => { open--; });
+    try { return await Promise.race([asked, late]); } finally { clearTimeout(timer); }
   }
   const rowOf = (table, row) => {
     const data = rowData(row);
@@ -55,6 +62,7 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
     const fail = (reason) => missing('unavailable', reason, table);
     if (many && !value.length) return { ok: true, rows: [], cutOff: false, source: table };
     if (!isPostgres()) return fail('not_postgres');
+    if (open >= MAX_OPEN) return fail('busy');
     try {
       if (!key) {
         const row = await inTime(() => db.getById(table, TABLES[table].pk, value));

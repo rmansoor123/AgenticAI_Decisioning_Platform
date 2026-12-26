@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buyerFacts, BUYER_FACT_CODES } from '../index.js';
 import { fakeDb, deps, by, day } from './helpers/fake-db.js';
 
@@ -10,13 +10,16 @@ const dispute = (checkoutId, over = {}) => { const id = `D${n++}`; db.put('pay_d
 const loss = (checkoutId, over = {}) => { const id = `L${n++}`; db.put('pay_losses', id, { lossId: id, checkoutId, source: 'chargeback_lost', attribution: { reasonCategory: 'fraud', carrier: 'merchant' }, amountUsd: 10.1, posting: { status: 'posted' }, ts: day(-3), simulated: true, ...over }); };
 const facts = async (who = {}, d = {}) => by(await buyerFacts({ buyerId: 'B1', sellerId: 'S1', ...who }, deps(db, d)));
 beforeEach(() => { db = fakeDb(); n = 1; });
+afterEach(() => { db.release(); });
 
 describe('buyerFacts: orders', () => {
   it('has every fact once, in a fixed order', async () => {
     expect(Object.keys(await facts())).toEqual(BUYER_FACT_CODES);
   });
   it('nobody knows the buyer: all unknown, none reads as "none found"', async () => {
-    for (const f of Object.values(await facts())) expect(f).toMatchObject({ answer: 'unknown', rows: 0, since: null });
+    for (const f of Object.values(await facts())) expect(f).toMatchObject({ answer: 'unknown', reason: expect.stringMatching(/^(no_record|no_purchases)$/), rows: 0, since: null, cutOff: false });
+    expect((await facts()).known_since.reason).toBe('no_record');
+    expect((await facts()).account_created.reason).toBe('no_record');
   });
   it.each([undefined, null, '', 'undefined', 'unknown', {}, ['B1']])('buyer id %j: unknown and nothing is asked', async (buyerId) => {
     tx({ buyerId: 'undefined' });
@@ -26,7 +29,7 @@ describe('buyerFacts: orders', () => {
   it('known since, orders and amounts per currency', async () => {
     tx({ timestamp: day(-100) }); tx({ currency: 'EUR', amount: 5 }); tx({ amount: 0.1 }); tx({ amount: 0.2 }); tx({ decision: 'BLOCKED' }); tx({ decision: 'REVIEW' }); tx({ type: 'REFUND' }); tx({ currency: undefined }); tx({ buyerId: 'B2' });
     const f = await facts();
-    expect(f.known_since).toMatchObject({ answer: 'yes', value: { at: day(-100), days: 100 }, rows: 8, source: 'transactions' });
+    expect(f.known_since).toMatchObject({ answer: 'yes', value: { at: day(-100), days: 100 }, rows: 8, since: day(-100), source: 'transactions' });
     expect(f.orders).toMatchObject({ answer: 'yes', rows: 7, value: { orders: 5, refused: 1, undecided: 1, amounts: { USD: 10.3, EUR: 5 }, withoutAmount: 1 } });
   });
   it('unreadable dates are counted, not guessed', async () => {
@@ -34,6 +37,15 @@ describe('buyerFacts: orders', () => {
     expect((await facts()).known_since).toMatchObject({ answer: 'unknown', reason: 'date_unreadable', undated: 1 });
     tx({ timestamp: undefined, createdAt: day(-3) });
     expect((await facts()).known_since).toMatchObject({ answer: 'yes', undated: 1, value: { days: 3 } });
+  });
+  it.each(['1970-01-01T00:00:00.000Z', '1999-12-31T00:00:00.000Z'])('%s is an empty date, not a customer of that time', async (timestamp) => {
+    tx({ timestamp });
+    expect((await facts()).known_since).toMatchObject({ answer: 'unknown', reason: 'date_unreadable' });
+  });
+  it('transactions without a purchase among them: there is a record, but no order', async () => {
+    tx({ type: 'PAYOUT' });
+    expect((await facts()).orders).toMatchObject({ answer: 'unknown', reason: 'no_purchases' });
+    expect((await facts()).orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'no_purchases' });
   });
   it('refused purchases only: no order; undecided ones: unknown', async () => {
     tx({ decision: 'BLOCKED' });
@@ -45,6 +57,7 @@ describe('buyerFacts: orders', () => {
     tx(); tx({ sellerId: 'S2' });
     expect((await facts()).orders_with_seller).toMatchObject({ answer: 'yes', value: { orders: 1 } });
     expect((await facts({ sellerId: 'S3' })).orders_with_seller.answer).toBe('no');
+    expect((await facts({ sellerId: 's1' })).orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'differs_in_case' });
     expect((await facts({ sellerId: undefined })).orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'seller_not_given' });
   });
   it('a cut-off list says so and never answers "no"', async () => {
@@ -52,7 +65,7 @@ describe('buyerFacts: orders', () => {
     const f = await facts();
     expect(f.orders).toMatchObject({ answer: 'yes', cutOff: true, rows: 500, value: { orders: 500 } });
     expect(f.orders.text).toMatch(/newest/);
-    expect(f.orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'cut_off' });
+    expect(f.orders_with_seller).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
     expect(f.return_rate).toMatchObject({ answer: 'unknown', reason: 'cut_off' });
   });
 });
@@ -62,8 +75,10 @@ describe('buyerFacts: returns and refunds', () => {
     const [a, b] = [tx(), tx()]; tx(); tx();
     ret({ transactionId: a }); ret({ transactionId: a, reason: 'DAMAGED' }); ret({ transactionId: b, reason: 'NOT_RECEIVED' });
     const f = await facts();
-    expect(f.returns).toMatchObject({ answer: 'yes', source: 'returns', rows: 3, value: { returns: 3, byReason: { wrong_size: 1, damaged: 1, not_received: 1 }, orders: 4 } });
-    expect(f.return_rate).toMatchObject({ answer: 'yes', value: { orders: 4, returnedOrders: 1, rate: 0.25, notReceivedOrders: 1, notReceivedRate: 0.25 } });
+    expect(f.returns).toMatchObject({ answer: 'yes', source: 'returns', rows: 3, cutOff: false, value: { returns: 3, byReason: { wrong_size: 1, damaged: 1, not_received: 1 }, orders: 4 } });
+    expect(f.return_rate).toMatchObject({ answer: 'yes', value: { orders: 4, returnedOrders: 1, rate: 0.25, notReceivedOrders: 1, notReceivedRate: 0.25, unclearReasonOrders: 0, returnsWithoutKnownOrder: 0 } });
+    expect(f.returns.text).toMatch(/who filed them is not checked/);
+    expect(f.returns.text).toMatch(/seller/);
   });
   it('no return beside known orders: no; without orders: unknown', async () => {
     expect((await facts()).returns.answer).toBe('unknown');
@@ -79,23 +94,54 @@ describe('buyerFacts: returns and refunds', () => {
     expect(f.returns).toMatchObject({ answer: 'yes', value: { returns: 1, orders: 0 } });
     expect(f.return_rate).toMatchObject({ answer: 'unknown', reason: 'no_purchases', value: null });
   });
-  it('returns of orders that are not on record: no rate', async () => {
-    tx(); ret({ orderId: 'O9' });
-    expect((await facts()).return_rate).toMatchObject({ answer: 'unknown', reason: 'orders_of_returns_unknown' });
+  it('returns of orders that are not on record are counted beside the rate: anybody could file them', async () => {
+    const a = tx(); tx(); ret({ orderId: 'O9' }); ret({ transactionId: a }); ret({ transactionId: 'T999', orderId: a });
+    const f = (await facts()).return_rate;
+    expect(f).toMatchObject({ answer: 'yes', value: { returnedOrders: 1, rate: 0.5, returnsWithoutKnownOrder: 2 } });
+    expect(f.text).toMatch(/not checked/);
+  });
+  it('a reason that is missing or not known counts apart', async () => {
+    const [a, b] = [tx(), tx()]; ret({ transactionId: a, reason: undefined }); ret({ transactionId: b, reason: 'because' });
+    expect((await facts()).return_rate.value).toMatchObject({ returnedOrders: 0, rate: 0, notReceivedOrders: 0, unclearReasonOrders: 2 });
+    expect((await facts()).returns.value.byReason).toEqual({ none: 1, other: 1 });
+  });
+  it('more returns than are read: said; no refund among them is unknown, and there is no rate', async () => {
+    tx(); for (let i = 0; i < 501; i++) ret();
+    const f = await facts();
+    expect(f.returns).toMatchObject({ answer: 'yes', cutOff: true, value: { returns: 500 } });
+    expect(f.refunds).toMatchObject({ answer: 'unknown', reason: 'cut_off', cutOff: true });
+    expect(f.return_rate).toMatchObject({ answer: 'unknown', reason: 'cut_off', source: 'returns', cutOff: true });
+    ret({ status: 'REFUNDED' });
+    expect((await facts()).refunds).toMatchObject({ answer: 'yes', cutOff: true });
+  });
+  it('"no" that rests on simulated orders says so', async () => {
+    tx({ simulated: true });
+    const f = await facts();
+    for (const code of ['returns', 'refunds']) expect(f[code]).toMatchObject({ answer: 'no', simulated: true });
+  });
+  it('only refused orders: "no return" would say nothing', async () => {
+    tx({ decision: 'BLOCKED' });
+    expect((await facts()).returns).toMatchObject({ answer: 'unknown', reason: 'no_purchases' });
   });
   it('refunds: only the status refunded; the currency comes from the order', async () => {
     const [a, b] = [tx(), tx({ currency: 'EUR' })];
     ret({ status: 'REFUNDED', transactionId: a }); ret({ status: 'REFUNDED', orderId: b }); ret({ status: 'REFUNDED' }); ret({ status: 'APPROVED' });
-    expect((await facts()).refunds).toMatchObject({ answer: 'yes', rows: 3, value: { refunds: 3, amounts: { USD: 4, EUR: 4 }, withoutAmount: 1, orders: 2 } });
+    expect((await facts()).refunds).toMatchObject({ answer: 'yes', rows: 3, cutOff: false, value: { refunds: 3, requested: { USD: 4, EUR: 4 }, withoutAmount: 1, orders: 2 } });
   });
   it('returns without a refund: no, also when no order is known', async () => {
     ret({ status: 'REJECTED' });
     expect((await facts()).refunds).toMatchObject({ answer: 'no', rows: 1 });
   });
+  it('returns fail: unavailable beside known orders, not "no"', async () => {
+    tx(); db.broken.set('returns', 'fail');
+    const f = await facts();
+    for (const code of ['returns', 'refunds', 'return_rate']) expect(f[code]).toMatchObject({ answer: 'unavailable', source: 'returns' });
+    expect(f.orders.answer).toBe('yes');
+  });
   it('transactions fail: returns are still counted, the orders beside them are missing', async () => {
     tx(); ret(); db.broken.set('transactions', 'fail');
     const f = await facts();
-    expect(f.returns).toMatchObject({ answer: 'yes', value: { returns: 1, orders: null } });
+    expect(f.returns).toMatchObject({ answer: 'yes', value: { returns: 1, orders: null }, unread: 'transactions' });
     for (const code of ['known_since', 'orders', 'orders_with_seller', 'return_rate']) expect(f[code]).toMatchObject({ answer: 'unavailable', source: 'transactions' });
     db.sqlite.exec('DELETE FROM returns');
     expect((await facts()).returns).toMatchObject({ answer: 'unavailable', source: 'transactions' });
@@ -106,9 +152,9 @@ describe('buyerFacts: payments (simulated)', () => {
   it('disputes by reason and outcome', async () => {
     const [a, b] = [checkout(), checkout()];
     dispute(a); dispute(a, { reasonCategory: 'not_received', state: 'submitted', outcome: null }); dispute(b, { state: 'lost', outcome: { state: 'lost', decidedBy: 'deadline_missed' } });
-    dispute(b, { refused: { code: 'x' } }); dispute(checkout({ buyerId: 'B2' }));
+    dispute(b, { state: 'won', outcome: { decidedBy: 'deadline_missed' }, refused: { code: 'x' } }); dispute(checkout({ buyerId: 'B2' }));
     const f = (await facts()).disputes;
-    expect(f).toMatchObject({ answer: 'yes', source: 'pay_disputes', rows: 3, simulated: true, value: { disputes: 3, checkouts: 2, byReason: { fraud: 2, not_received: 1 }, byOutcome: { won: 1, open: 1, lost: 1 }, lostWithoutAnswer: 1 } });
+    expect(f).toMatchObject({ answer: 'yes', source: 'pay_disputes', rows: 3, simulated: true, value: { disputes: 3, checkouts: 2, byReason: { fraud: 2, not_received: 1 }, byOutcome: { won: 1, open: 1, lost: 1 }, lostWithoutAnswer: 1, notAccepted: 1 } });
     expect(f.text).toMatch(/simulated/);
     expect(f.text).toMatch(/no proof against the buyer/);
   });
@@ -117,6 +163,20 @@ describe('buyerFacts: payments (simulated)', () => {
     const f = (await facts()).losses;
     expect(f).toMatchObject({ answer: 'yes', value: { losses: 2, amounts: { USD: 10.3 }, bySource: { chargeback_lost: 1, refund: 1 }, byReason: { fraud: 1, none: 1 }, notPosted: 1, checkouts: 1 } });
     expect(f.text).toMatch(/does not say who caused/);
+  });
+  it('words that Payments does not have are counted as other', async () => {
+    const a = checkout(); dispute(a, { reasonCategory: 'Ann said so', state: 'paused' }); loss(a, { source: 'Ann', attribution: { reasonCategory: 'Ann' } });
+    const f = await facts();
+    expect(f.disputes.value).toMatchObject({ byReason: { other: 1 }, byOutcome: { other: 1 } });
+    expect(f.losses.value).toMatchObject({ bySource: { other: 1 }, byReason: { other: 1 } });
+  });
+  it('only a dispute that Payments did not accept: not "no dispute"', async () => {
+    dispute(checkout(), { refused: { code: 'x' } });
+    expect((await facts()).disputes).toMatchObject({ answer: 'unknown', reason: 'only_not_accepted', value: { disputes: 0, notAccepted: 1 } });
+  });
+  it('only a loss that is not booked: not "no loss"', async () => {
+    loss(checkout(), { posting: { status: 'pending' } });
+    expect((await facts()).losses).toMatchObject({ answer: 'unknown', reason: 'not_posted', value: { losses: 0, notPosted: 1 } });
   });
   it('checkouts without disputes: no; no checkout: unknown', async () => {
     checkout();

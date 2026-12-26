@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
 import Database from 'better-sqlite3';
 import migration, { INDEXES } from '../../../../shared/common/migrations/037-buyer-facts-indexes.js';
-import { QUERIES, createSources } from '../sources.js';
+import { QUERIES, MAX_OPEN, TIMEOUT_MS, createSources, openReads } from '../sources.js';
+import { buyerFacts, returnFacts } from '../index.js';
+import { fakeDb, deps } from './helpers/fake-db.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const COMMON = '../../../../shared/common/';
@@ -18,6 +20,19 @@ describe('queries of the facts', () => {
       expect(line, name).toContain(`((data->>'${q.key}')`);
     }
   });
+  it('the limits are these, so that a change is seen', () => {
+    expect(Object.fromEntries(Object.entries(QUERIES).filter(([, q]) => q.key).map(([name, q]) => [name, q.limit]))).toEqual({
+      transactionsOfBuyer: 500, shipmentsOfOrder: 50, shipmentsOfTransaction: 50, returnsOfOrder: 50, returnsOfTransaction: 50, returnsOfBuyer: 500, checkoutsOfBuyer: 200, disputesOfCheckouts: 1000, lossesOfCheckouts: 1000,
+    });
+  });
+  it('without a word about the database nothing is asked unless it is Postgres', async () => {
+    const answer = await createSources({ db: { query: async () => [] }, now: Date.now }).read('returnsOfBuyer', 'B');   // the tests run on SQLite
+    expect(answer).toMatchObject({ ok: false, reason: 'not_postgres' });
+  });
+  it('a row without readable fields is a failure', async () => {
+    const answer = await createSources({ db: { getById: async () => ({ data: null }) }, now: Date.now, isPostgres: () => true }).read('transaction', 'T');
+    expect(answer).toMatchObject({ ok: false, reason: 'source_failed' });
+  });
   it('values are parameters', async () => {
     const seen = [];
     const evil = "x' OR '1'='1";
@@ -32,6 +47,55 @@ describe('queries of the facts', () => {
   it('the module writes nothing and names no table of labels', () => {
     const files = readdirSync(new URL('../', import.meta.url)).filter(f => f.endsWith('.js'));
     for (const f of files) expect(read(`../${f}`), f).not.toMatch(/ground_truth|\.(insert|update|delete|run|raw|getAll)\(/);
+  });
+});
+
+describe('time limit and connections', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const hanging = () => { const ends = []; return { ends, query: () => new Promise((resolve, reject) => { ends.push({ resolve, reject }); }) }; };
+  const settle = () => new Promise(resolve => { setImmediate(resolve); });
+
+  it('gives up after two seconds when nothing else is said', async () => {
+    vi.useFakeTimers();
+    expect(TIMEOUT_MS).toBe(2000);
+    const db = hanging();
+    let answer = null;
+    const asked = createSources({ db, now: Date.now, isPostgres: () => true }).read('returnsOfBuyer', 'B').then((a) => { answer = a; });
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS - 1);
+    expect(answer).toBe(null);
+    await vi.advanceTimersByTimeAsync(1);
+    await asked;
+    expect(answer).toMatchObject({ ok: false, reason: 'source_timeout' });
+    db.ends[0].resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(openReads()).toBe(0);
+  });
+
+  it('a query that was given up counts until it ends; beyond the limit nothing is asked', async () => {
+    const db = hanging();
+    const read = () => createSources({ db, now: Date.now, isPostgres: () => true, timeoutMs: 5 }).read('returnsOfBuyer', 'B');
+    expect(MAX_OPEN).toBeLessThanOrEqual(10);   // the pool has 20 for the whole platform
+    const first = await Promise.all(Array.from({ length: MAX_OPEN }, read));
+    expect(first.every(r => r.reason === 'source_timeout')).toBe(true);
+    expect(openReads()).toBe(MAX_OPEN);
+    expect(await read()).toMatchObject({ ok: false, answer: 'unavailable', reason: 'busy' });
+    expect(db.ends).toHaveLength(MAX_OPEN);
+    db.ends[0].reject(new Error('cancelled'));
+    db.ends[1].resolve([]);
+    await settle();
+    expect(openReads()).toBe(MAX_OPEN - 2);
+    expect((await read()).reason).toBe('source_timeout');
+    db.ends.forEach(e => e.resolve([]));
+    await settle();
+    expect(openReads()).toBe(0);
+  });
+
+  it('one buyer and one return at a time fit in the limit', async () => {
+    const db = fakeDb();
+    db.put('pay_checkouts', 'C1', { checkoutId: 'C1', buyerId: 'B1' });
+    const both = await Promise.all([buyerFacts({ buyerId: 'B1' }, deps(db)), returnFacts({ orderId: 'O1', transactionId: 'T1' }, deps(db))]);
+    expect(both.flatMap(r => r.facts).filter(f => f.reason === 'busy')).toEqual([]);
+    expect(openReads()).toBe(0);
   });
 });
 

@@ -1,8 +1,8 @@
 // backend/services/buyer-risk/facts/buyer-facts.js — what the records say about one buyer. No decision and no score. Orders, returns and
 // Payments are three sources that are never added up: the buyers of Payments are simulated and are not those of the returns.
-import { REASON_CATEGORIES } from '../../../agents/core/payment-risk/disputes.js';
+import { DISPUTE_STATES, REASON_CATEGORIES } from '../../../agents/core/payment-risk/disputes.js';
 import { fact, unanswered } from './fact.js';
-import { countBy, daysBetween, decisionOf, idOf, isoOf, isPurchase, isRefunded, reasonOf, refundOf, sumMoney, timeOf } from './read.js';
+import { countBy, daysBetween, decisionOf, differsInCase, idOf, isoOf, isPurchase, isRefunded, reasonOf, refundOf, sumMoney, timeOf } from './read.js';
 import { createSources, missing } from './sources.js';
 
 export const BUYER_FACT_CODES = Object.freeze(['known_since', 'account_created', 'orders', 'orders_with_seller', 'returns', 'return_rate', 'refunds', 'disputes', 'losses']);
@@ -41,14 +41,14 @@ function accountCreatedFact(checkouts, now) {
 function ordersOf(txs) {
   if (!txs.ok) return txs;
   const purchases = txs.rows.filter(r => isPurchase(r.data));
-  return { ok: true, cutOff: txs.cutOff, purchases, approved: purchases.filter(r => decisionOf(r.data) === 'approved') };
+  return { ok: true, cutOff: txs.cutOff, read: txs.rows.length, purchases, approved: purchases.filter(r => decisionOf(r.data) === 'approved') };
 }
 
 function ordersFact(orders) {
   const code = 'orders';
   if (!orders.ok) return unanswered(code, orders);
   const { purchases, approved, cutOff } = orders;
-  if (!purchases.length) return unanswered(code, unknown(cutOff ? 'cut_off' : 'no_record', 'transactions', cutOff));
+  if (!purchases.length) return unanswered(code, unknown(cutOff ? 'cut_off' : orders.read ? 'no_purchases' : 'no_record', 'transactions', cutOff));
   const refused = purchases.filter(r => decisionOf(r.data) === 'refused').length;
   const undecided = purchases.length - approved.length - refused;
   const base = { source: 'transactions', rows: purchases, cutOff, value: { orders: approved.length, refused, undecided, ...sumMoney(approved.map(r => r.data)) } };
@@ -64,7 +64,8 @@ function withSellerFact(orders, sellerId) {
   const own = orders.approved.filter(r => idOf(r.data.sellerId) === sellerId);
   if (own.length) return fact(code, { answer: 'yes', source: 'transactions', rows: own, cutOff: orders.cutOff, value: { orders: own.length } });
   if (orders.cutOff) return unanswered(code, unknown('cut_off', 'transactions', true));
-  if (!orders.purchases.length) return unanswered(code, unknown('no_record', 'transactions'));
+  if (!orders.purchases.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', 'transactions'));
+  if (orders.approved.some(r => differsInCase(idOf(r.data.sellerId) ?? '', sellerId))) return unanswered(code, unknown('differs_in_case', 'transactions'));
   return fact(code, { answer: 'no', source: 'transactions', rows: orders.purchases, value: { orders: 0 } });
 }
 
@@ -74,8 +75,8 @@ const orderOfReturn = (ret, byId) => byId.get(idOf(ret.transactionId) ?? idOf(re
 /** "None" can be said only beside orders that were read; without them the buyer is just not known here. */
 function noneBeside(code, orders, source) {
   if (!orders.ok) return unanswered(code, orders);
-  if (!orders.approved.length) return unanswered(code, unknown('no_record', source));
-  return fact(code, { answer: 'no', source, value: { orders: orders.approved.length } });
+  if (!orders.approved.length) return unanswered(code, unknown(orders.read ? 'no_purchases' : 'no_record', source));
+  return fact(code, { answer: 'no', source, alsoOn: orders.approved, value: { orders: orders.approved.length } });
 }
 
 function returnsFact(returns, orders) {
@@ -83,7 +84,7 @@ function returnsFact(returns, orders) {
   if (!returns.ok) return unanswered(code, returns);
   if (!returns.rows.length) return noneBeside(code, orders, 'returns');
   const value = { returns: returns.rows.length, byReason: countBy(returns.rows, r => reasonOf(r.data.reason)), orders: orders.ok ? orders.approved.length : null };
-  return fact(code, { answer: 'yes', source: 'returns', rows: returns.rows, cutOff: returns.cutOff || (orders.ok && orders.cutOff), value });
+  return fact(code, { answer: 'yes', source: 'returns', rows: returns.rows, cutOff: returns.cutOff || (orders.ok && orders.cutOff), value, unread: orders.ok ? null : orders.source });
 }
 
 function refundsFact(returns, orders, byId) {
@@ -93,8 +94,8 @@ function refundsFact(returns, orders, byId) {
   if (!rows.length && returns.cutOff) return unanswered(code, unknown('cut_off', 'returns', true));
   if (!rows.length) return returns.rows.length ? fact(code, { answer: 'no', source: 'returns', rows: returns.rows }) : noneBeside(code, orders, 'returns');
   // rows of `returns` have no currency of their own; it is that of the order
-  const money = sumMoney(rows.map(({ data }) => ({ amount: refundOf(data), currency: data.currency ?? orderOfReturn(data, byId)?.data.currency })));
-  return fact(code, { answer: 'yes', source: 'returns', rows, cutOff: returns.cutOff || (orders.ok && orders.cutOff), value: { refunds: rows.length, ...money, orders: orders.ok ? orders.approved.length : null } });
+  const { amounts, withoutAmount } = sumMoney(rows.map(({ data }) => ({ amount: refundOf(data), currency: data.currency ?? orderOfReturn(data, byId)?.data.currency })));
+  return fact(code, { answer: 'yes', source: 'returns', rows, cutOff: returns.cutOff || (orders.ok && orders.cutOff), value: { refunds: rows.length, requested: amounts, withoutAmount, orders: orders.ok ? orders.approved.length : null }, unread: orders.ok ? null : orders.source });
 }
 
 function rateFact(returns, orders, byId) {
@@ -103,12 +104,17 @@ function rateFact(returns, orders, byId) {
   if (failed) return unanswered(code, failed);
   if (orders.cutOff || returns.cutOff) return unanswered(code, unknown('cut_off', orders.cutOff ? 'transactions' : 'returns', true));
   if (!orders.approved.length) return unanswered(code, unknown('no_purchases', 'transactions'));
-  const linked = returns.rows.map(r => ({ order: orderOfReturn(r.data, byId), notReceived: reasonOf(r.data.reason) === 'not_received' }));
-  if (linked.some(l => !l.order)) return unanswered(code, unknown('orders_of_returns_unknown', 'returns'));
-  const distinct = (list) => new Set(list.map(l => l.order.id)).size;
+  const named = returns.rows.map(r => ({ order: orderOfReturn(r.data, byId), reason: reasonOf(r.data.reason) }));
+  const linked = named.filter(n => n.order);
+  const ordersWith = (keep) => new Set(linked.filter(n => keep(n.reason)).map(n => n.order.id)).size;
   const all = orders.approved.length;
-  const [returnedOrders, notReceivedOrders] = [distinct(linked.filter(l => !l.notReceived)), distinct(linked.filter(l => l.notReceived))];
-  return fact(code, { answer: 'yes', source: 'transactions', rows: [...orders.approved, ...returns.rows], value: { orders: all, returnedOrders, rate: share(returnedOrders, all), notReceivedOrders, notReceivedRate: share(notReceivedOrders, all) } });
+  const unclear = (reason) => reason === 'other' || reason === 'none';
+  const [returnedOrders, notReceivedOrders] = [ordersWith(r => r !== 'not_received' && !unclear(r)), ordersWith(r => r === 'not_received')];
+  const value = {
+    orders: all, returnedOrders, rate: share(returnedOrders, all), notReceivedOrders, notReceivedRate: share(notReceivedOrders, all), unclearReasonOrders: ordersWith(unclear),
+    returnsWithoutKnownOrder: named.length - linked.length,   // anybody can file one, so it neither counts nor takes the rate away
+  };
+  return fact(code, { answer: 'yes', source: 'transactions', rows: [...orders.approved, ...returns.rows], value });
 }
 
 /** What disputes and losses have in common: they hang on the checkouts of the buyer. */
@@ -126,12 +132,12 @@ function onCheckouts(code, checkouts, list, { count, reasonIfNone }) {
 }
 
 const disputesFact = (checkouts, disputes) => onCheckouts('disputes', checkouts, disputes, {
-  reasonIfNone: () => null,
+  reasonIfNone: ({ notAccepted }) => (notAccepted ? 'only_not_accepted' : null),
   count: (all) => {
     const rows = all.filter(r => !r.data.refused);   // not accepted as a dispute by Payments
     const value = {
-      disputes: rows.length, byReason: countBy(rows, r => known(REASON_CATEGORIES, r.data.reasonCategory, 'other')), byOutcome: countBy(rows, r => known(OUTCOMES, r.data.state, 'open')),
-      lostWithoutAnswer: rows.filter(r => r.data.state === 'lost' && r.data.outcome?.decidedBy === 'deadline_missed').length,
+      disputes: rows.length, byReason: countBy(rows, r => known(REASON_CATEGORIES, r.data.reasonCategory, 'other')), byOutcome: countBy(rows, r => known(OUTCOMES, r.data.state, DISPUTE_STATES.includes(r.data.state) ? 'open' : 'other')),
+      lostWithoutAnswer: rows.filter(r => r.data.state === 'lost' && r.data.outcome?.decidedBy === 'deadline_missed').length, notAccepted: all.length - rows.length,
     };
     return { rows, value };
   },

@@ -9,15 +9,18 @@ export function fakeDb() {
   const calls = [];
   const broken = new Map();   // table -> 'fail' or 'hang'
   let n = 0;
+  const waiting = [];
   const read = async (table, make) => {
     calls.push(table);
     if (broken.get(table) === 'fail') throw new Error('connection lost: secret');
-    if (broken.get(table) === 'hang') return new Promise(() => {});
+    if (broken.get(table) === 'hang') return new Promise((resolve) => { waiting.push(() => resolve(make())); });
     return make();
   };
   const parse = (table, row) => (row ? { [PK[table]]: row[PK[table]], data: JSON.parse(row.data), created_at: row.created_at } : null);
   return {
     calls, broken, sqlite: db,
+    /** Lets the hanging queries end. */
+    release() { broken.clear(); waiting.splice(0).forEach(end => end()); },
     put(table, id, data) { db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, NULL)`).run(id, JSON.stringify(data), String(n++).padStart(8, '0')); },
     getById: (table, idField, id) => read(table, () => parse(table, db.prepare(`SELECT * FROM ${table} WHERE ${idField} = ?`).get(id))),
     query: (table, where, params, limit) => read(table, () => {

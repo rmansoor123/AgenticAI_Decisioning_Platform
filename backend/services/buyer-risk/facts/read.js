@@ -3,23 +3,27 @@
 export const DAY = 86400000;
 const CLOCK_SKEW = 5 * 60000;
 const ID_MAX = 200;
-const NO_ID = new Set(['undefined', 'null', 'none', 'unknown', 'guest', 'anonymous']);
+/** As in agents/specialized/buyer-checks.js; `none`, guests and anonymous buyers are added, because they are many people under one name. */
+const NO_ID = new Set(['undefined', 'null', 'unknown', 'n/a', 'none', 'guest', 'anonymous']);
+/** Older dates are empty fields (1970-01-01), not events. */
+const EARLIEST = Date.UTC(2000, 0, 1);
 const ISO = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** An id that can be asked for, else null: a missing id must not match rows whose id is missing too. */
+/** An id that can be asked for, else null: a missing id must not match rows whose id is missing too. Outer spaces do not count. */
 export function idOf(value) {
-  const v = Number.isSafeInteger(value) ? String(value) : value;   // ->> gives a stored number as text as well
-  if (typeof v !== 'string' || !v.trim() || v.length > ID_MAX || NO_ID.has(v.trim().toLowerCase())) return null;
-  return [...v].some(c => c < ' ') ? null : v;
+  const id = typeof value === 'string' || Number.isFinite(value) ? String(value).trim() : '';
+  return !id || id.length > ID_MAX || NO_ID.has(id.toLowerCase()) || [...id].some(c => c < ' ') ? null : id;
 }
+/** Two ids that differ only in case: a slip of the pen as well as two people. */
+export const differsInCase = (a, b) => a !== b && a.toLowerCase() === b.toLowerCase();
 
-/** Milliseconds of a full date with time and zone; null for anything else, days that do not exist included. */
+/** Milliseconds of a full date with time and zone; null for anything else, days that do not exist and empty dates included. */
 export function timeOf(v) {
   const m = typeof v === 'string' ? ISO.exec(v) : null;
   if (!m) return null;
   const date = new Date(`${m[1]}T00:00:00Z`);
   const ms = Date.parse(v);
-  return Number.isFinite(ms) && Number.isFinite(date.getTime()) && date.toISOString().startsWith(m[1]) ? ms : null;
+  return ms >= EARLIEST && Number.isFinite(date.getTime()) && date.toISOString().startsWith(m[1]) ? ms : null;
 }
 /** The same for something that has happened: a date in the future is not read. */
 export const pastTimeOf = (v, now) => { const t = timeOf(v); return t !== null && t <= now + CLOCK_SKEW ? t : null; };
@@ -40,7 +44,7 @@ export function sumMoney(items) {
   return { amounts: Object.fromEntries([...sums].map(([c, a]) => [c, Math.round(a * 1000) / 1000])), withoutAmount };
 }
 
-export const wordOf = (v) => (typeof v === 'string' ? v.trim().toUpperCase().replace(/[\s-]+/g, '_') : '');
+export const wordOf = (v) => (typeof v === 'string' ? v.toUpperCase().replace(/['’.!]/g, '').trim().replace(/[\s-]+/g, '_') : '');
 export function countBy(list, keyOf) {
   const n = {};
   for (const x of list) { const k = keyOf(x); n[k] = (n[k] ?? 0) + 1; }
@@ -48,7 +52,10 @@ export function countBy(list, keyOf) {
 }
 
 const REASONS = new Map(Object.entries({
-  not_received: ['NOT_RECEIVED', 'ITEM_NOT_RECEIVED', 'NEVER_RECEIVED', 'NEVER_ARRIVED', 'NOT_DELIVERED', 'NON_RECEIPT'],
+  not_received: [
+    'NOT_RECEIVED', 'ITEM_NOT_RECEIVED', 'PACKAGE_NOT_RECEIVED', 'PARCEL_NOT_RECEIVED', 'ORDER_NOT_RECEIVED', 'NEVER_RECEIVED', 'NON_RECEIPT', 'NOT_DELIVERED', 'NEVER_DELIVERED',
+    'NEVER_ARRIVED', 'NOT_ARRIVED', 'DIDNT_ARRIVE', 'DID_NOT_ARRIVE', 'HASNT_ARRIVED', 'HAS_NOT_ARRIVED', 'MISSING', 'ITEM_MISSING', 'PACKAGE_MISSING', 'LOST', 'LOST_IN_TRANSIT',
+  ],
   late: ['ARRIVED_LATE', 'LATE', 'LATE_DELIVERY'],
   wrong_size: ['WRONG_SIZE', 'DOES_NOT_FIT', 'SIZE'],
   damaged: ['DAMAGED', 'ARRIVED_DAMAGED'],
@@ -60,14 +67,17 @@ const REASONS = new Map(Object.entries({
 /** What the buyer gives as the reason, as one of our words. */
 export const reasonOf = (v) => (wordOf(v) ? REASONS.get(wordOf(v)) ?? 'other' : 'none');
 
-const DECISIONS = new Map([['APPROVED', 'approved'], ['APPROVE', 'approved'], ['BLOCKED', 'refused'], ['BLOCK', 'refused'], ['REVIEW', 'undecided'], ['CHALLENGE', 'undecided'], ['EVALUATING', 'undecided']]);
-/** Seeded rows hold `decision`, rows of the transaction service `status`; if both are there they must agree. */
+/** The words, their order and the types are those of isPaid and isPurchase in agents/specialized/buyer-checks.js (B1). */
+const PAID = new Set(['APPROVE', 'APPROVED', 'COMPLETED', 'CAPTURED', 'SETTLED', 'DISPUTED', 'CHARGEBACK']);
+const REFUSED = new Set(['BLOCK', 'BLOCKED']);
+const NOT_A_PURCHASE = new Set(['REFUND', 'PAYOUT', 'ADJUSTMENT']);
+/** `status` is what a person can change later, so it stands before `decision`. */
 export function decisionOf(tx) {
-  const said = new Set([tx.decision, tx.status].map(w => DECISIONS.get(wordOf(w))).filter(Boolean));
-  return said.size === 1 ? [...said][0] : 'undecided';
+  const word = wordOf(tx.status ?? tx.decision);
+  if (PAID.has(word)) return 'approved';
+  return REFUSED.has(word) ? 'refused' : 'undecided';
 }
-/** The transaction service writes no type. Refunds, payouts, chargebacks and adjustments are not orders. */
-export const isPurchase = (tx) => tx.type === undefined || tx.type === null || wordOf(tx.type) === 'SALE';
+export const isPurchase = (tx) => !NOT_A_PURCHASE.has(wordOf(tx.type));
 export const isRefunded = (ret) => wordOf(ret.status) === 'REFUNDED';
-/** `amount` in rows without refundAmount is the refund too (returns-abuse-agent.js reads it so). */
+/** What was asked for: no row says what was paid back. `amount` in rows without refundAmount is the same (returns-abuse-agent.js). */
 export const refundOf = (ret) => ret.refundAmount ?? ret.amount;
