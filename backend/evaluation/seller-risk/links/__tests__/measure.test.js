@@ -5,7 +5,7 @@ import path from 'path';
 import { afterAll, describe, it, expect, vi } from 'vitest';
 import { CROWD_LIMIT, WEAK_CROWD_LIMIT, linksOf } from '../../../../services/seller-risk/links/rules.js';
 import { LINK_DEVELOPMENT_SEEDS, REFUSED_SEEDS, planLinks } from '../../../../services/seller-risk/simulator/links-plan.js';
-import { main } from '../cli.js';
+import { main, summary } from '../cli.js';
 import { LIMITS, REPORT_FILE, TEST_KEY, assertSeeds, assessAll, runDevelopment, runTrial } from '../measure.js';
 import { createMemoryStore } from '../memory-store.js';
 import { TARGETS, scoreOf } from '../score.js';
@@ -139,7 +139,7 @@ describe('the tables', () => {
     expect(underOtherShares.linkedToBlocked.rates[2].rate).toBeCloseTo((2 / 3) / (2 + 2 / 3 + 1 + 2), 3);
     expect(underOtherShares.linkedToBlocked.assumedWithout).toEqual(['accountant']);
     expect(targets.honestLinkedToBlocked).toMatchObject({ verdict: 'missed', atMost: 0.01, underAssumedShares: { joint_account: 0.5, accountant: 1 } });
-    expect(targets.honestLinkedToBlocked.missedAboveShare).toBe(underOtherShares.linkedToBlocked.limitPassedAbove);
+    expect(targets.honestLinkedToBlocked.missedWhen).toEqual(underOtherShares.linkedToBlocked.limitPassed);
   });
   it('a ring member is found with a member of the same ring: of all at the own sign-up, of those who were not the first, and when all are there', () => {
     const member = (id, group, ids, end = ids, s1 = [[], []]) => seller(id, { role: 'ring', group }, { group: ids, duplicates: s1[0] }, { group: end, duplicates: s1[1] });
@@ -227,12 +227,28 @@ describe('the run', () => {
     const text = out.mock.calls[0][0];
     const lines = text.split('\n');
     expect(lines[1]).toMatch(/^target (MET|MISSED): returning sellers with one strong detail found .* at least 70 %/);
-    expect(lines[2]).toMatch(/^target (MET|MISSED) under the assumed share of groups with a blocked member: honest sellers linked to a blocked one .* at most 1 %; missed above a share of |^target .* not missed at any share/);
+    expect(lines[2]).toMatch(/^target (MET|MISSED) under the assumed share of groups with a blocked member: honest sellers linked to a blocked one .* at most 1 %; missed above a share of [\d.]+ % \([\d.]+-[\d.]+\)/);
     const [findings, assumptions] = text.split('\nASSUMPTIONS');
     expect(findings).not.toMatch(/change every/i);
     expect(assumptions).toMatch(/change everything: 5 of 34/);
     expect(assumptions).toMatch(/joint_account +1 of 6/);
     expect(lines.at(-1)).toBe(LIMITS.at(-1));
+  });
+  it('the summary tells a target that is missed at no share from one missed at every share', () => {
+    const base = scoreOf([]);
+    const measured = { count: 1, of: 100, rate: 0.01, ci95: [0, 0.03] };
+    const line = (missedWhen) => summary({ kind: 'trial', seeds: [1], ...base, targets: { honestLinkedToBlocked: { verdict: 'met', atMost: 0.01, intervalAgrees: true, measured, missedWhen } }, assumptions: { returningWhoChangeEverything: { count: 5, of: 34 } }, limits: [] }).split('\n')[1];
+    const none = { share: null, ci95: null };
+    expect(line({ when: 'never', ...none })).toMatch(/; not missed at any share$/);
+    expect(line({ when: 'at_every_share', ...none })).toMatch(/; missed at every share, even without a blocked member$/);
+    expect(line({ when: 'below_share', share: 0.2, ci95: null })).toMatch(/; missed below a share of 20.0 %$/);
+    expect(line({ when: 'above_share', share: 0.382, ci95: [0.29, 0.43] })).toMatch(/; missed above a share of 38.2 % \(29.0-43.0\)$/);
+    expect(line(null)).toMatch(/; no other share can be told$/);
+  });
+  it('names the two known gaps for a number that is the same', () => {
+    const gaps = LIMITS.filter(l => l.includes('letter O for a zero'));
+    expect(gaps).toHaveLength(1);
+    for (const part of ['another country', 'register numbers', 'short', 'bank codes']) expect(gaps[0]).toContain(part);
   });
   it('the report says which method each figure uses and what an interval without a case means', () => {
     const text = LIMITS.join(' ');

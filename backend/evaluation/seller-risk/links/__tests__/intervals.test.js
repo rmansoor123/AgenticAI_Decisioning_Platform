@@ -41,11 +41,27 @@ describe('underShares', () => {
     expect(rates[0].rate).toBeCloseTo(1 / 101, 4);
     expect(rates[2].rate).toBeCloseTo(4 / 98, 4);
   });
-  it('says above which share the limit is passed', () => {
+  it('says above which share the limit is passed, with an interval from the same draws', () => {
     // 12 s / (102 - 12 s) = 0.01
-    expect(underShares(groups, [0.1], 0.01).limitPassedAbove).toBeCloseTo(1.02 / 12.12, 4);
-    expect(underShares(groups, [0.1], 0.5).limitPassedAbove).toBeNull();
-    expect(underShares(groups.map(g => ({ ...g, hits: 0 })), [0.1], 0.01).limitPassedAbove).toBeNull();
+    const { limitPassed } = underShares(groups, [0.1], 0.01);
+    expect(limitPassed).toMatchObject({ when: 'above_share', share: expect.closeTo(1.02 / 12.12, 4) });
+    expect(underShares(groups, [0.1], 0.01).limitPassed).toEqual(limitPassed);
+    // every family with a blocked member has one hit, so only the sizes vary, and they do not here
+    expect(limitPassed.ci95).toEqual([limitPassed.share, limitPassed.share]);
+    const uneven = [...groups, family(true, 1, 0), family(true, 2, 2)];
+    const { share, ci95: [low, high] } = underShares(uneven, [0.1], 0.01).limitPassed;
+    expect(low < share && share < high).toBe(true);
+  });
+  it('a draw that never passes the limit counts as 1 in the interval', () => {
+    const rare = [family(true, 1, 1), family(true, 1, 0), family(true, 1, 0), family(false, 2, 0)];
+    expect(underShares(rare, [0.1], 0.3).limitPassed).toMatchObject({ when: 'above_share', ci95: [expect.any(Number), 1] });
+  });
+  it('tells never passed from passed already without any blocked member', () => {
+    expect(underShares(groups, [0.1], 0.5).limitPassed).toEqual({ when: 'never', share: null, ci95: null });
+    expect(underShares(groups.map(g => ({ ...g, hits: 0 })), [0.1], 0.01).limitPassed.when).toBe('never');
+    expect(underShares([...groups, ...Array(5).fill({ ...others, hits: 1 })], [0.1], 0.01).limitPassed).toEqual({ when: 'at_every_share', share: null, ci95: null });
+    // cases only in families without a blocked member
+    expect(underShares([family(true, 2, 0), family(false, 2, 2)], [0.1], 0.5).limitPassed).toMatchObject({ when: 'below_share', share: 0.5, ci95: null });
   });
   it('names the kinds that never occurred without a blocked member, and takes for them what the others show', () => {
     const clients = { kind: 'accountant', withBlocked: true, size: 9, hits: 3 };

@@ -91,7 +91,7 @@ const targetsOf = ({ returning, honest }) => ({
   honestLinkedToBlocked: {
     ...verdict(honest.atSignup.all.linkedToBlocked, TARGETS.honestLinkedToBlocked),
     underAssumedShares: Object.fromEntries(MAY_KNOW_BLOCKED.map(k => [k, honest.groups[k].share])),
-    // one share for all these kinds; null: met at every share
-    missedAboveShare: honest.underOtherShares.linkedToBlocked?.limitPassedAbove ?? null,
+    // one share for all these kinds; null: cannot be told
+    missedWhen: honest.underOtherShares.linkedToBlocked?.limitPassed ?? null,
   },
 });

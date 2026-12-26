@@ -40,8 +40,10 @@ const perGroup = (list) => ({ hits: sum(list, g => g.hits) / list.length, size: 
  * without one, and one honest seller more in place of the blocked one.
  * @param {{ kind: string|null, withBlocked: boolean, size: number, hits: number }[]} groups size, hits: honest sellers, and cases among
  *   them; kind: null for groups whose make-up does not depend on the share
- * @returns {{ rates: { share, rate, ci95 }[], limitPassedAbove: number|null, assumedWithout: string[] }|null} limitPassedAbove: null when
- *   the limit holds even if every such group has a blocked member; intervals for the given share, from drawing groups again within each kind
+ * @returns {{ rates: { share, rate, ci95 }[], limitPassed: { when, share, ci95 }, assumedWithout: string[] }|null} limitPassed.when:
+ *   'above_share' or 'below_share' (of `share`), 'never' (not even if every such group has a blocked member), 'at_every_share' (even if none
+ *   has). Intervals from drawing groups again within each kind; that of `share` counts a draw that never passes the limit as 1, one that
+ *   always does as 0, and is given for 'above_share' only.
  */
 export function underShares(groups, shares, limit) {
   if (groups.length === 0) return null;
@@ -67,11 +69,20 @@ export function underShares(groups, shares, limit) {
   const measured = lines(kinds, rest);
   const rng = createRng(SEED);
   const draws = Array.from({ length: DRAWS }, () => lines(kinds.map(k => ({ ...k, having: redraw(rng, k.having), without: redraw(rng, k.without) })), redraw(rng, rest)));
-  const slope = measured.hits[1] - limit * measured.size[1];
-  const passed = (limit * measured.size[0] - measured.hits[0]) / slope;
+  /** How far the cases are over the limit, a straight line in the share: [at 0, at 1]. */
+  const over = ({ hits, size }) => { const none = hits[0] - limit * size[0]; return [none, none + hits[1] - limit * size[1]]; };
+  const crossing = ([none, all]) => none / (none - all);
+  function passedFrom(line) { const [none, all] = over(line); return none > 0 ? 0 : all <= 0 ? 1 : crossing([none, all]); }
+  function limitPassed() {
+    const [none, all] = over(measured);
+    if (none <= 0 && all <= 0) return { when: 'never', share: null, ci95: null };
+    if (none > 0 && all > 0) return { when: 'at_every_share', share: null, ci95: null };
+    const share = r4(crossing([none, all]));
+    return none > 0 ? { when: 'below_share', share, ci95: null } : { when: 'above_share', share, ci95: middle(draws.map(passedFrom)) };
+  }
   return {
     rates: shares.map(share => ({ share, rate: r4(at(measured, share)), ci95: middle(draws.map(d => at(d, share))) })),
-    limitPassedAbove: slope > 0 && passed >= 0 && passed < 1 ? r4(passed) : null,
+    limitPassed: limitPassed(),
     assumedWithout: kinds.filter(k => k.without.length === 0).map(k => k.kind),
   };
 }

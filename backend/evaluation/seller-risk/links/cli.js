@@ -18,11 +18,19 @@ const TARGET_NAMES = { returningWithStrongDetailFound: 'returning sellers with o
 const WRONG = { linkedToBlocked: 'linked to blocked', nearBlocked: 'near blocked (note)', linkedOrNoted: 'linked or note', inGroupWithFraudster: 'in a group with a fraudster', linkedToBlockedByS1: 'by the rule of S1' };
 const share = (x) => `${(x * 100).toFixed(1)} %`;
 
+function missedWords(missed) {
+  if (missed === null) return 'no other share can be told';
+  if (missed.when === 'never') return 'not missed at any share';
+  if (missed.when === 'at_every_share') return 'missed at every share, even without a blocked member';
+  const interval = missed.ci95 === null ? '' : ` (${missed.ci95.map(x => (x * 100).toFixed(1)).join('-')})`;
+  return `missed ${missed.when === 'above_share' ? 'above' : 'below'} a share of ${share(missed.share)}${interval}`;
+}
+
 function targetLine(name, t) {
   const under = name === 'honestLinkedToBlocked' ? ' under the assumed share of groups with a blocked member' : '';
   if (t.verdict === 'not_measured') return `target NOT MEASURED: ${TARGET_NAMES[name]}`;
   const limit = t.atLeast !== undefined ? `at least ${t.atLeast * 100} %` : `at most ${t.atMost * 100} %`;
-  const passed = under === '' ? '' : t.missedAboveShare === null ? '; not missed at any share' : `; missed above a share of ${share(t.missedAboveShare)}`;
+  const passed = under === '' ? '' : `; ${missedWords(t.missedWhen)}`;
   return `target ${t.verdict.toUpperCase()}${under}: ${TARGET_NAMES[name]} ${percent(t.measured)}, ${limit}${passed}${t.intervalAgrees ? '' : '; the interval includes the target'}`;
 }
 
