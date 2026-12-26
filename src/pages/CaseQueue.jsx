@@ -240,10 +240,10 @@ export default function CaseQueue() {
                 <td className="px-4 py-3 text-sm font-mono text-cyan-400">{c.caseId}</td>
                 <td className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded border ${PRIORITY_COLORS[c.priority]}`}>{c.priority}</span></td>
                 <td className="px-4 py-3 text-sm text-gray-300 capitalize">{c.checkpoint}</td>
-                <td className="px-4 py-3 text-sm text-gray-400 font-mono">{c.sellerId ? c.sellerId.slice(0, 12) + '...' : '-'}</td>
+                <td className="px-4 py-3 text-sm text-gray-400 font-mono">{c.sellerId ? c.sellerId.slice(0, 12) + '...' : c.buyerId ? `Buyer ${c.buyerId}` : '-'}</td>
                 <td className="px-4 py-3">
                   <span className={`text-sm font-mono ${c.riskScore > 70 ? 'text-red-400' : c.riskScore > 40 ? 'text-yellow-400' : 'text-green-400'}`}>
-                    {c.riskScore}
+                    {c.riskScore ?? '-'}
                   </span>
                 </td>
                 <td className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded ${c.decision === 'BLOCK' ? 'bg-red-500/20 text-red-400' : 'bg-yellow-500/20 text-yellow-400'}`}>{c.decision}</span></td>
@@ -289,9 +289,13 @@ export default function CaseQueue() {
           <div className="grid grid-cols-4 gap-4">
             <div><div className="text-xs text-gray-500">Priority</div><div className={`text-sm font-bold ${caseDetail.priority === 'CRITICAL' ? 'text-red-400' : caseDetail.priority === 'HIGH' ? 'text-orange-400' : caseDetail.priority === 'MEDIUM' ? 'text-yellow-400' : 'text-green-400'}`}>{caseDetail.priority}</div></div>
             <div><div className="text-xs text-gray-500">Checkpoint</div><div className="text-sm text-white capitalize">{caseDetail.checkpoint}</div></div>
-            <div><div className="text-xs text-gray-500">Risk Score</div><div className="text-sm text-white font-mono">{caseDetail.riskScore}</div></div>
+            <div><div className="text-xs text-gray-500">Risk Score</div><div className="text-sm text-white font-mono">{caseDetail.riskScore ?? '-'}</div></div>
             <div><div className="text-xs text-gray-500">Decision</div><div className="text-sm text-white">{caseDetail.decision}</div></div>
           </div>
+
+          {caseDetail.subject === 'buyer' && (
+            <div className="text-sm text-gray-300">Buyer: <span className="font-mono text-white">{caseDetail.buyerId || 'not named'}</span>{caseDetail.relatedSellerId && <span className="text-gray-500"> · bought from {caseDetail.relatedSellerId}, whose rating this case does not touch</span>}</div>
+          )}
 
           {/* Seller Info */}
           {actionError && (

@@ -28,6 +28,7 @@ function generateRandomReturn() {
   const variance = baseAmount * (Math.random() * 0.3 - 0.15)
   return {
     sellerId: '',
+    buyerId: `BUY-${Math.random().toString(36).slice(2, 10).toUpperCase()}`,
     orderId: `ORD-${Date.now().toString(36).toUpperCase().slice(0, 8)}-${randInt(1, 99).toString().padStart(3, '0')}`,
     reason: pick(reasons),
     refundAmount: Math.round((baseAmount + variance) * 100) / 100,
@@ -216,6 +217,7 @@ export default function ReturnsLive() {
                   {errors.sellerId && <p className="text-xs text-red-400 mt-1">{errors.sellerId}</p>}
                 </div>
                 <InputField form={form} label="Order ID" field="orderId" placeholder="ORD-XXXXX-XXX" required />
+                <InputField form={form} label="Buyer ID" field="buyerId" placeholder="BUY-XXXXX" />
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Return Reason *</label>
                   <select
@@ -238,8 +240,9 @@ export default function ReturnsLive() {
             <div className="bg-[#12121a] rounded-xl border border-gray-800 p-4">
               <h3 className="font-semibold text-white mb-3 flex items-center gap-2 text-sm">
                 <AlertTriangle className="w-4 h-4 text-pink-400" />
-                Risk Signals
+                Claims (not checked)
               </h3>
+              <p className="text-xs text-gray-500 mb-3">Stored for the person who reviews the return. They count neither for nor against the buyer.</p>
               <div className="space-y-2.5">
                 <CheckboxField form={form} label="Serial Returner (high return frequency)" field="serialReturner" />
                 <CheckboxField form={form} label="Empty Box Claim (weight mismatch)" field="emptyBox" />
@@ -329,9 +332,8 @@ export default function ReturnsLive() {
                           <h4 className={`font-bold text-${color}-400 text-lg`}>
                             {agentDecision.decision}
                           </h4>
-                          <p className="text-xs text-gray-400">
-                            Confidence: {((agentDecision.confidence || 0) * 100).toFixed(0)}%
-                          </p>
+                          {agentDecision.decision !== 'APPROVE' && <p className="text-xs text-gray-400">{agentDecision.decision === 'DENY' ? 'Proposed by the agent. A person decides.' : 'A person has to look at it.'}</p>}
+                          {agentDecision.confidence != null && <p className="text-xs text-gray-400">Confidence: {(agentDecision.confidence * 100).toFixed(0)}%</p>}
                         </div>
                       </>
                     )
@@ -341,7 +343,7 @@ export default function ReturnsLive() {
                   <p className="text-sm text-gray-300 mb-2">{typeof agentDecision.reasoning === 'string' ? agentDecision.reasoning : JSON.stringify(agentDecision.reasoning)}</p>
                 )}
                 <div className="flex items-center gap-4 text-xs text-gray-500">
-                  <span>Risk Score: {agentDecision.riskScore || 0}/100</span>
+                  <span>Risk Score: {agentDecision.riskScore == null ? 'not known' : `${agentDecision.riskScore}/100`}</span>
                   <span>Seller: {agentDecision.sellerId}</span>
                   {agentDecision.entityId && <span>Return: {agentDecision.entityId}</span>}
                 </div>

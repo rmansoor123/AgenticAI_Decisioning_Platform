@@ -18,6 +18,8 @@ export default function Returns() {
     RECEIVED: 'text-cyan-400 bg-cyan-400/10',
     REFUNDED: 'text-emerald-400 bg-emerald-400/10',
     REJECTED: 'text-red-400 bg-red-400/10',
+    DENIED: 'text-red-400 bg-red-400/10',
+    UNDER_INVESTIGATION: 'text-orange-400 bg-orange-400/10',
     UNDER_REVIEW: 'text-orange-400 bg-orange-400/10'
   }[s] || 'text-gray-400 bg-gray-400/10')
 
@@ -63,7 +65,7 @@ export default function Returns() {
               <XCircle className="w-4 h-4 text-red-400" />
               <span className="text-sm text-gray-400">Rejected</span>
             </div>
-            <div className="text-2xl font-bold text-red-400">{stats.byStatus?.REJECTED || 0}</div>
+            <div className="text-2xl font-bold text-red-400">{(stats.byStatus?.REJECTED || 0) + (stats.byStatus?.DENIED || 0)}</div>
           </div>
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
@@ -102,17 +104,17 @@ export default function Returns() {
                   <td className="px-4 py-3 text-xs text-gray-400">
                     {r.reason?.replace(/_/g, ' ')}
                   </td>
-                  <td className="px-4 py-3 text-sm text-gray-300">${r.purchaseAmount?.toFixed(2)}</td>
-                  <td className="px-4 py-3 text-sm text-gray-300">${r.refundAmount?.toFixed(2)}</td>
-                  <td className="px-4 py-3 text-xs text-gray-400">{r.refundMethod}</td>
+                  <td className="px-4 py-3 text-sm text-gray-300">{r.purchaseAmount == null ? '—' : `$${r.purchaseAmount.toFixed(2)}`}</td>
+                  <td className="px-4 py-3 text-sm text-gray-300">{r.refundAmount == null ? '—' : `$${r.refundAmount.toFixed(2)}`}</td>
+                  <td className="px-4 py-3 text-xs text-gray-400">{r.returnShippingPaid || r.refundMethod || '—'}</td>
                   <td className="px-4 py-3">
                     <span className={`text-xs px-2 py-1 rounded ${statusColor(r.status)}`}>
                       {r.status}
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`text-sm font-medium ${riskColor(r.riskScore)}`}>
-                      {r.riskScore}
+                    <span className={`text-sm font-medium ${r.riskScore == null ? 'text-gray-500' : riskColor(r.riskScore)}`}>
+                      {r.riskScore ?? '—'}
                     </span>
                   </td>
                 </tr>

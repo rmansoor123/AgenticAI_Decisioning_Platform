@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { requestJson } from '../components/trust-safety/governance/govApi'
 import { Shield, RefreshCw, Clock, CheckCircle, XCircle, Zap, GitBranch, CreditCard, ShoppingBag, UserCog, RotateCcw } from 'lucide-react'
 
 const API_BASE = '/api'
@@ -173,6 +174,7 @@ export default function AutonomousAgents() {
   const [cpHistory, setCpHistory] = useState([])
   const [loading, setLoading] = useState(false)
   const [scanning, setScanning] = useState(false)
+  const [scanError, setScanError] = useState(null)
 
   const checkpointAgents = ['payout-risk', 'listing-intelligence', 'profile-mutation', 'returns-abuse']
 
@@ -244,6 +246,7 @@ export default function AutonomousAgents() {
 
   const handleScan = async () => {
     setScanning(true)
+    setScanError(null)
     try {
       let endpoint
       if (activeTab === 'cross-domain') {
@@ -253,7 +256,8 @@ export default function AutonomousAgents() {
       } else {
         endpoint = `${API_BASE}/agents/${activeTab}/scan`
       }
-      await fetch(endpoint, { method: 'POST' })
+      if (activeTab === 'returns-abuse') await requestJson(endpoint, '', { method: 'POST', admin: true })
+      else await fetch(endpoint, { method: 'POST' })
       // Re-fetch data after scan
       if (activeTab === 'cross-domain') {
         await fetchCrossDomainData()
@@ -264,6 +268,7 @@ export default function AutonomousAgents() {
       }
     } catch (err) {
       console.error('Scan failed:', err)
+      setScanError(err.adminRequired || err.status === 503 ? `${err.message}. Save the admin token on the Trust & Safety page first.` : err.message)
     }
     setScanning(false)
   }
@@ -314,7 +319,7 @@ export default function AutonomousAgents() {
         {tabs.map(tab => (
           <button
             key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => { setActiveTab(tab.id); setScanError(null) }}
             className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
               activeTab === tab.id
                 ? 'bg-indigo-500/20 text-white border-b-2 border-indigo-400'
@@ -326,6 +331,8 @@ export default function AutonomousAgents() {
           </button>
         ))}
       </div>
+
+      {scanError && <div role="alert" className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">{scanError}</div>}
 
       {loading && !cdStatus && !peStatus && !cpStatus ? (
         <div className="text-center py-12 text-gray-400">Loading agent data...</div>

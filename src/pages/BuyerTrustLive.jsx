@@ -89,7 +89,7 @@ export default function BuyerTrustLive() {
       const data = await safeJson(response)
       if (data.success) {
         if (data.correlationId) setCorrelationId(data.correlationId)
-        setResult({ success: true, pending: true, entityId: data.entityId, message: data.message || 'Agent evaluation in progress...' })
+        setResult({ success: true, pending: true, entityId: data.checkId, message: data.message || 'Agent evaluation in progress...' })
       } else {
         setResult({ success: false, error: data.error || 'Failed' })
         setSubmitting(false)
@@ -129,6 +129,7 @@ export default function BuyerTrustLive() {
               <h3 className="font-semibold text-white mb-3 flex items-center gap-2 text-sm">
                 <Users className="w-4 h-4 text-sky-400" /> Buyer Details
               </h3>
+              <p className="text-xs text-gray-500 mb-3">What you enter is a statement. An approval needs paid purchases of this buyer on record, otherwise a person looks at it.</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm text-gray-400 mb-1.5">Seller *</label>
@@ -175,7 +176,7 @@ export default function BuyerTrustLive() {
             <div className="mt-4"><div className="bg-sky-500/10 border border-sky-500/30 rounded-xl p-4">
               <div className="flex items-center gap-3"><Loader className="w-5 h-5 text-sky-400 animate-spin" /><div>
                 <h4 className="font-semibold text-sky-400">Agent Evaluating...</h4>
-                <p className="text-xs text-gray-400 mt-0.5">Buyer: {result.entityId}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Check: {result.entityId}</p>
               </div></div>
             </div></div>
           )}
@@ -188,11 +189,12 @@ export default function BuyerTrustLive() {
                 <div className="flex items-center gap-3 mb-3">
                   <Icon className={`w-6 h-6 text-${color}-400`} />
                   <div><h4 className={`font-bold text-${color}-400 text-lg`}>{agentDecision.decision}</h4>
-                    <p className="text-xs text-gray-400">Confidence: {((agentDecision.confidence || 0) * 100).toFixed(0)}%</p></div>
+                    {agentDecision.decision !== 'APPROVE' && <p className="text-xs text-gray-400">{agentDecision.decision === 'RESTRICT' ? 'Proposed by the agent. A person decides.' : 'A person has to look at it.'}</p>}
+                    {agentDecision.confidence != null && <p className="text-xs text-gray-400">Confidence: {(agentDecision.confidence * 100).toFixed(0)}%</p>}</div>
                 </div>
                 {agentDecision.reasoning && <p className="text-sm text-gray-300 mb-2">{typeof agentDecision.reasoning === 'string' ? agentDecision.reasoning : JSON.stringify(agentDecision.reasoning)}</p>}
                 <div className="flex items-center gap-4 text-xs text-gray-500">
-                  <span>Risk Score: {agentDecision.riskScore || 0}/100</span>
+                  <span>Risk Score: {agentDecision.riskScore == null ? 'not known' : `${agentDecision.riskScore}/100`}</span>
                   <span>Seller: {agentDecision.sellerId}</span>
                 </div>
               </div></div>

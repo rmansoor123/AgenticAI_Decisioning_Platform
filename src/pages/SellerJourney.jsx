@@ -204,6 +204,7 @@ const CHECKPOINTS = [
     generate: (sellerId) => ({
       sellerId,
       orderId: `ORD-${Date.now().toString(36).toUpperCase()}`,
+      buyerId: `BUY-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
       reason: ['defective', 'wrong_item', 'not_as_described', 'changed_mind', 'arrived_late'][Math.floor(Math.random() * 5)],
       refundAmount: Math.floor(Math.random() * 300) + 10,
       serialReturner: Math.random() > 0.7,
