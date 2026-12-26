@@ -5,7 +5,7 @@ import { linksFrom, CROWD_LIMIT, WEAK_CROWD_LIMIT, HARMLESS_REASONS, KINDS } fro
 const D1 = '2026-12-01T10:00:00.000Z', D1b = '2026-12-01T20:00:00.000Z', D5 = '2026-12-05T10:00:00.000Z';
 const often = { rows: 2, firstAt: D1, lastAt: D5 }, once = { rows: 1, firstAt: D1, lastAt: D1 };
 const holder = (buyerId, seen = often) => ({ buyerId, ...seen });
-const value = (kind, holders, more = {}) => ({ kind, accounts: holders.length + 1, ...often, holders, ...more });
+const value = (kind, holders, more = {}) => ({ kind, accounts: holders.length + 1, lasting: 0, ...often, holders, ...more });
 const strengths = (source, ...values) => linksFrom({ source, values }).links.map(l => [l.buyerId, l.strength, l.kinds.join('+')]);
 
 describe('strength', () => {
@@ -40,6 +40,20 @@ describe('crowds', () => {
     expect(crowd.links).toEqual([]);
     expect(crowd.shared).toEqual([{ kind: 'card', accounts: CROWD_LIMIT + 1, crowd: true }]);
   });
+  it('transactions: only accounts that used a device on more than one day count towards its crowd; both numbers are shown', () => {
+    const ring = many(6), planted = Array.from({ length: 8 }, (_, i) => holder(`P${i}`, once));
+    const seen = linksFrom({ source: 'transactions', values: [value('device', [...ring, ...planted])] });
+    expect(seen.shared).toEqual([{ kind: 'device', accounts: 15, lasting: 7, crowd: false }]);
+    expect(seen.links.map(l => l.buyerId)).toEqual(ring.map(h => h.buyerId));
+    expect(linksFrom({ source: 'transactions', values: [value('device', [], { accounts: 12, lasting: 11 })] })).toEqual({ links: [], shared: [{ kind: 'device', accounts: 12, lasting: 11, crowd: true }] });
+    expect(linksFrom({ source: 'transactions', values: [value('device', many(10))] }).shared[0]).toEqual({ kind: 'device', accounts: 11, lasting: 11, crowd: true });
+    expect(linksFrom({ source: 'transactions', values: [value('ip', [], { accounts: 6 })] }).shared).toEqual([{ kind: 'ip', accounts: 6, crowd: true }]);
+    expect(linksFrom({ source: 'pay_checkouts', values: [value('device', Array.from({ length: 10 }, (_, i) => holder(`P${i}`, once)))] }).shared).toEqual([{ kind: 'device', accounts: 11, crowd: true }]);
+  });
+  it('the crowd limit of an address and an internet address is 5, that of a card and a device 10', () => {
+    const crowdAt = (kind) => Array.from({ length: 15 }, (_, i) => i + 1).find(accounts => linksFrom({ source: 'pay_checkouts', values: [value(kind, [], { accounts })] }).shared[0]?.crowd);
+    expect(Object.fromEntries(Object.keys(KINDS).map(k => [k, crowdAt(k)]))).toEqual({ card: 11, device: 11, shippingAddress: 6, billingAddress: 6, ip: 6 });
+  });
   it('an address counts its accounts without naming them; the crowd limit is lower', () => {
     expect(linksFrom({ source: 'pay_checkouts', values: [value('shippingAddress', many(3)), value('ip', [], { accounts: WEAK_CROWD_LIMIT + 1 }), value('device', [])] }).shared)
       .toEqual([{ kind: 'shippingAddress', accounts: 4, crowd: false }, { kind: 'ip', accounts: WEAK_CROWD_LIMIT + 1, crowd: true }]);
@@ -66,6 +80,16 @@ describe('what is said', () => {
         expect(text).not.toMatch(/fraud|same person|suspicious|abuse|criminal/i);
       }
     }
+  });
+  it('a link that rests on rows that the last reading did not reach says so', () => {
+    const stale = holder('B', { ...often, confirmed: false });
+    const [link] = linksFrom({ source: 'transactions', values: [value('device', [stale])] }).links;
+    expect(link).toMatchObject({ strength: 'possible', confirmed: false });
+    expect(link.text).toMatch(/may be gone/);
+    expect(linksFrom({ source: 'transactions', values: [value('device', [holder('B')], { confirmed: false })] }).links[0].confirmed).toBe(false);
+    const [both] = linksFrom({ source: 'transactions', values: [value('device', [stale]), value('device', [holder('B')])] }).links;
+    expect(both.confirmed).toBe(true);
+    expect(both.text).not.toMatch(/may be gone/);
   });
   it('tells on how many rows of each side it rests; strong links first', () => {
     const { links } = linksFrom({ source: 'pay_checkouts', values: [value('card', [holder('A', once), holder('Z')]), value('device', [holder('Z', once)], { rows: 7 })] });

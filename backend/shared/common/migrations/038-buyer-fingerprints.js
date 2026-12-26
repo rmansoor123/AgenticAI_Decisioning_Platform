@@ -1,13 +1,13 @@
 /**
  * 038 — buyer risk B3a: buyer_fingerprints, one row per buyer, source, kind of value and keyed fingerprint; no readable value. The row of the
- * kind 'read' (fingerprint '') says when and under which key a buyer was read, also when there was nothing to compare. Idempotent; no
- * existing table changes. Without it only the links between buyers are unavailable (migration_038_missing). The Postgres twin is
+ * kind 'read' (fingerprint '') says when and under which key a buyer was read, also when there was nothing to compare, and which kinds of
+ * value were stated in a form that cannot be compared (`unreadable`, names only). Idempotent; no existing table changes. Without it only the links between buyers are unavailable (migration_038_missing). The Postgres twin is
  * 038-buyer-fingerprints.pg.sql; only that one is used, the store refuses other databases.
  * To take it back: down() here; on Postgres drop the table buyer_fingerprints, its index goes with it.
  */
 export const TABLE = 'buyer_fingerprints';
 export const KEY = ['buyer_id', 'source', 'kind', 'fingerprint'];
-export const COLUMNS = [...KEY, 'key_id', 'row_count', 'first_seen_at', 'last_seen_at', 'read_at', 'cut_off'];
+export const COLUMNS = [...KEY, 'key_id', 'row_count', 'first_seen_at', 'last_seen_at', 'read_at', 'cut_off', 'unreadable'];
 export const INDEX = { name: 'idx_buyer_fingerprints_value', fields: ['source', 'kind', 'fingerprint'] };
 
 export const up = (db) => {
@@ -23,6 +23,7 @@ export const up = (db) => {
       last_seen_at TEXT,
       read_at TEXT NOT NULL,
       cut_off INTEGER NOT NULL,
+      unreadable TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (${KEY.join(', ')})
     )
   `);

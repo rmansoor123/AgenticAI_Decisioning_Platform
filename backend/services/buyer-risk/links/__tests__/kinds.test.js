@@ -28,6 +28,16 @@ describe('values of a transaction', () => {
     for (const ipAddress of ['10.1.2.3', '192.168.0.4', '127.0.0.1', '::1', '100.70.1.1', '::ffff:10.1.2.3']) expect(of('transactions', row({ ipAddress }))).toEqual({ values: [], unreadable: [] });
     expect(of('transactions', row({ deviceFingerprint: { a: 1 }, ipAddress: 'somewhere', shippingAddress: 'Leeds' }))).toEqual({ values: [], unreadable: ['device', 'shippingAddress', 'ip'] });
   });
+  it('placeholders of programs are no device, whoever sends them: they would link strangers', () => {
+    const md5 = 'd41d8cd98f00b204e9800998ecf8427e', sha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    for (const deviceFingerprint of ['unknown-device', 'Unknown_Device', 'not-available', 'undefined-undefined', '[object Object]', '1234567890', md5, md5.toUpperCase(), sha]) expect(of('transactions', row({ deviceFingerprint }))).toEqual({ values: [], unreadable: [] });
+    expect(buyerIdOf('1234567890')).toBe('1234567890');
+  });
+  it('a device needs eight characters, an address ten and a number', () => {
+    const one = (data) => { const r = of('transactions', row(data)); return [r.values.length, r.unreadable]; };
+    expect([one({ deviceFingerprint: 'a1b2c3d' }), one({ deviceFingerprint: 'a1b2c3d4' })]).toEqual([[0, ['device']], [1, []]]);
+    expect([one({ shippingAddress: 'Hill Road, Leeds' }), one({ shippingAddress: '1 Hill Rd' }), one({ shippingAddress: '1 Hill Rd.X' })]).toEqual([[0, ['shippingAddress']], [0, ['shippingAddress']], [1, []]]);
+  });
   it('one internet address in two notations is one; capitals of a device are kept', () => {
     expect(of('transactions', row({ ipAddress: '2A00:1450::0001' }), row({ ipAddress: '2a00:1450::1' }), row({ ipAddress: '::ffff:81.2.69.142' }), row({ ipAddress: '81.2.69.142' })).values.map(v => [v.value, v.rows])).toEqual([['2a00:1450::1', 2], ['81.2.69.142', 2]]);
     expect(of('transactions', row({ deviceFingerprint: DEVICE }), row({ deviceFingerprint: DEVICE.toLowerCase() })).values).toHaveLength(2);
@@ -58,6 +68,10 @@ describe('fingerprints', () => {
     expect(fingerprintOf('device', 'x'.repeat(20), OTHER)).not.toBe(print);
     const [ip] = sellerFingerprintsOf({ ipAddress: '81.2.69.142' }, { key: KEY });
     expect(fingerprintOf('ip', '81.2.69.142', KEY).slice(4)).not.toBe(ip.fingerprint.slice(4));
+  });
+  it('have one form: the prefix and 32 letters from a to p', () => {
+    expect(fingerprintOf('device', 'x'.repeat(20), KEY)).toMatch(/^blk_[a-p]{32}$/);
+    for (const wrong of ['blk_', `blk_${'a'.repeat(31)}`, `blk_${'a'.repeat(33)}`, `blk_${'q'.repeat(32)}`, `dvk_${'a'.repeat(32)}`, ` blk_${'a'.repeat(32)}`]) expect(FINGERPRINT_RE.test(wrong)).toBe(false);
   });
   it('without a usable key there is none', () => {
     for (const key of [undefined, null, '', 'ab', 'x'.repeat(64)]) expect(keyIdOf(key)).toBeNull();

@@ -5,15 +5,18 @@ import migration from '../../../../../shared/common/migrations/038-buyer-fingerp
 
 const TABLES = { transactions: 'transaction_id', pay_checkouts: 'checkout_id' };
 
-export function createTestDb({ migrated = true } = {}) {
+/** now: the clock of the database. The one length of time in the statements is written for Postgres and is put here into the words of SQLite. */
+export function createTestDb({ migrated = true, now = Date.now } = {}) {
   const sqlite = new Database(':memory:');
   for (const [table, pk] of Object.entries(TABLES)) sqlite.exec(`CREATE TABLE ${table} (${pk} TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT)`);
   if (migrated) migration.up(sqlite);
   sqlite.function('least', (a, b) => (a < b ? a : b));
   const asked = [];
   const missing = (error) => { throw /no such table: (\w+)/.test(error.message) ? Object.assign(new Error(`relation "${RegExp.$1}" does not exist`), { code: '42P01' }) : error; };
-  const run = (method, sql, params) => {
-    asked.push({ sql, params });
+  const run = (method, text, params) => {
+    asked.push({ sql: text, params });
+    if (/^SELECT CURRENT_TIMESTAMP AS now$/.test(text)) return [{ now: new Date(now()).toISOString() }];
+    const sql = text.replace(/(\w+)\.last_seen_at >= \1\.first_seen_at \+ INTERVAL '24 hours'/g, "unixepoch($1.last_seen_at) - unixepoch($1.first_seen_at) >= 86400");
     if (sql.split('?').length - 1 !== params.length) throw new Error(`${params.length} parameters for: ${sql}`);
     try { return sqlite.prepare(sql)[method](...params.map(p => (typeof p === 'boolean' ? Number(p) : p))); } catch (error) { return missing(error); }
   };
@@ -28,6 +31,7 @@ export function createTestDb({ migrated = true } = {}) {
     db, asked, sqlite,
     transaction: (buyerId, data = {}, at = '2026-12-01T10:00:00.000Z') => put('transactions', { buyerId, type: 'SALE', timestamp: at, ...data }, at),
     checkout: (buyerId, data = {}, at = '2026-12-01T10:00:00.000Z') => put('pay_checkouts', { buyerId, ts: at, simulated: true, ...data }, at),
+    updated: (table, id, at) => sqlite.prepare(`UPDATE ${table} SET updated_at = ? WHERE ${TABLES[table]} = ?`).run(at, id),
     remove: (table, id) => sqlite.prepare(`DELETE FROM ${table} WHERE ${TABLES[table]} = ?`).run(id),
     stored: () => sqlite.prepare('SELECT * FROM buyer_fingerprints ORDER BY buyer_id, source, kind, fingerprint').all(),
   };

@@ -9,7 +9,7 @@ const names = (re) => [...pg.matchAll(re)].map(m => m[1]);
 
 it('the Postgres file has the same table and index, and changes nothing that exists', () => {
   expect(names(/CREATE TABLE IF NOT EXISTS (\w+)/g)).toEqual([TABLE]);
-  expect(names(/^ {4}([a-z_]+) (?:TEXT|TIMESTAMPTZ|BOOLEAN|INTEGER)(?: NOT NULL)?,$/gm)).toEqual(COLUMNS);
+  expect(names(/^ {4}([a-z_]+) (?:TEXT|TIMESTAMPTZ|BOOLEAN|INTEGER)(?: NOT NULL)?(?: DEFAULT '')?,$/gm)).toEqual(COLUMNS);
   expect(pg).toContain(`PRIMARY KEY (${KEY.join(', ')})`);
   expect(names(/CREATE INDEX IF NOT EXISTS (.+);/g)).toEqual([`${INDEX.name} ON ${TABLE} (${INDEX.fields.join(', ')})`]);
   expect(pg).not.toMatch(/\b(DROP|ALTER|DELETE|TRUNCATE|UPDATE|INSERT|REFERENCES)\b/i);
@@ -23,7 +23,7 @@ it('run twice it keeps the rows; down takes away only what it made', () => {
     const before = schema();
     migration.up(db);
     expect(db.prepare(`PRAGMA table_info(${TABLE})`).all().map(c => c.name)).toEqual(COLUMNS);
-    db.prepare(`INSERT INTO ${TABLE} VALUES ('B', 'transactions', 'device', 'x', 'k', 1, 't', 't', 't', 0)`).run();
+    db.prepare(`INSERT INTO ${TABLE} VALUES ('B', 'transactions', 'device', 'x', 'k', 1, 't', 't', 't', 0, '')`).run();
     const made = schema();
     migration.up(db);
     expect(schema()).toEqual(made);

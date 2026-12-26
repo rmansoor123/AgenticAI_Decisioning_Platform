@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS buyer_fingerprints (
     last_seen_at TIMESTAMPTZ,
     read_at TIMESTAMPTZ NOT NULL,
     cut_off BOOLEAN NOT NULL,
+    unreadable TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (buyer_id, source, kind, fingerprint)
 );
 CREATE INDEX IF NOT EXISTS idx_buyer_fingerprints_value ON buyer_fingerprints (source, kind, fingerprint);

@@ -1,6 +1,7 @@
 // buyer risk B3a: recording the fingerprints of a buyer and reading the links, over the tables.
 import { describe, it, expect, beforeEach } from 'vitest';
 import { linksOfBuyer, recordBuyer, deleteBuyer, LIMITS, MAX_LISTED, MAX_UNREAD } from '../index.js';
+import { codeOf, MAX_SAVED } from '../store.js';
 import { createTestDb } from './helpers/sqlite-db.js';
 
 const KEY = 'ab'.repeat(32), OTHER_KEY = 'cd'.repeat(32);
@@ -9,7 +10,7 @@ const day = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
 const hashed = (prefix, c) => `${prefix}_${c.repeat(32)}`;
 
 let t, clock, deps;
-beforeEach(() => { t = createTestDb(); clock = Date.parse(day(20)); deps = { db: t.db, now: () => clock, key: KEY, isPostgres: () => true }; });
+beforeEach(() => { clock = Date.parse(day(20)); t = createTestDb({ now: () => clock }); deps = { db: t.db, key: KEY, isPostgres: () => true }; });
 const record = async (...ids) => { for (const buyerId of ids) await recordBuyer({ buyerId }, deps); };
 const read = async (buyerId, source = 'transactions', more = {}) => (await linksOfBuyer({ buyerId }, { ...deps, ...more })).sources.find(s => s.source === source);
 /** Two accounts that used a device on two days each. */
@@ -43,7 +44,8 @@ describe('recording', () => {
     await record('BYR-A');
     const before = t.stored();
     t.transaction('BYR-A', { deviceFingerprint: DEVICE_2 });
-    const late = await recordBuyer({ buyerId: 'BYR-A' }, { ...deps, now: () => clock - 5000 });
+    clock -= 5000;
+    const late = await recordBuyer({ buyerId: 'BYR-A' }, deps);
     expect(late.sources.map(s => s.status)).toEqual(['overtaken', 'overtaken']);
     expect(t.stored()).toEqual(before);
   });
@@ -73,6 +75,41 @@ describe('recording', () => {
   });
 });
 
+describe('a reading that was cut off', () => {
+  const fill = (id, n, deviceFingerprint = DEVICE_2) => { for (let i = 0; i < n; i++) t.transaction(id, { deviceFingerprint }, day(10)); };
+  it('does not move the first day of a device that it saw again', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE_2 }, day(1)); await record('BYR-A');
+    fill('BYR-A', LIMITS.transactions); clock += 1000; await record('BYR-A');
+    expect(t.stored().find(r => r.kind === 'device')).toMatchObject({ first_seen_at: day(1), last_seen_at: day(10), cut_off: 1 });
+  });
+  it('a planted link whose row is gone is kept, but says that its rows were not reached', async () => {
+    pair('THIEF', 'FRIEND', DEVICE);
+    const planted = [1, 5].map(d => t.transaction('BYR-A', { deviceFingerprint: DEVICE }, day(d)));
+    await record('THIEF', 'FRIEND', 'BYR-A');
+    planted.forEach(id => t.remove('transactions', id)); fill('BYR-A', LIMITS.transactions + 1); clock += 1000; await record('BYR-A');
+    const seen = await read('BYR-A');
+    expect(seen.links.map(l => [l.buyerId, l.confirmed])).toEqual([['FRIEND', false], ['THIEF', false]]);
+    expect(seen.links[0].text).toMatch(/may be gone/);
+    expect((await read('THIEF')).links.map(l => [l.buyerId, l.confirmed])).toEqual([['BYR-A', false], ['FRIEND', true]]);
+  });
+  it('when all rows were read, the first day is the true one, although there were too many values', async () => {
+    const planted = t.transaction('BYR-A', { deviceFingerprint: DEVICE }, day(1)); t.transaction('BYR-A', { deviceFingerprint: DEVICE }, day(12)); await record('BYR-A');
+    t.remove('transactions', planted);
+    for (let i = 0; i <= MAX_SAVED; i++) t.transaction('BYR-A', { deviceFingerprint: `invented-${i}-x7` }, day(10));
+    clock += 1000; await record('BYR-A');
+    expect(t.stored().find(r => r.last_seen_at === day(12)).first_seen_at).toBe(day(12));
+  });
+  it('when all rows were read and only the values were too many, what is gone goes', async () => {
+    const planted = t.transaction('BYR-A', { deviceFingerprint: DEVICE }); t.transaction('THIEF', { deviceFingerprint: DEVICE });
+    await record('BYR-A', 'THIEF');
+    expect((await read('BYR-A')).linkCount).toBe(1);
+    t.remove('transactions', planted);
+    for (let i = 0; i <= MAX_SAVED; i++) t.transaction('BYR-A', { deviceFingerprint: `invented-${i}-x7` }, day(10));
+    clock += 1000; await record('BYR-A');
+    expect(await read('BYR-A')).toMatchObject({ links: [], open: ['cut_off'] });
+  });
+});
+
 describe('links', () => {
   it('finds the other account with strength, reasons and words, from both sides', async () => {
     pair(); await record('BYR-A', 'BYR-B');
@@ -89,9 +126,32 @@ describe('links', () => {
     expect(await read('BYR-B', 'pay_checkouts')).toMatchObject({ simulated: true, links: [{ buyerId: 'BYR-C' }] });
   });
   it('a value of more accounts than the limit links nobody and does not read as none', async () => {
-    for (let i = 0; i < 11; i++) t.transaction(`BYR-${i}`, { deviceFingerprint: DEVICE });
+    for (let i = 0; i < 11; i++) for (const d of [1, 5]) t.transaction(`BYR-${i}`, { deviceFingerprint: DEVICE }, day(d));
     await record(...Array.from({ length: 11 }, (_, i) => `BYR-${i}`));
-    expect(await read('BYR-0')).toMatchObject({ answer: 'unknown', open: ['crowd'], links: [], shared: [{ kind: 'device', accounts: 11, crowd: true }] });
+    expect(await read('BYR-0')).toMatchObject({ answer: 'unknown', open: ['crowd'], links: [], shared: [{ kind: 'device', accounts: 11, lasting: 11, crowd: true }] });
+    expect((await read('BYR-0')).text).toMatch(/no sign that it is harmless/);
+  });
+  it('planted single rows neither hide a ring nor blur a family', async () => {
+    pair('RING-1', 'RING-2'); pair('RING-3', 'RING-4');
+    const planted = Array.from({ length: 8 }, (_, i) => `PLANT-${i}`);
+    for (const id of planted) t.transaction(id, { deviceFingerprint: DEVICE }, day(6));
+    await record('RING-1', 'RING-2', 'RING-3', 'RING-4', ...planted);
+    const seen = await read('RING-1');
+    expect(seen.links.map(l => [l.buyerId, l.strength])).toEqual([['RING-2', 'possible'], ['RING-3', 'possible'], ['RING-4', 'possible']]);
+    expect(seen.shared).toEqual([{ kind: 'device', accounts: 12, lasting: 4, crowd: false }]);
+    expect(seen.open).toEqual(['only_counted']);   // the eight stand in no list, and that is said
+  });
+  it('many accounts that used a device on one day only are counted, and that does not read as none', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => `BYR-${i}`);
+    for (const id of ids) t.transaction(id, { deviceFingerprint: DEVICE });
+    await record(...ids);
+    expect(await read('BYR-0')).toMatchObject({ answer: 'unknown', open: ['only_counted'], links: [], shared: [{ kind: 'device', accounts: 11, lasting: 0, crowd: false }] });
+  });
+  it('Payments counts every account towards the crowd', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => `BYR-${i}`);
+    for (const id of ids) t.checkout(id, { cardFingerprint: hashed('cfp', 'a') });
+    await record(...ids);
+    expect(await read('BYR-0', 'pay_checkouts')).toMatchObject({ answer: 'unknown', open: ['crowd'], shared: [{ kind: 'card', accounts: 11, crowd: true }] });
   });
   it('lists at most the first ones and tells the true number', async () => {
     for (let i = 0; i < 60; i++) for (const id of ['BYR-A', `BYR-${i}`]) t.transaction(id, { deviceFingerprint: `${DEVICE}${i}` }, day(3));
@@ -126,12 +186,90 @@ describe('"none" is only said when everything was compared', () => {
     for (let i = 0; i <= MAX_UNREAD; i++) t.transaction(`BYR-${i}`, {});
     expect((await read('BYR-A')).notCompared).toEqual({ count: MAX_UNREAD, more: true });
   });
+  it('exactly the limit of unread buyers is no "more"', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE }); await record('BYR-A');
+    for (let i = 0; i < MAX_UNREAD; i++) t.transaction(`BYR-${i}`, {});
+    expect((await read('BYR-A')).notCompared).toEqual({ count: MAX_UNREAD, more: false });
+  });
+  it('the other buyer was read only in part: rows or invented devices beyond the limit hide the shared one', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE }); t.transaction('BYR-B', { deviceFingerprint: DEVICE }, day(1));
+    for (let i = 0; i <= LIMITS.transactions; i++) t.transaction('BYR-B', { deviceFingerprint: DEVICE_2 }, day(10));
+    await record('BYR-A', 'BYR-B');
+    expect(await state()).toEqual(['unknown', ['others_cut_off']]);
+    t.sqlite.exec("DELETE FROM transactions WHERE data LIKE '%BYR-B%'"); await deleteBuyer({ buyerId: 'BYR-B' }, deps);
+    expect(await state()).toEqual(['none', []]);
+    t.transaction('BYR-C', { deviceFingerprint: DEVICE }, day(1));
+    for (let i = 0; i < 120; i++) t.transaction('BYR-C', { deviceFingerprint: `invented-${i}-x7` }, day(10));
+    await record('BYR-C');
+    expect(await state()).toEqual(['unknown', ['others_cut_off']]);
+    expect((await read('BYR-A')).text).toMatch(/other buyers were read only in part/);
+  });
+  it('a device that could not be read stays open, for the buyer and for the others', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE }); t.transaction('BYR-B', { deviceFingerprint: DEVICE_2 }); t.transaction('BYR-B', { deviceFingerprint: 'short' });
+    await record('BYR-A', 'BYR-B');
+    expect(await state('BYR-B')).toEqual(['unknown', ['unreadable']]);
+    expect((await read('BYR-B')).unreadable).toEqual(['device']);
+    expect(await state('BYR-A')).toEqual(['unknown', ['others_unreadable']]);
+    expect(JSON.stringify(t.stored())).not.toContain('short');
+  });
+  it('an address that could not be read is told, but it would have linked nobody', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE, shippingAddress: 'Leeds' }); t.transaction('BYR-B', { deviceFingerprint: DEVICE_2 });
+    await record('BYR-A', 'BYR-B');
+    expect(await read('BYR-A')).toMatchObject({ answer: 'none', open: [], unreadable: ['shippingAddress'] });
+    expect(await state('BYR-B')).toEqual(['none', []]);
+  });
+  it('"none" names the source and only what it holds', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE }); t.checkout('BYR-A', { cardFingerprint: hashed('cfp', 'a') }); await record('BYR-A');
+    const [tx, pay] = [await read('BYR-A'), await read('BYR-A', 'pay_checkouts')];
+    expect([tx.answer, pay.answer]).toEqual(['none', 'none']);
+    expect(tx.text).toMatch(/transactions/); expect(tx.text).toMatch(/device/); expect(tx.text).not.toMatch(/card|Payments|simulated/);
+    expect(pay.text).toMatch(/Payments/); expect(pay.text).toMatch(/card or device/); expect(pay.text).toMatch(/simulated/);
+    t.transaction('BYR-I', {}); await record('BYR-I');
+    expect((await read('BYR-I')).text).not.toMatch(/card/);
+  });
+  it('an id with outer spaces belongs to no account and does not keep "none" from everybody', async () => {
+    t.transaction('BYR-A', { deviceFingerprint: DEVICE }); t.transaction(' BYR-B ', { deviceFingerprint: DEVICE }); t.transaction('\tBYR-C', {}); await record('BYR-A');
+    expect(await state()).toEqual(['none', []]);
+    for (let i = 0; i <= MAX_UNREAD; i++) t.transaction(` BYR-${i}`, {});
+    expect(await state()).toEqual(['none', []]);
+  });
+  it('more values than one look takes, or more than one reading saves, is cut off', async () => {
+    const fill = (id, n) => { for (let i = 0; i < n; i++) t.transaction(id, { deviceFingerprint: `${DEVICE}${id}${i}`, ipAddress: `81.2.${i}.7`, shippingAddress: `${i} Hill Road, Leeds` }, new Date(Date.parse(day(1)) + i * 60000).toISOString()); };
+    fill('BYR-A', MAX_SAVED);
+    const full = await recordBuyer({ buyerId: 'BYR-A' }, deps);
+    expect(full.sources[0]).toMatchObject({ values: 3 * MAX_SAVED, cutOff: false });
+    expect(await state()).toEqual(['unknown', ['cut_off']]);
+    // the devices come first when the look is cut
+    t.transaction('BYR-Z', { deviceFingerprint: `${DEVICE}BYR-A0` }, day(1)); await record('BYR-Z');
+    expect((await read('BYR-A')).links.map(l => l.buyerId)).toEqual(['BYR-Z']);
+  });
+  it('of too many devices the newest are kept, and it says so', async () => {
+    for (let i = 0; i <= MAX_SAVED; i++) t.transaction('BYR-A', { deviceFingerprint: `${DEVICE}-${i}` }, new Date(Date.parse(day(1)) + i * 60000).toISOString());
+    expect((await recordBuyer({ buyerId: 'BYR-A' }, deps)).sources[0]).toMatchObject({ values: MAX_SAVED, cutOff: true });
+    expect(await state()).toEqual(['unknown', ['cut_off']]);
+    t.transaction('OLD', { deviceFingerprint: `${DEVICE}-0` }); t.transaction('NEW', { deviceFingerprint: `${DEVICE}-${MAX_SAVED}` });
+    await record('OLD', 'NEW');
+    expect((await read('BYR-A')).links.map(l => l.buyerId)).toEqual(['NEW']);
+  });
+  it('a checkout that was changed after the reading makes it outdated, also when it was made before', async () => {
+    const id = t.checkout('BYR-A', { cardFingerprint: hashed('cfp', 'a') }); await record('BYR-A');
+    t.updated('pay_checkouts', id, new Date(clock + 1000).toISOString());
+    expect((await read('BYR-A', 'pay_checkouts')).open).toEqual(['outdated']);
+  });
   it('another key: nothing recorded under the old one is compared', async () => {
     pair(); await record('BYR-A', 'BYR-B');
     expect(await read('BYR-A', 'transactions', { key: OTHER_KEY })).toMatchObject({ answer: 'unknown', reason: 'recorded_with_another_key' });
     clock += 1000;
     await recordBuyer({ buyerId: 'BYR-A' }, { ...deps, key: OTHER_KEY });
     expect(await state('BYR-A', { key: OTHER_KEY })).toEqual(['unknown', ['others_not_read']]);
+  });
+  it('another key and a reading that was cut off: the old fingerprints stay in the table and are not compared', async () => {
+    pair(); await record('BYR-A', 'BYR-B');
+    for (let i = 0; i <= LIMITS.transactions; i++) t.transaction('BYR-A', { deviceFingerprint: DEVICE_2 }, day(10));
+    clock += 1000;
+    await recordBuyer({ buyerId: 'BYR-A' }, { ...deps, key: OTHER_KEY });
+    expect(new Set(t.stored().filter(r => r.buyer_id === 'BYR-A' && r.kind === 'device').map(r => r.key_id)).size).toBe(2);
+    expect(await read('BYR-A', 'transactions', { key: OTHER_KEY })).toMatchObject({ links: [], shared: [] });
   });
   it('off without a key, unavailable without Postgres, without the table, or in time', async () => {
     pair(); await record('BYR-A', 'BYR-B');
@@ -157,6 +295,11 @@ describe('"none" is only said when everything was compared', () => {
   it('without a buyer id nothing is asked', async () => {
     const seen = await linksOfBuyer({ buyerId: 'guest' }, deps);
     expect(seen.sources.map(s => [s.answer, s.reason])).toEqual([['unknown', 'buyer_not_given'], ['unknown', 'buyer_not_given']]);
+    for (const nobody of [undefined, null, {}, 'BYR-A', { buyerId: null }]) {
+      expect(await recordBuyer(nobody, deps)).toEqual({ buyerId: null, at: null, status: 'refused', reason: 'buyer_not_given', sources: [] });
+      expect((await linksOfBuyer(nobody, deps)).buyerId).toBeNull();
+      expect((await deleteBuyer(nobody, deps)).status).toBe('refused');
+    }
     expect(await recordBuyer({}, deps)).toMatchObject({ status: 'refused', reason: 'buyer_not_given', sources: [] });
     expect(t.asked).toEqual([]);
   });
@@ -178,9 +321,37 @@ describe('planted rows', () => {
 
 it('deletes everything of one buyer and nothing of another', async () => {
   pair(); await record('BYR-A', 'BYR-B');
-  expect(await deleteBuyer({ buyerId: 'BYR-A' }, deps)).toEqual({ status: 'deleted', reason: null, deleted: 3 });
+  expect(await deleteBuyer({ buyerId: 'BYR-A' }, deps)).toMatchObject({ status: 'deleted', reason: null, deleted: 3 });
   expect(new Set(t.stored().map(r => r.buyer_id))).toEqual(new Set(['BYR-B']));
   expect((await read('BYR-B')).links).toEqual([]);
-  expect(await deleteBuyer({ buyerId: '' }, deps)).toEqual({ status: 'refused', reason: 'buyer_not_given', deleted: null });
-  expect(await deleteBuyer({ buyerId: 'BYR-B' }, { ...deps, isPostgres: () => false })).toEqual({ status: 'unavailable', reason: 'not_postgres', deleted: null });
+  expect(await deleteBuyer({ buyerId: '' }, deps)).toMatchObject({ status: 'refused', reason: 'buyer_not_given', deleted: null });
+  expect(await deleteBuyer({ buyerId: 'BYR-B' }, { ...deps, isPostgres: () => false })).toMatchObject({ status: 'unavailable', reason: 'not_postgres', deleted: null });
+});
+
+it('a reading that is under way brings a deleted buyer back: the caller is told to delete again, and that helps', async () => {
+  pair(); await record('BYR-A', 'BYR-B');
+  clock += 1000;
+  let deletion;
+  const db = { ...t.db, query: async (...args) => { const rows = await t.db.query(...args); deletion ??= await deleteBuyer({ buyerId: 'BYR-A' }, deps); return rows; } };
+  await recordBuyer({ buyerId: 'BYR-A' }, { ...deps, db });
+  expect(deletion).toMatchObject({ status: 'deleted', deleted: 3 });
+  expect(deletion.text).toMatch(/delete.* again/i);
+  expect(t.stored().some(r => r.buyer_id === 'BYR-A')).toBe(true);
+  await deleteBuyer({ buyerId: 'BYR-A' }, deps);
+  expect(t.stored().some(r => r.buyer_id === 'BYR-A')).toBe(false);
+});
+it('the time of a reading is that of the database, whatever the clock of this machine says', async () => {
+  t.transaction('BYR-A', { deviceFingerprint: DEVICE }, day(20));
+  const wrong = { ...deps, now: () => Date.parse(day(1)) };
+  expect((await recordBuyer({ buyerId: 'BYR-A' }, wrong)).at).toBe(day(20));
+  const seen = await linksOfBuyer({ buyerId: 'BYR-A' }, wrong);
+  expect([seen.readAt, seen.sources[0].recordedAt, seen.sources[0].open]).toEqual([day(20), day(20), []]);
+  const db = { ...t.db, raw: async (sql, params) => { if (sql.includes('CURRENT_TIMESTAMP')) throw new Error('x'); return t.db.raw(sql, params); } };
+  const lost = await recordBuyer({ buyerId: 'BYR-A' }, { ...deps, db });
+  expect([lost.at, lost.status, lost.reason]).toEqual([null, 'unavailable', 'query_failed']);
+  expect((await linksOfBuyer({ buyerId: 'BYR-A' }, { ...deps, db })).readAt).toBeNull();
+});
+it('a reason is a code, never the words of an error', () => {
+  for (const error of [new Error(`secret ${DEVICE}`), { code: `secret ${DEVICE}` }, { code: DEVICE }, { code: 7 }, null, undefined]) expect(codeOf(error)).toBe('failed');
+  expect(codeOf({ code: 'query_failed' })).toBe('query_failed');
 });
