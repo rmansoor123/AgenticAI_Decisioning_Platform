@@ -4,7 +4,7 @@ import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
-import { decisionToStore, factorsToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
+import { decisionToStore, factorsToStore, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
@@ -185,6 +185,7 @@ router.post('/sellers', async (req, res) => {
           decision: decision.action,
           confidence: decision.confidence,
           reasoning: reasoningToStore(agentResult, decision),
+          ...policiesToStore(agentResult),
           evaluatedAt: new Date().toISOString(),
           agentEvaluation: {
             agentId: sellerOnboarding.agentId,

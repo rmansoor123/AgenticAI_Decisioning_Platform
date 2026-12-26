@@ -48,6 +48,7 @@ vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ en
 vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation(() => null);
 vi.spyOn(getConfidenceCalibrator(), 'getCalibratedConfidence').mockImplementation(c => c);
 for (const m of ['log', 'warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
+const REAL = new Map(agent.tools);
 agent.evalTracker = { evaluateDecision: async () => {} };
 agent.reasoningCheckpoint = { save: () => {}, clear: () => {} };
 const deepens = agent._shouldDeepenInvestigation.bind(agent);
@@ -57,6 +58,8 @@ const CLEAN = {
   screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true, personScreened: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
 };
+/** The second round runs verify_identity; an answer that does not say verified is for POL-002 a failed check. */
+const VERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: true } } };
 const UNVERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: false } } };
 const LISTED = { ...CLEAN, screen_watchlist: { success: true, data: { sanctionsMatch: true, pepMatch: false, matches: [] } } };
 const toolsAnswer = (answers) => { for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async () => structuredClone(answers[name] ?? { success: true, data: {} }) }); };
@@ -110,13 +113,54 @@ describe('a changed decision of the onboarding agent', () => {
     expect([r.status, r.stored.decision]).toEqual(['UNDER_REVIEW', 'REVIEW']);
   });
 
-  // KNOWN GAP, not wanted behaviour: base-agent hands the policies the whole decision object as `action`, so POL-001, 002, 003 and 005 never
-  // see an APPROVE that no reflection revised. Closing it switches these policies on for onboarding, which the user decides. Then this
-  // test has to change.
-  it('KNOWN GAP: the same approval without a revision passes the policies', async () => {
-    toolsAnswer(UNVERIFIED);
-    const r = await onboard({ also: ['verify_identity'], decision: APPROVE });
-    expect([r.status, r.result.policyOverride]).toEqual(['ACTIVE', undefined]);
+  describe('the policies on a direct approval, which no reflection revised', () => {
+    const ok = (data) => ({ success: true, data });
+    const HELD = {
+      // the screening rule of the agent does not read watchlistMatch, so this one is the policy alone
+      'POL-001': ['Cannot approve: sanctions/watchlist match detected', { screen_watchlist: ok({ sanctionsMatch: false, pepMatch: false, watchlistMatch: true, matches: [] }) }],
+      'POL-002': ['Cannot approve: KYC verification failed', { verify_identity: ok({ verified: false }) }],
+      'POL-003': ['Cannot approve: duplicate account with prior fraud detected', { check_duplicates: ok({ isDuplicate: true, duplicates: [{ sellerId: 'SLR-2', status: 'BLOCKED' }] }) }],
+      'POL-005': ['Cannot auto-approve: risk score exceeds threshold', { verify_email: ok({ isDisposable: true, isDeliverable: false }), check_fraud_databases: ok({ isHighRisk: true }), check_duplicates: ok({ isDuplicate: true, duplicates: [] }) }],
+    };
+    for (const [policyId, [message, answers]] of Object.entries(HELD)) {
+      it(`${policyId}: a person decides, and the row says why`, async () => {
+        toolsAnswer({ ...CLEAN, ...answers });
+        const r = await onboard({ also: Object.keys(answers), decision: APPROVE });
+        expect(r.result.decision).toEqual({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'policy', confidence: null, reason: message, llmEnhanced: true });
+        expect(r.result.recommendation).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', overriddenBy: [policyId] });
+        expect([r.status, r.stored.decision, r.stored.confidence, r.stored.policyViolations]).toEqual(['UNDER_REVIEW', 'REVIEW', null, [{ policyId, message }]]);
+        expect(r.stored.reasoning.startsWith(`Decision changed from APPROVE to REVIEW by policy: ${message}\n`)).toBe(true);
+        expect(r.announced).toMatchObject({ decision: 'REVIEW', reasoning: message });
+      });
+    }
+
+    it('a clean seller is approved, by the real identity and duplicate checks, and is no duplicate of itself', async () => {
+      toolsAnswer(CLEAN);
+      for (const name of ['verify_identity', 'check_duplicates']) agent.tools.set(name, REAL.get(name));
+      const seller = { documentType: 'PASSPORT', documentNumber: 'A12345678', country: 'US', phone: '+15550100', taxId: 'T-1', riskTier: 'CRITICAL' };
+      const script = { also: ['verify_identity', 'check_duplicates'], decision: APPROVE };
+      const r = await onboard(script, seller);
+      expect([r.status, r.stored.decision, r.result.policyOverride]).toEqual(['ACTIVE', 'APPROVE', undefined]);
+      expect(r.stored).not.toHaveProperty('policyViolations');
+      expect(r.result.evidence.map(e => e.source)).toEqual(expect.arrayContaining(['verify_identity', 'check_duplicates']));
+      // the same seller beside a blocked one with its tax id
+      table('sellers').set('SLR-2', { sellerId: 'SLR-2', taxId: 'T-1', status: 'BLOCKED' });
+      state.published = [];
+      expect((await onboard(script, seller)).stored.policyViolations.map(v => v.policyId)).toEqual(['POL-003']);
+    });
+
+    it('a REVIEW or REJECT is not touched by them, and the policies are asked about the word', async () => {
+      const enforce = vi.spyOn(agent.policyEngine, 'enforce');
+      toolsAnswer(UNVERIFIED);
+      for (const [action, status] of [['REVIEW', 'UNDER_REVIEW'], ['REJECT', 'BLOCKED']]) {
+        state.published = [];
+        enforce.mockClear();
+        const r = await onboard({ also: ['verify_identity'], decision: { action, confidence: 0.9, reason: 'r' }, judge: { quality: 0.9, recommendation: 'uphold' } });
+        expect([r.status, r.result.policyOverride, r.stored.policyViolations]).toEqual([status, undefined, undefined]);
+        expect(enforce.mock.calls[0][0].action).toBe(action);
+      }
+      enforce.mockRestore();
+    });
   });
 
   it('judge: an overturned REJECT becomes REVIEW', async () => {
@@ -171,6 +215,7 @@ describe('a changed decision of the onboarding agent', () => {
     ];
     for (const [label, decision, reflection, status, by] of CASES) {
       it(label, async () => {
+        toolsAnswer(VERIFIED);
         const r = await onboard({ deepen: true, decision, reflection });
         expect(r.result._investigationRounds).toBe(1);
         expect([r.status, r.stored.reasoning.match(/^Decision changed from \w+ to \w+ by (\w+)/)?.[1]]).toEqual([status, by]);
@@ -179,7 +224,7 @@ describe('a changed decision of the onboarding agent', () => {
 
     it('an earlier revision never softens a later decision, and a second revision decides', async () => {
       const STATUS = { APPROVE: 'ACTIVE', REVIEW: 'UNDER_REVIEW', REJECT: 'BLOCKED' };
-      toolsAnswer({ ...CLEAN, verify_identity: { success: true, data: { verified: true } } });   // else POL-002 stops a revised approval
+      toolsAnswer(VERIFIED);
       const ACTIONS = Object.keys(STATUS);   // from mild to severe
       for (const earlier of ACTIONS) {
         for (const later of ACTIONS) {

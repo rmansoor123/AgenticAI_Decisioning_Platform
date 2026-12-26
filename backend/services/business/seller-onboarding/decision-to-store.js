@@ -27,6 +27,12 @@ export function factorsToStore(agentResult, { blocked = false } = {}) {
   return blocked && !factors.some(f => f.factor === BLOCKED_BEFORE.factor) ? [...factors, { ...BLOCKED_BEFORE }] : factors;
 }
 
+/** The policies that turned the decision into a REVIEW, or nothing. */
+export function policiesToStore(agentResult) {
+  const { policyOverride, policyViolations } = agentResult?.result ?? {};
+  return policyOverride && policyViolations?.length > 0 ? { policyViolations: policyViolations.map(({ policyId, message }) => ({ policyId, message })) } : {};
+}
+
 /** The reasoning was written for the first decision; when a later step changed it, that is said first. */
 export function reasoningToStore(agentResult, decision) {
   const reasoning = agentResult?.result?.reasoning;

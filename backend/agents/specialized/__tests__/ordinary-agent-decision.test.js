@@ -17,6 +17,7 @@ const { BaseAgent } = await import('../../core/base-agent.js');
 const { setSafetyRuntime } = await import('../../core/safety/index.js');
 const { getOutcomeSimulator } = await import('../../core/outcome-simulator.js');
 const { getConfidenceCalibrator } = await import('../../core/confidence-calibrator.js');
+const { getPolicyEngine } = await import('../../core/policy-engine.js');
 const { getCitationTracker } = await import('../../core/citation-tracker.js');
 vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation((o) => { kept.outcomes.push(o.action); });
 vi.spyOn(getConfidenceCalibrator(), 'getCalibratedConfidence').mockImplementation(c => c);
@@ -24,7 +25,7 @@ for (const m of ['log', 'warn']) vi.spyOn(console, m).mockImplementation(() => {
 afterEach(() => setSafetyRuntime(null));
 
 const NONE = { shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns: [] };
-async function run(decision, { reflect = NONE, judge = 'uphold', fails = false, ...result } = {}) {
+async function run(decision, { reflect = NONE, judge = 'uphold', fails = false, evidence, ...result } = {}) {
   for (const list of Object.values(kept)) list.length = 0;
   const agent = new BaseAgent({ agentId: 'ORDINARY', name: 'o', role: 'o' });
   Object.assign(agent, { skipPlatformEnrich: true, evalTracker: { evaluateDecision: async () => {} }, agentJudge: { evaluate: async () => ({ quality: 0.5, recommendation: judge, issues: [], reasoning: 'thin' }) } });
@@ -32,6 +33,10 @@ async function run(decision, { reflect = NONE, judge = 'uphold', fails = false, 
   agent.observe = async () => structuredClone({ success: true, summary: 's', sellerId: 'S-1', confidence: 0.9, overallRisk: { score: 10 }, decision, ...result });
   agent.reflect = async () => (reflections.length > 1 ? reflections.shift() : reflections[0]);
   agent._planFollowUp = async () => ({ actions: [] });
+  if (evidence) {
+    agent.plan = async () => ({ actions: [{ type: 'verify_identity', params: {} }] });
+    agent.registerTool('verify_identity', 'd', async () => ({ success: true, data: evidence }));
+  }
   const emitted = vi.spyOn(agent, 'emitEvent');
   const thought = await agent.reason({ sellerId: 'S-1' });
   expect(Boolean(thought.error)).toBe(fails);
@@ -73,6 +78,20 @@ describe('an ordinary agent with an object decision gets the text', () => {
   it('policy', async () => {
     const r = await run(BLOCK, { confidence: 0.2 });   // POL-004
     expect([r.decision, r.policyOverride]).toEqual(['REVIEW', true]);
+  });
+
+  it('the policies are asked about the object, so a rule about an approval reads a text only', async () => {
+    const asked = vi.spyOn(getPolicyEngine(), 'enforce');
+    const evidence = { verified: false };   // POL-002
+    const object = { ...BLOCK, action: 'APPROVE' };
+    const r = await run(object, { evidence });
+    expect([r.decision, r.policyOverride, r.recommendation, asked.mock.calls[0][0]]).toEqual([object, undefined, undefined, { action: object, confidence: 0.9 }]);
+    const text = await run('APPROVE', { evidence });
+    expect([text.decision, text.policyViolations.map(v => v.policyId)]).toEqual(['REVIEW', ['POL-002']]);
+    asked.mockClear();
+    await run(object, { evidence, overallRisk: { score: 95, criticalFactors: 5 } });
+    expect(asked.mock.results[0].value.flags.map(f => f.policyId)).toContain('POL-102');
+    asked.mockRestore();
   });
 
   it('judge', async () => { expect((await run(BLOCK, { judge: 'overturn' })).decision).toBe('REVIEW'); });
