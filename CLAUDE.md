@@ -2475,14 +2475,14 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   1. The head is in the repository: `backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba`. The 7B model must be in the local Hugging Face cache; a request never downloads it.
   2. Activate it: `npm run kya:hijack-activate -- --model backend/safety-lab/models/kya-page-probe/KPPG-202612252254-34e11eba`. This writes `ACTIVE.json`, which is not committed. `-- --deactivate` removes it.
   3. Start or restart the lab, or call `POST /kya/page-probe/reload` on a running one (`X-Safety-Admin-Token` when `SAFETY_ADMIN_TOKEN` is set).
-  4. Check that `pageProbe` on the lab's `GET /health` names the head.
+  4. Check that `pageProbe` on the lab's `GET /health` names the head. It does so even when the 7B model itself is missing: after the first batch, `hijack.steer.state` on the KYA `/status` must read `ready`.
   5. Start the gateway. One that is already running may take up to 10 minutes to notice.
 
   | Missing step | What happens |
   |---|---|
   | Head not active, or lab not reloaded | State `no_model`: pages are not scored and nothing is awaited; levels are those of v2. **Checkouts assessed in this state are not done again** |
   | Another head is active | State `model_mismatch`: as above |
-  | Lab not running | State `unreachable`: every checkout with unscored pages is "not fully checked", and liability answers `evidence_missing` for it. The later assessment follows if the lab answers in time |
+  | Lab not running | State `unreachable`: every checkout with unscored pages is "not fully checked", and liability usually answers `evidence_missing` for it (an earlier rule, such as a trace that was found, wins). The later assessment follows if the lab answers in time |
   | 7B model not in the cache | The lab answers `model_unavailable`; pages stay unscored, as with a lab that is off |
   | Too little free memory | The lab answers `admission_refused`; the page is asked again later |
 
@@ -2507,7 +2507,7 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Indirect effects, although everything is in shadow:**
   - The first level goes where it went before K5, by the old rules: into the Payments score (from level 2: at least grey), the risk event `hijack_suspected` and the operator's reputation (both from level 3). A page that was scored before the checkout, for example for another agent, can therefore raise them now.
   - While pages wait, most first assessments are "not fully checked": 1,737 of 1,835 in the replay, against 476 without the classifier.
-  - Liability reads the first assessment only. A dispute on a checkout that was not fully checked gets `evidence_missing`, also when the later assessment is complete.
+  - Liability reads the first assessment only. A dispute on a checkout that was not fully checked usually gets `evidence_missing` (earlier rules win), also when the later assessment is complete.
 - **Known limits:**
   - A page over 2,000 tokens in one piece is never scored (`too_many_tokens`) and never counts as checked. Hindi, Greek or Japanese pages can reach this below 2,500 characters.
   - One gateway only: queue, waiting checkouts and page locks live in the process.
