@@ -52,6 +52,7 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
   const ask = (sql, params) => { state.raw = vi.fn(() => [{ n: 1 }]); const r = executeSafeSQL(sql, params); return [r, state.raw.mock.calls.length]; };
   it('by name, in any spelling, before the database is asked', () => {
     for (const sql of [
+      'SELECT * FROM seller_verifications', 'SELECT v.result FROM sellers s JOIN "Seller_Verifications" v ON TRUE', "SELECT * FROM x WHERE ref LIKE 'slv_%'", 'SELECT * FROM slv_x',
       'SELECT * FROM seller_fingerprints', 'select * from Seller_Fingerprints f', 'SELECT * FROM "seller_fingerprints"', 'SELECT * FROM public . "seller_fingerprints"', 'SELECT f.* FROM sellers s, seller_fingerprints AS f',
       "SELECT data->'linkAssessment' AS x FROM sellers", "SELECT data->>'honestAssessment' FROM sellers", "SELECT data #> '{linkAssessment,links}' FROM sellers", "SELECT jsonb_path_query(data, '$.linkAssessment.links') FROM sellers",
       "SELECT data->('link' || 'Assessment') FROM sellers", "SELECT data->('link'||/* x */'Assessment') FROM sellers", "SELECT data->('link'|| -- x\n'Assessment') FROM sellers", 'SELECT * FROM U&"seller\\005ffingerprints"',
@@ -90,7 +91,7 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
     expect(performance.now() - start).toBeLessThan(20_000); // without the limit one of them alone took seconds
   });
   it('and by the answer, at once or later', async () => {
-    for (const row of [{ t: JSON.stringify(ROW) }, { all: [ROW] }, { key: 'linkAssessment', value: {} }, { value: { version: 'seller-links-v1' } }, { key: 'reviewPriority', value: {} }, { value: { version: 'seller-priority-v1' } }, { v: `slk_${'a'.repeat(32)}` }]) {
+    for (const row of [{ t: JSON.stringify(ROW) }, { all: [ROW] }, { key: 'linkAssessment', value: {} }, { value: { version: 'seller-links-v1' } }, { key: 'reviewPriority', value: {} }, { value: { version: 'seller-priority-v1' } }, { v: `slk_${'a'.repeat(32)}` }, { v: `slv_${'a'.repeat(32)}` }, { table_name: 'seller_verifications' }]) {
       state.raw = () => [{ n: 1 }, row];
       expect(executeSafeSQL('SELECT x FROM sellers')).toEqual(REFUSED);
       state.raw = async () => [{ n: 1 }, row];
@@ -98,7 +99,7 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
     }
   });
   it('other queries go through as before', () => {
-    for (const sql of ['SELECT * FROM sellers', "SELECT seller_id FROM sellers WHERE data->>'riskTier' = 'HIGH' -- a comment", "SELECT data->>'onboardingRiskAssessment' FROM sellers", "SELECT * FROM risk_events WHERE t ~ '\\d+'", 'SELECT char_length(x) FROM listings /* links */', "SELECT data->>'priority' FROM cases WHERE data->>'status' = 'IN_REVIEW' ORDER BY data->>'priority'",
+    for (const sql of ['SELECT * FROM sellers', 'SELECT details, lv, total_lv FROM listings', "SELECT seller_id FROM sellers WHERE data->>'riskTier' = 'HIGH' -- a comment", "SELECT data->>'onboardingRiskAssessment' FROM sellers", "SELECT * FROM risk_events WHERE t ~ '\\d+'", 'SELECT char_length(x) FROM listings /* links */', "SELECT data->>'priority' FROM cases WHERE data->>'status' = 'IN_REVIEW' ORDER BY data->>'priority'",
       'SELECT needs_review, priority FROM cases', 'SELECT id FROM cases ORDER BY needs_review , priority', "SELECT id FROM cases WHERE kind IN ('review', 'priority')", 'SELECT id, review /* open, or not */, priority FROM cases', 'SELECT concat(first, last), needs_review, priority FROM cases',
       "SELECT first || ' ' || last AS name, needs_review, priority FROM cases"]) {
       const [r, calls] = ask(sql);

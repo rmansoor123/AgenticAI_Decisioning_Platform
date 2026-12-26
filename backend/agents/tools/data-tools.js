@@ -50,8 +50,8 @@ const TOO_LONG = `The query or one of its parameters is longer than ${MAX_TEXT} 
 // The filter below stops accidents and is no wall: a query that never spells the name, such as
 //   SELECT value->>'priority' FROM sellers, jsonb_each(data) WHERE key LIKE 'review%'
 // passes, for all three fields. What must not be read by any means needs a database role or a view without these fields.
-/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and two of the three fields. */
-const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the two tables and two of the three fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|sellerverifications|linkassessment|honestassessment/;
 /** The third, reviewPriority, is made of two everyday words, and `needs_review, priority` are two columns: between its letters may stand comments and
  *  anything but a letter or a comma. Each lookahead keeps what it took, so the time does not explode. */
 const BETWEEN = String.raw`(?:\/\*(?:(?!\*\/)[\s\S])*\*\/|--[^\n]*(?:\n|$)|[^a-z,])*`;
@@ -63,6 +63,8 @@ const TEXTS = /'((?:[^']|'')*)'|\$(\w*)\$([\s\S]*?)\$\2\$/g;
 const textsOf = (sql) => Array.from(sql.matchAll(TEXTS), ([, quoted, , dollar]) => quoted ?? dollar).join('');
 const namesPriority = (text) => REVIEW_PRIORITY.test(text)
   || (JOINS.test(text) && lettersOf(textsOf(text)).includes('reviewpriority'));
+/** The keyed names of outside verification; compared as written, because without the underscore they are parts of ordinary words. */
+const KEYED_NAME = /(?<![a-z0-9])slv_/i;
 const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
 const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
 /** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
@@ -71,11 +73,11 @@ const textsIn = (params) => (Array.isArray(params) ? params.filter(p => typeof p
 /** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. A parameter is a value: a comma in it separates no columns. */
 function isForbiddenFor(sql, params) {
   const values = textsIn(params);
-  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, '')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || namesPriority(t))
-    || [...values, values.join('')].map(lettersOf).some(t => NOT_FOR_AGENTS.test(t) || t.includes('reviewpriority'));
+  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, '')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || namesPriority(t) || KEYED_NAME.test(t))
+    || [...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || lettersOf(t).includes('reviewpriority') || KEYED_NAME.test(t));
 }
 /** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
-const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|reviewPriority|seller-links-v|seller-honest-v|seller-priority-v|slk_[a-p]{32}/i;
+const IN_ROW = /seller_fingerprints|seller_verifications|linkAssessment|honestAssessment|reviewPriority|seller-links-v|seller-honest-v|seller-priority-v|sl[kv]_[a-p]{32}/i;
 const isCarrying = (row) => { try { return IN_ROW.test(JSON.stringify(row)); } catch { return false; } };
 const REFUSED = 'This query asks for data that is not available to agents';
 

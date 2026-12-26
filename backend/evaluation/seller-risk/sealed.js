@@ -9,7 +9,9 @@ import { createRng } from '../../services/ato/simulator/rng.js';
 const SETTINGS = { API_MODE: 'free', USE_REAL_APIS: 'false', USE_LLM: 'false', STREAMING_BACKEND: 'memory', CACHE_BACKEND: 'memory', MEMORY_BACKEND: 'memory', TEMPORAL_BACKEND: 'none' };
 /** Without these keys the free tools ask only the services that need none, as in the present installation. */
 const KEYS = ['ABUSEIPDB_API_KEY', 'EMAILREP_API_KEY', 'ABSTRACT_EMAIL_API_KEY', 'OPENCORPORATES_API_KEY', 'ONFIDO_API_KEY', 'HUNTER_API_KEY', 'MAXMIND_LICENSE_KEY',
-  'PLAID_CLIENT_ID', 'PLAID_SECRET', 'DNB_API_KEY', 'DOWJONES_API_KEY'];
+  'PLAID_CLIENT_ID', 'PLAID_SECRET', 'DNB_API_KEY', 'DOWJONES_API_KEY',
+  'SELLER_VERIFY_IDENTITY', 'SELLER_VERIFY_BANK', 'SELLER_VERIFY_LIVE', 'SELLER_VERIFY_DAILY_LIMIT', 'SELLER_VERIFY_STRIPE_KEY', 'SELLER_VERIFY_STRIPE_WEBHOOK_SECRET',
+  'SELLER_VERIFY_PLAID_CLIENT_ID', 'SELLER_VERIFY_PLAID_SECRET', 'SELLER_VERIFY_PLAID_ENV', 'SELLER_VERIFY_PLAID_WEBHOOK_URL'];
 const refused = () => Object.assign(new Error('sealed: nothing leaves the machine'), { code: 'sealed' });
 
 /** `rows()`: what the table `sellers` holds now. Every other table is empty, and nothing that is written is kept. */
