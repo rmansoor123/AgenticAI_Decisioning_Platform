@@ -4,13 +4,22 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import express from 'express';
 
 const NOW = Date.parse('2026-12-25T12:00:00.000Z');
-const state = vi.hoisted(() => ({ tables: new Map(), log: [], mode: 'real', agent: null, raw: null }));
+const state = vi.hoisted(() => ({ tables: new Map(), log: [], mode: 'real', agent: null, raw: null, run: null }));
 const table = (t) => { if (!state.tables.has(t)) state.tables.set(t, new Map()); return state.tables.get(t); };
 const put = (op) => async (t, _k, id, data) => { state.log.push([op, t, id, JSON.stringify(data)]); table(t).set(id, structuredClone(data)); };
 vi.mock('../../../shared/common/database.js', () => ({ db_ops: {
   getAll: async (t) => [...table(t).values()].map(data => ({ data })), getById: async (t, _k, id) => (table(t).has(id) ? { data: structuredClone(table(t).get(id)) } : null),
-  insert: (...a) => put('insert')(...a), update: (...a) => put('update')(...a), count: async (t) => table(t).size, run: async (...a) => { state.log.push(['run', JSON.stringify(a)]); }, raw: async (...a) => state.raw(...a),
+  insert: (...a) => put('insert')(...a), update: (...a) => put('update')(...a), count: async (t) => table(t).size, run: (...a) => state.run(...a), raw: async (...a) => state.raw(...a),
 } }));
+/** The one conditional statement of record.js, as Postgres would carry it out. */
+const runStatement = async (sql, [json, id, evaluatedAt]) => {
+  const row = table('sellers').get(id);
+  const changes = row?.onboardingRiskAssessment?.evaluatedAt === evaluatedAt ? 1 : 0;
+  if (changes) row.honestAssessment = JSON.parse(json);
+  state.log.push(['run', sql, id, changes]);
+  return { changes };
+};
+vi.mock('../../../shared/common/database-factory.js', async (original) => ({ ...(await original()), getDbBackendType: () => 'postgres' }));
 vi.mock('../../../agents/index.js', () => ({ sellerOnboarding: { agentId: 'SELLER_ONBOARDING', name: 'Seller Onboarding', evaluateSeller: (...a) => state.agent(...a), tools: new Map([['t', { handler: async () => ({ success: true, data: { a: 1 }, provenance: { b: 2 } }) }], ['n', { handler: async () => null }]]) } }));
 vi.mock('../seller-onboarding/id-verification.js', () => ({ verifyIdWorkflow: async () => ({}) }));
 vi.mock('../seller-onboarding/test-connections.js', () => ({ createTestSellersWithConnections: async () => [] }));
@@ -23,10 +32,12 @@ vi.mock('../../seller-risk/record.js', async (original) => {
     if (state.mode === 'off') return undefined;
     if (state.mode === 'hang') return recordHonestAssessment({ ...run, screenPerson: () => new Promise(() => {}), findDuplicates: () => new Promise(() => {}), limitMs: 20 });
     if (state.mode === 'fail') return recordHonestAssessment({ ...run, now: () => { throw new Error('x'); } });
-    if (state.mode === 'dbhang') return recordHonestAssessment({ ...run, limitMs: 20, db: { getById: () => new Promise(() => {}) } });
+    if (state.mode === 'dbhang') return recordHonestAssessment({ ...run, limitMs: 20, db: { run: () => new Promise(() => {}) } });
     return recordHonestAssessment(run);
   } };
 });
+const { setSafetyRuntime } = await import('../../../agents/core/safety/index.js');
+const { RefStore } = await import('../../../agents/core/safety/containment/quarantined-reader.js');
 const { default: router } = await import('../seller-onboarding/index.js');
 
 let server, base;
@@ -49,7 +60,7 @@ const evidence = [{ source: 'verify_identity', success: true, data: { verified: 
 const answer = (action, extra = {}) => async () => ({ chainOfThought: [{ content: 'c' }], result: { decision: { action, confidence: 0.9, reason: 'r' }, overallRisk: { score: 20 }, riskFactors: [{ factor: 'F' }], reasoning: 'why', evidence, ...extra } });
 
 async function play(mode, { agent, body = BODY, before = null }) {
-  Object.assign(state, { mode, agent, raw: async () => [] });
+  Object.assign(state, { mode, agent, raw: async () => [], run: runStatement });
   state.tables.clear(); state.log = []; global._evalCounter = 0;
   if (before) table('sellers').set(before.sellerId, structuredClone(before));
   const response = await send('POST', '/sellers', body);
@@ -57,8 +68,7 @@ async function play(mode, { agent, body = BODY, before = null }) {
   const stored = structuredClone(table('sellers').get('SLR-T1'));
   const honest = stored.honestAssessment;
   delete stored.honestAssessment;
-  // the one additional write differs from the row before it in this field only
-  const log = state.log.filter(([op, t, , data]) => !(op === 'update' && t === 'sellers' && 'honestAssessment' in JSON.parse(data)));
+  const log = state.log.filter(([op, sql]) => !(op === 'run' && sql.includes('honestAssessment')));
   return { visible: { response, log, stored }, honest, extra: state.log.length - log.length };
 }
 
@@ -86,13 +96,36 @@ describe('POST /sellers', () => {
   }
 
   it('the decision is stored and announced before the assessment starts, and does not wait for it', async () => {
-    Object.assign(state, { mode: 'real', agent: answer('APPROVE'), raw: async () => { state.log.push(['duplicates']); return []; } });
+    Object.assign(state, { mode: 'real', agent: answer('APPROVE'), run: runStatement, raw: async () => { state.log.push(['duplicates']); return []; } });
     state.tables.clear(); state.log = [];
     await send('POST', '/sellers', BODY);
     await settle(20);
-    const ops = state.log.map(([op, t, , d]) => (op === 'update' && t === 'sellers' ? (d.includes('honestAssessment') ? 'honest' : 'decision') : op));
+    const ops = state.log.map(([op, t]) => (op === 'update' && t === 'sellers' ? 'decision' : op));
     expect(ops.indexOf('duplicates')).toBeGreaterThan(Math.max(ops.indexOf('decision'), ops.lastIndexOf('risk'), ops.lastIndexOf('publish')));
-    expect(ops.at(-1)).toBe('honest');
+    expect(ops.at(-1)).toBe('run');
+  });
+
+  it('a status set while it worked stays, also when the write ends late', async () => {
+    let release;
+    const late = new Promise(r => { release = r; });
+    Object.assign(state, { mode: 'real', agent: answer('APPROVE'), raw: async () => [], run: async (...a) => { await late; return runStatement(...a); } });
+    state.tables.clear(); state.log = [];
+    await send('POST', '/sellers', BODY);
+    await settle(20);
+    await send('PATCH', '/sellers/SLR-T1/status', { status: 'BLOCKED', reason: 'r' });
+    release();
+    await settle();
+    expect(table('sellers').get('SLR-T1')).toMatchObject({ status: 'BLOCKED', honestAssessment: { version: 'seller-honest-v1' } });
+  });
+
+  it('resolves the references that the safety hooks left in the evidence', async () => {
+    const refStore = new RefStore();
+    const at = new Date(NOW).toISOString();
+    const screened = [{ source: 'screen_watchlist', success: true, data: { businessName: refStore.put(BODY.businessName), sanctionsMatch: true, matches: [{ score: 1 }], source: 'ofac-local', screenedAt: at }, provenance: { list: { size: 19000, downloadedAt: at }, latinTopScore: 1 } }];
+    setSafetyRuntime({ hooks: { refStore } });
+    const { honest } = await play('real', { agent: answer('APPROVE', { evidence: screened }) });
+    setSafetyRuntime(null);
+    expect(honest.contradicted).toContainEqual(expect.objectContaining({ check: 'sanctions' }));
   });
 
   it('drops an assessment sent in the body', async () => {

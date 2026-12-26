@@ -1,6 +1,7 @@
 // backend/services/seller-risk/assess.js — the honest assessment of one onboarding run (plan S1 Task 3): the evidence that the agent
 // gathered, read again as check results, one local sanctions screening of the person, and a look for other sellers with the same
 // contact data. The agent is not run again and nobody outside is asked. Stores codes and seller ids, never a name, number or answer.
+import { getDbBackendType } from '../../shared/common/database-factory.js';
 import { fromToolResult } from './checks/from-tool-result.js';
 import { CHECKS, unknownResult } from './checks/result.js';
 import { honestDecision } from './decision.js';
@@ -33,14 +34,22 @@ function freeze(value) {
 const ABOUT = {
   identity: ['documentNumber', bare], bank: ['routingNumber', bare], email: ['email', plain], fraud_lists: ['email', plain], ip: ['ipAddress', plain], address: ['address', plain],
 };
+const subjectsOf = (check, data) => (check === 'sanctions' ? [data?.name, data?.businessName] : [data?.[ABOUT[check]?.[0]]]);
 function isAbout(check, data, seller) {
   if (check === 'sanctions') {
     const known = [bare(personOf(seller)), bare(seller.businessName)];
-    return [data?.name, data?.businessName].every(v => !isText(v) || known.includes(bare(v)));
+    return subjectsOf(check, data).every(v => !isText(v) || known.includes(bare(v)));
   }
   const [field, same] = ABOUT[check] ?? [];
   const value = data?.[field];
   return value === undefined || value === null || value === '' || (same(value) !== null && same(value) === same(seller[field]));
+}
+
+/** In enforce mode the safety hooks put a reference in the place of every longer text of a tool result. */
+const REFERENCE = /\$U-[0-9a-f]{8}/;
+/** The data with its references resolved, for the comparison only: neither the evidence nor the assessment gets the text. */
+function readable(data, resolveRefs) {
+  try { return resolveRefs(data) ?? data; } catch { return data; }
 }
 
 const personOf = (seller) => [seller.name, seller.accountHolderName].find(isText) ?? null;
@@ -73,23 +82,36 @@ const once = (results) => results.filter((r, i) => results.findIndex(o => ['chec
 
 const valuesOf = (seller) => Object.fromEntries(DUPLICATE_KINDS.map(k => [k, asText(seller[k])]).filter(([, v]) => v !== null));
 
-/** Looks up other sellers with an equal e-mail, phone, tax id or business name; reads these columns only, not whole rows. */
-export function duplicateFinder(db) {
+/** Only Postgres is supported: the other backends swallow a failed statement and answer with whole, unfiltered rows or with none. */
+export const onPostgres = () => getDbBackendType() === 'postgres';
+
+const failed = (code) => Object.assign(new Error(code), { code });
+/** A row of the query names a seller and has every selected column. */
+const isRow = (r) => isText(r?.seller_id) && DUPLICATE_KINDS.every(k => Object.hasOwn(r, k));
+const equalKinds = (row, values) => Object.keys(values).filter(k => asText(row[k]) === values[k]);
+
+/** Looks up other sellers with an equal e-mail, phone, tax id or business name; reads these columns only, not whole rows. Throws when
+ *  the answer is not that of the query, so that a failed lookup never reads as "no duplicates". */
+export function duplicateFinder(db, { isPostgres = onPostgres } = {}) {
   return async (seller) => {
     const values = valuesOf(seller);
     const kinds = Object.keys(values);
     if (kinds.length === 0) return [];
     const columns = DUPLICATE_KINDS.map(k => `data->>'${k}' AS "${k}"`).join(', ');
-    return db.raw(`SELECT seller_id, ${columns} FROM sellers WHERE seller_id <> ? AND (${kinds.map(k => `data->>'${k}' = ?`).join(' OR ')}) LIMIT ?`,
+    if (!isPostgres()) throw failed('not_postgres');
+    const rows = await db.raw(`SELECT seller_id, ${columns} FROM sellers WHERE seller_id <> ? AND (${kinds.map(k => `data->>'${k}' = ?`).join(' OR ')}) LIMIT ?`,
       [String(seller.sellerId ?? ''), ...kinds.map(k => values[k]), DUPLICATE_LIMIT + 1]);
+    if (!Array.isArray(rows) || !rows.every(r => isRow(r) && r.seller_id !== seller.sellerId && equalKinds(r, values).length > 0)) throw failed('not_the_query');
+    return rows;
   };
 }
 
 /** A business name alone is weak: many firms share one. */
 function duplicatesOf(rows, seller) {
+  if (!rows.every(isRow)) throw failed('not_the_query');
   const values = valuesOf(seller);
-  const sellers = rows.filter(r => isText(r?.seller_id) && r.seller_id !== seller.sellerId)
-    .map(r => ({ sellerId: r.seller_id, kinds: Object.keys(values).filter(k => asText(r[k]) === values[k]) })).filter(d => d.kinds.length > 0)
+  const sellers = rows.filter(r => r.seller_id !== seller.sellerId)
+    .map(r => ({ sellerId: r.seller_id, kinds: equalKinds(r, values) })).filter(d => d.kinds.length > 0)
     .map(d => ({ ...d, weak: d.kinds.every(k => k === 'businessName') }));
   const counted = sellers.slice(0, DUPLICATE_LIMIT);
   return { status: 'done', count: counted.length, weakCount: counted.filter(d => d.weak).length, more: sellers.length > DUPLICATE_LIMIT, sellers: counted.slice(0, SHOWN_DUPLICATES) };
@@ -98,9 +120,9 @@ function duplicatesOf(rows, seller) {
 /**
  * @param {object} input sellerData: as the agent saw it; evidence: `result.evidence` of the run, every call of every round
  *   ({ source: tool, data, success, provenance? }); screenPerson(name): a local screening; findDuplicates(sellerData): rows of
- *   other sellers; now: clock in ms.
+ *   other sellers; now: clock in ms; resolveRefs(data): a copy of the data with the references of the safety hooks resolved.
  */
-export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, limitMs = LIMIT_MS }) {
+export async function assessSeller({ sellerData, evidence, screenPerson, findDuplicates, now, resolveRefs = (data) => data, limitMs = LIMIT_MS }) {
   const seller = sellerData ?? {};
   const claims = claimsOf(seller);
   const context = { request: { registrationNumber: asText(seller.registrationNumber), country: asText(seller.country), businessName: asText(seller.businessName), isCompany: claims.isCompany } };
@@ -108,8 +130,12 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
   const found = Object.fromEntries(CHECKS.map(c => [c, []]));
   for (const item of Array.isArray(evidence) ? evidence : []) {
     const check = Object.hasOwn(CHECK_OF_TOOL, item?.source ?? '') ? CHECK_OF_TOOL[item.source] : null;
+    if (!check) continue;
+    const data = readable(item.data, resolveRefs);
     // a call without data (denied, withheld, failed) is about nobody in particular and counts as unavailable
-    if (check && isAbout(check, item.data, seller)) found[check].push({ data: item.data, result: fromToolResult(check, item, context) });
+    if (isAbout(check, data, seller)) found[check].push({ data, result: fromToolResult(check, { success: item.success, data, error: item.error, provenance: item.provenance }, context) });
+    // an expired reference: there was an answer, but about whom is not known any more
+    else if (subjectsOf(check, data).some(v => REFERENCE.test(asText(v) ?? ''))) found[check].push({ data, result: unknownResult(check, 'unavailable') });
   }
 
   const [sanctions, duplicates] = await Promise.all([

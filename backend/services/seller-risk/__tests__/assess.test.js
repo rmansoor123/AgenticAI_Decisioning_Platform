@@ -30,7 +30,7 @@ const register = (over = {}, data = {}) => ({ source: 'verify_business', success
 describe('assessSeller', () => {
   it('has the fields of the brief, frozen all the way down, and no name or number', async () => {
     const evidence = [ev('verify_identity', await verifyIdentityDeterministic(SELLER)), ev('verify_bank_account', await verifyBankAccountFree({ ...SELLER, country: 'US' })), await screened(), register()];
-    const a = await assess({ evidence, findDuplicates: async () => [{ seller_id: 'SLR-2', email: SELLER.email, phone: SELLER.phone, taxId: SELLER.taxId }] });
+    const a = await assess({ evidence, findDuplicates: async () => [{ seller_id: 'SLR-2', email: SELLER.email, phone: SELLER.phone, taxId: SELLER.taxId, businessName: null }] });
     expect(Object.keys(a)).toEqual(['version', 'at', 'action', 'reasons', 'missing', 'contradicted', 'notes', 'simulated', 'claims', 'checks', 'duplicates']);
     const frozen = (v) => v === null || typeof v !== 'object' || (Object.isFrozen(v) && Object.values(v).every(frozen));
     expect(frozen(a)).toBe(true);
@@ -75,6 +75,9 @@ describe('assessSeller', () => {
     const place = (address) => ({ source: 'verify_address', success: true, data: { address, source: 'nominatim', verifiedAt: AT }, provenance: { asAnswered: { country: 'gb', road: 'x', houseNumber: '1', type: 'house' } } });
     expect(of(await assess({ evidence: [place('1 High Street')] }), 'address')).toEqual(['confirmed/address_exists']);
     for (const other of ['2 Low Street', { road: 'x' }]) expect(of(await assess({ evidence: [place(other)] }), 'address')).toEqual(['unknown/not_run']);
+    const network = (ipAddress) => ({ source: 'check_ip_reputation', success: true, data: { ipAddress, source: 'ip-api', checkedAt: AT }, provenance: { asAnswered: { proxy: false, hosting: false } } });
+    expect(of(await assess({ evidence: [network(SELLER.ipAddress)] }), 'ip')).toEqual(['confirmed/no_anonymous_network']);
+    expect(of(await assess({ evidence: [network('198.51.100.9')] }), 'ip')).toEqual(['unknown/not_run']);
     const id = ev('verify_identity', await verifyIdentityDeterministic({ documentNumber: 'X1', documentType: 'PASSPORT', country: 'US' }));
     expect(of(await assess({ evidence: [id] }), 'identity')).toEqual(['unknown/not_run']);
     const other = await screened({ name: 'Zoran Maldovic' });
@@ -146,7 +149,7 @@ describe('duplicates', () => {
   });
   it('the finder asks for equal values of other sellers only, with parameters, and not for whole rows', async () => {
     const raw = vi.fn(async () => []);
-    const find = duplicateFinder({ raw });
+    const find = duplicateFinder({ raw }, { isPostgres: () => true });
     await find({ sellerId: 'SLR-1', email: "a'b@example.com", phone: '', taxId: undefined, businessName: 'B' });
     const [sql, params] = raw.mock.calls[0];
     expect(sql).toMatch(/data->>'email' = \? OR data->>'businessName' = \?/);
@@ -155,6 +158,21 @@ describe('duplicates', () => {
     expect(params.slice(0, 3)).toEqual(['SLR-1', "a'b@example.com", 'B']);
     expect(await find({ sellerId: 'SLR-1', email: ' ' })).toEqual([]);
     expect(raw).toHaveBeenCalledTimes(1);
+  });
+  it('an answer that is not that of the query is unavailable, never "none"', async () => {
+    const good = row('SLR-2', { email: SELLER.email });
+    const NONE = { status: 'unavailable', count: 0, weakCount: 0, more: false, sellers: [] };
+    const ask = (answer, isPostgres = () => true) => assess({ findDuplicates: duplicateFinder({ raw: async () => answer }, { isPostgres }) }).then(a => a.duplicates);
+    expect(await ask([good])).toMatchObject({ status: 'done', count: 1 });
+    expect(await ask([])).toMatchObject({ status: 'done', count: 0 });
+    const { businessName: _b, ...lacking } = good;
+    // whole rows of the fallback, a missing column, the seller itself, a row that matches nothing, no list
+    for (const rows of [[{ data: SELLER }], [good, { data: SELLER }], [lacking], [good, row('SLR-1', { email: SELLER.email })], [good, row('SLR-3', { email: 'x@example.com' })], [null], [row('', { email: SELLER.email })], null, {}]) expect(await ask(rows)).toEqual(NONE);
+    await expect(duplicateFinder({ raw: async () => [lacking] }, { isPostgres: () => true })(SELLER)).rejects.toThrow('not_the_query');
+    // another backend answers a failed statement with an empty list; without a set-up database it is not Postgres either
+    expect(await ask([], () => false)).toEqual(NONE);
+    expect((await assess({ findDuplicates: duplicateFinder({ raw: async () => [] }) })).duplicates).toEqual(NONE);
+    for (const rows of [[{ data: SELLER }], [lacking]]) expect((await assess({ findDuplicates: async () => rows })).duplicates).toEqual(NONE);
   });
   it('keeps the list short', async () => {
     const rows = Array.from({ length: 101 }, (_, i) => row(`SLR-X${i}`, { email: SELLER.email }));

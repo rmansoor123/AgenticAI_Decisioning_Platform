@@ -6,6 +6,7 @@
  */
 
 import { db_ops } from '../../shared/common/database.js';
+import { rowWithoutHonestAssessment } from '../../shared/common/seller-view.js';
 
 // ─── Schema Introspection ────────────────────────────────────────────────────
 
@@ -70,7 +71,9 @@ export function executeSafeSQL(sql, params = []) {
 
   const start = performance.now();
   try {
-    const rows = db_ops.raw(safeSql, params);
+    const found = db_ops.raw(safeSql, params);
+    const clean = (list) => (Array.isArray(list) ? list.map(rowWithoutHonestAssessment) : list);
+    const rows = typeof found?.then === 'function' ? found.then(clean) : clean(found);
     const executionTimeMs = parseFloat((performance.now() - start).toFixed(3));
     return {
       success: true,

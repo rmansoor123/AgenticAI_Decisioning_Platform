@@ -2,6 +2,7 @@ import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
 import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
+import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
@@ -260,7 +261,8 @@ router.post('/sellers', async (req, res) => {
         // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
         void recordHonestAssessment({
           db: db_ops, sellerId, sellerData, evidence: agentResult.result?.evidence, evaluatedAt: riskAssessment.evaluatedAt,
-          screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now
+          screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
+          resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
 
         console.log(`[Onboarding Agent] Completed: ${sellerId} → ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);

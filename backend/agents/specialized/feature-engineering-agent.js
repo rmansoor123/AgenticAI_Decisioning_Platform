@@ -7,6 +7,7 @@
 
 import { BaseAgent } from '../core/base-agent.js';
 import { db_ops } from '../../shared/common/database.js';
+import { withoutHonestAssessment } from '../../shared/common/seller-view.js';
 import {
   getTableSchemas,
   computeDistribution,
@@ -229,7 +230,7 @@ export class FeatureEngineeringAgent extends BaseAgent {
 
         try {
           const rows = await db_ops.getAll(tableName, 500, 0);
-          const data = rows.map(r => r.data || r);
+          const data = rows.map(r => withoutHonestAssessment(r.data || r)); // the profile lists values
           if (data.length === 0) return { success: true, data: { profiles: {}, message: 'No data' } };
 
           const cols = columns || Object.keys(data[0]).filter(k => k !== 'data');
