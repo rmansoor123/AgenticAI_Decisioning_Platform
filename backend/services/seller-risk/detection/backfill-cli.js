@@ -58,11 +58,14 @@ function unclearOf(seller, made) {
   return null;
 }
 
+/** Whether making it again would give another one. One that is not current only because the seller changed details stays so until the checks are made again. */
+const isToMake = (view) => view === null || view.state === 'unreadable' || (view.state === 'outdated' && view.renewed.length > 0);
+
 /** `made`: null for a seller without an honest assessment. */
 function lookAt(seller, points) {
   const made = reviewOf(seller, points);
   if (made === null) return { made };
-  return { made, unclear: unclearOf(seller, made), isLeft: reviewPriorityView(seller, { points: () => points })?.state !== 'current' };
+  return { made, unclear: unclearOf(seller, made), isLeft: isToMake(reviewPriorityView(seller, { points: () => points })) };
 }
 
 async function look({ db, points, batch, log }) {

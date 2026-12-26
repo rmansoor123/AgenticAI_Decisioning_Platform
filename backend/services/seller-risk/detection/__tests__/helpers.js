@@ -2,6 +2,7 @@
 import { checkResult, CHECKS, unknownResult } from '../../checks/result.js';
 import { honestDecisionV2, linkAnswerOf } from '../../decision.js';
 import { strengthOf } from '../../links/rules.js';
+import { assessedWith } from '../../verification/outside.js';
 
 export const AT = '2026-12-26T10:00:00.000Z', LATER = '2026-12-26T11:00:00.000Z';
 const FACTS = { bank: { ownershipMatch: true }, sanctions: { listLoaded: true, personScreened: true }, business: { statusKnown: true } };
@@ -29,3 +30,11 @@ export const BAD = [contradicted('bank', 'mismatch'), contradicted('email', 'dis
 
 /** A db_ops that answers the two questions of review-list.js as Postgres does: a count comes as text. */
 export const waitingDb = (rows, failed = 0) => ({ raw: async (sql, [limit] = []) => (sql.includes('EVALUATION_FAILED') ? [{ failed: String(failed) }] : Array.isArray(rows) ? rows.slice(0, limit) : rows) });
+
+/** The details that an outside check is about, invented; and an assessment that counts the answers of such checks about them. */
+export const KEY = 'ab'.repeat(32);
+export const DETAILS = Object.freeze({ sellerId: 'ME', name: 'Ann Invented', accountHolderName: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', country: 'US', routingNumber: '110000000', accountNumber: '1111222233' });
+export function honestWithAnswers(results, { setAside = [], about = DETAILS, ...options } = {}) {
+  const { checks, ...fields } = assessedWith(about, honestOf([], options).checks, { results, setAside }, KEY);
+  return honestOf(checks, { ...options, ...copy(fields) });
+}

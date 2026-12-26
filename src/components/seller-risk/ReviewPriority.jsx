@@ -2,7 +2,7 @@
 // and against an earlier look, what was not known, and that it is a suggestion only.
 import Block from './Block'
 import {
-  NOT_MADE, NOT_WAITING, NO_REASONS, ORIGIN, SIMULATED_SELLER, STRONGEST_ONLY, SUGGESTION, UNAVAILABLE, UNREADABLE, answeredText, madeText, noteLines, outdatedText, pointsText, priorityText, reasonGroups, reasonText
+  NOT_MADE, NOT_WAITING, NO_REASONS, ORIGIN, SIMULATED_SELLER, STRONGEST_ONLY, SUGGESTION, UNAVAILABLE, UNREADABLE, answeredText, madeText, noteLines, outdatedLines, pointsText, priorityText, reasonGroups, reasonText
 } from './reviewPriorityFormat'
 
 function Reasons({ reasons }) {
@@ -28,7 +28,7 @@ function Made({ priority, isWaiting }) {
       <p className="text-base font-semibold text-white">{priorityText(priority.priority)}</p>
       {!isWaiting && <p>{NOT_WAITING}</p>}
       {priority.simulated && <p className="text-amber-300">{SIMULATED_SELLER}</p>}
-      {priority.state === 'outdated' && <p className="text-amber-300">{outdatedText(priority)}</p>}
+      {priority.state === 'outdated' && outdatedLines(priority).map(line => <p key={line} className="text-amber-300">{line}</p>)}
       {notes.length > 0 && <ul className="list-disc space-y-1 pl-5 text-amber-300">{notes.map(n => <li key={n}>{n}</li>)}</ul>}
       <Reasons reasons={priority.reasons} />
       <p>{answeredText(priority)}</p>

@@ -3,14 +3,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as React from 'react';
 import { mount, stubServer, stubStorage, words } from '../../../__tests__/helpers/mini-dom.js';
-import { AT, BAD, BLOCKED_LINK, contradicted, GOOD, honestOf, LATER, linksOf, waitingDb } from '../detection/__tests__/helpers.js';
+import { AT, BAD, BLOCKED_LINK, contradicted, DETAILS, GOOD, honestOf, honestWithAnswers, KEY, LATER, linksOf, waitingDb } from '../detection/__tests__/helpers.js';
 import { CHECKS } from '../checks/result.js';
 import { FINDINGS } from '../detection/findings.js';
 import { pointsNow } from '../detection/points.js';
 import { PRIORITIES } from '../detection/priority.js';
 import { reviewOf } from '../detection/review.js';
 import { GROUPS, sellersToReview } from '../detection/review-list.js';
-import { reviewPriorityView } from '../detection/view.js';
+import { OLDER, reviewPriorityView } from '../detection/view.js';
 import { honestAssessmentView } from '../view.js';
 import * as f from '../../../../src/components/seller-risk/reviewPriorityFormat.js';
 
@@ -76,6 +76,15 @@ describe('on the seller page', () => {
     await open(React.createElement(HonestAssessment, { sellerId: 'ME' }), { present: {}, honest: null, priority: { state: 'new_code' } });
     expect(part()).toBe(`Review priority ${f.UNREADABLE}`);
   });
+  it('details that changed since: a sentence for each case, also when the seller page has the key', async () => {
+    const seller = { ...sellerOf(honestWithAnswers([contradicted('bank', 'mismatch')], { setAside: [{ check: 'identity', reason: 'other_details', finding: 'contradicted' }] }), linksOf({ at: LATER, different: { bankAccount: 2 } })), ...DETAILS };
+    await show(seller, { key: KEY });
+    expect(part()).not.toContain(f.OLDER_TEXT.answer_dropped);
+    for (const code of ['answer_set_aside', 'checks_before_change']) expect(part()).toContain(f.OLDER_TEXT[code]);
+    await show({ ...seller, accountNumber: '9' }, { key: KEY });
+    expect(part()).toContain(f.OLDER_TEXT.answer_dropped); expect(part()).not.toContain('From older data: the');
+    expect(Object.keys(f.OLDER_TEXT).sort()).toEqual([...OLDER].sort()); expect(Object.keys(f.OLDER_SHORT).sort()).toEqual([...OLDER].sort());
+  });
   it('older data, a simulated seller, one that does not wait, and too little known', async () => {
     await show({ ...sellerOf(honestOf(BAD)), linkAssessment: linksOf({ at: LATER }), simulated: true, status: 'BLOCKED' });
     expect(part()).toContain('From older data: the links to other sellers of this seller have changed since.');
@@ -89,7 +98,7 @@ describe('on the seller page', () => {
 });
 
 describe('the list of the sellers that wait', () => {
-  const rowOf = (id, honest, links = linksOf(), more = {}) => { const s = honest ? sellerOf(honest, links) : {}; return { seller_id: id, created_at: AT, business_name: `Shop ${id}`, simulated_mark: null, honest, links, priority: s.reviewPriority ?? null, ...more }; };
+  const rowOf = (id, honest, links = linksOf(), more = {}) => { const s = honest ? sellerOf(honest, links) : {}; return { seller_id: id, created_at: AT, business_name: `Shop ${id}`, simulated_mark: null, stated: null, honest, links, priority: s.reviewPriority ?? null, ...more }; };
   const dataOf = (rows, failed) => sellersToReview({ db: waitingDb(rows, failed), isPostgres: () => true });
   const ROWS = [rowOf('OLD', null), rowOf('N1', honestOf(GOOD)), rowOf('H1', honestOf(BAD)), rowOf('H2', honestOf(BAD), BLOCKED_LINK, { simulated_mark: true }), rowOf('X', honestOf([]))];
   const start = async (rows = ROWS, failed = 0) => open(React.createElement(SellersToReview), await dataOf(rows, failed));
@@ -156,7 +165,9 @@ describe('the list of the sellers that wait', () => {
   it('an unknown group is told as not assessed', () => {
     expect(f.badgeText({ group: 'new', state: 'current' })).toBe('Not assessed');
     expect(f.badgeText({ group: 'none', state: 'unreadable' })).toBe('Priority not readable');
-    expect(f.whyLine({ reasons: ['new'], notes: [], state: 'outdated' })).toBe('From older data');
+    expect(f.whyLine({ reasons: ['new'], notes: [], state: 'outdated', renewed: ['checks'], older: [] })).toBe('From older data');
+    expect(f.whyLine({ reasons: [], notes: [], state: 'outdated', renewed: [], older: ['answer_dropped', 'checks_before_change'] })).toBe('An outside answer may be about older details; the checks may be about older details');
+    expect(f.whyLine({ reasons: [], notes: [], state: 'outdated', renewed: [], older: ['new'] })).toBe('From older data');
     expect(f.whyLine({ reasons: ['sanctions_list_match'], notes: ['sanctions_match_first'], state: 'current' })).toBe('Possible match on a sanctions list');
     expect(f.whyLine({ reasons: [], notes: [], state: 'current' })).toBe(null);
   });

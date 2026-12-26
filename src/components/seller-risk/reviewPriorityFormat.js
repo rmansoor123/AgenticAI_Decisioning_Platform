@@ -108,6 +108,21 @@ export function outdatedText({ renewed }) {
   return `From older data: the ${inARow(parts.length > 0 ? parts : ['data'])} of this seller have changed since. With the newer ones the priority can be another one.`
 }
 
+/** Why a priority can rest on details that the seller has changed since (OLDER in detection/view.js). */
+export const OLDER_TEXT = Object.freeze({
+  answer_dropped: 'From older details: this priority counts an answer of an outside check that is not known to be about the details stated now. Without it the priority can be another one.',
+  answer_set_aside: 'An answer of an outside check is not counted in this priority, because it was about other details, was stored with another key or cannot be read. A person should know of it.',
+  checks_before_change: 'Perhaps from older details: this seller has stated different details over time, and the links were read again after the checks. The checks can be about the earlier details.'
+})
+export const OLDER_SHORT = Object.freeze({
+  answer_dropped: 'an outside answer may be about older details', answer_set_aside: 'an outside answer is not counted', checks_before_change: 'the checks may be about older details'
+})
+/** All that has to be said about a priority that is not current. */
+export function outdatedLines(priority) {
+  const older = priority.older.map(code => wordsOf(OLDER_TEXT, code)).filter(Boolean)
+  return priority.renewed.length > 0 || older.length === 0 ? [outdatedText(priority), ...older] : older
+}
+
 // ── the list of waiting sellers ──
 export const ORDERS = Object.freeze([['signup', 'Earliest sign-up first'], ['priority', 'Review priority first']])
 export const GROUP_TITLE = Object.freeze({ high: 'High', normal: 'Normal', none: 'Not assessed', low: 'Low' })
@@ -115,11 +130,12 @@ export const GROUP_NOTE = Object.freeze({ none: 'For these sellers there is no p
 const NO_PRIORITY = { unreadable: 'Priority not readable', unavailable: 'Priority not available' }
 export const badgeText = ({ group, state }) => (group === 'none' || !wordsOf(GROUP_TITLE, group) ? wordsOf(NO_PRIORITY, state) ?? 'Not assessed' : `${GROUP_TITLE[group]} priority`)
 /** The words beside a seller of the list; null when there is nothing to say. */
-export function whyLine({ reasons, notes, state }) {
+export function whyLine({ reasons, notes, state, renewed = [], older = [] }) {
+  const olderWords = older.map(code => wordsOf(OLDER_SHORT, code)).filter(Boolean)
   const why = [
     ...(notes.includes('sanctions_match_first') ? [SHORT_REASON.sanctions_list_match] : []),
     ...reasons.filter(r => !(r === 'sanctions_list_match' && notes.includes('sanctions_match_first'))).map(r => wordsOf(SHORT_REASON, r)).filter(Boolean),
-    ...(notes.includes('too_little_known') ? ['too little known'] : []), ...(state === 'outdated' ? ['from older data'] : [])
+    ...(notes.includes('too_little_known') ? ['too little known'] : []), ...(state === 'outdated' && (renewed.length > 0 || olderWords.length === 0) ? ['from older data'] : []), ...olderWords
   ]
   return why.length > 0 ? `${why[0][0].toUpperCase()}${why.join('; ').slice(1)}` : null
 }

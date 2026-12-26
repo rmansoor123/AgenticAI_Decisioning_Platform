@@ -28,6 +28,8 @@ vi.mock('../../risk-profile/emit-event.js', () => ({ emitRiskEvent: (e) => { sta
 vi.mock('../../../gateway/websocket/event-bus.js', () => ({ getEventBus: () => ({ publish: (...a) => { state.log.push(['publish', JSON.stringify(a)]); } }) }));
 vi.mock('../../seller-risk/detection/record.js', async (original) => { const real = await original(); return { ...real, recordReviewPriority: (run) => (state.mode === 'off' ? undefined : real.recordReviewPriority(run)) }; });
 const { default: router } = await import('../seller-onboarding/index.js');
+const { renewHonestAssessment } = await import('../../seller-risk/record.js');
+const { checkResult } = await import('../../seller-risk/checks/result.js');
 
 let server, base, warn;
 const nativeFetch = globalThis.fetch;
@@ -111,6 +113,21 @@ describe('the review priority', () => {
   });
 });
 
+describe('an outside answer and a change of details', () => {
+  it('the page and the list stop calling the priority current, with links and priority made again', async () => {
+    await signUp('SLR1', { ...BODY, name: 'Ann Invented', country: 'US', routingNumber: '110000000', accountNumber: '1111222233' });
+    const answer = checkResult({ check: 'bank', outcome: 'confirmed', reason: 'verified', basis: 'provider', source: 'plaid', simulated: false, checkedAt: '2026-12-26T10:00:00.000Z', facts: { ownershipMatch: true } });
+    const db = { ...state.t.db, run: async (sql, p) => { if (!sql.includes("'{honestAssessment}'")) return state.t.db.run(sql, p); state.t.put(p[1], { ...row(p[1]), honestAssessment: JSON.parse(p[0]) }); return { changes: 1 }; } };
+    expect(await renewHonestAssessment({ db, sellerId: 'SLR1', answersFor: async () => [answer], key: KEY, isPostgres: () => true })).toBe('renewed');
+    const states = async () => [(await page('SLR1')).priority, (await send('GET', '/sellers-to-review')).body.data.sellers[0]].map(({ state: s, older }) => [s, older]);
+    expect(await states()).toEqual([['current', []], ['current', []]]);
+    await send('PUT', '/sellers/SLR1', { accountNumber: '9999888877' }); await settle();
+    expect(priorityOf('SLR1').madeFrom.links.at).toBe(row('SLR1').linkAssessment.at);   // made again, but from the answer about the old account
+    const older = ['outdated', ['answer_dropped', 'checks_before_change']];
+    expect(await states()).toEqual([older, older]);
+  });
+});
+
 describe('GET /sellers-to-review', () => {
   it('gives the waiting sellers by time of sign-up, each with its place by priority, from two questions for all of them', async () => {
     await signUp('SLR1'); await send('PATCH', '/sellers/SLR1/status', { status: 'BLOCKED', reason: 'r' });
@@ -123,7 +140,7 @@ describe('GET /sellers-to-review', () => {
     expect(status).toBe(200);
     expect([body.data.more, body.data.evaluationFailed]).toEqual([false, 1]);
     expect(body.data.sellers.map(s => [s.sellerId, s.group, s.state, s.place, s.reasons])).toEqual([['SLR4', 'high', 'current', 1, ['linked_to_blocked']], ['SLR3', 'normal', 'current', 2, []], ['SLR0', 'none', 'not_assessed', 3, []]]);
-    expect(Object.keys(body.data.sellers[0]).sort()).toEqual(['businessName', 'group', 'notes', 'place', 'reasons', 'sellerId', 'signedUpAt', 'simulated', 'state']);
+    expect(Object.keys(body.data.sellers[0]).sort()).toEqual(['businessName', 'group', 'notes', 'older', 'place', 'reasons', 'renewed', 'sellerId', 'signedUpAt', 'simulated', 'state']);
     expect(JSON.stringify(body)).not.toMatch(/ann@|918273645|seller-honest|"sum"/);
     expect(state.t.log).toHaveLength(2);
   });

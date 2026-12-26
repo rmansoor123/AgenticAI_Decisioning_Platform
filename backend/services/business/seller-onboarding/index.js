@@ -78,8 +78,9 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
     const [linked, verification] = await Promise.all([linkedSellersView(seller.data, createLinkStore({ db: db_ops })), sellerVerification.viewOf({ ...seller.data, sellerId: req.params.sellerId })]);
-    const priority = reviewPriorityView(seller.data);
-    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key: resolvePaymentsHashKey().secret }), ...(linked && { linked }), ...(verification && { verification }), ...(priority && { priority }) } });
+    const { secret: key } = resolvePaymentsHashKey();
+    const priority = reviewPriorityView(seller.data, { key });
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data, { key }), ...(linked && { linked }), ...(verification && { verification }), ...(priority && { priority }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });
@@ -89,7 +90,7 @@ router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
 // The sellers that wait for a person, earliest sign-up first, each with its review priority; for the list on the onboarding page
 router.get('/sellers-to-review', async (_req, res) => {
   try {
-    res.json({ success: true, data: await sellersToReview({ db: db_ops }) });
+    res.json({ success: true, data: await sellersToReview({ db: db_ops, key: resolvePaymentsHashKey().secret }) });
   } catch {
     res.status(500).json({ success: false, error: 'The list could not be read.' });
   }

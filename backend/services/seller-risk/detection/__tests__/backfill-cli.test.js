@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { runBackfillCli, USAGE } from '../backfill-cli.js';
 import { runBackfillCli as runLinkBackfill } from '../../links/backfill-cli.js';
 import { KEY, sqliteDb } from '../../links/__tests__/helpers/sqlite-db.js';
-import { BAD, BLOCKED_LINK, GOOD, honestOf, linksOf } from './helpers.js';
+import { BAD, BLOCKED_LINK, confirmed, GOOD, honestOf, honestWithAnswers, LATER, linksOf } from './helpers.js';
 
 let t, lines, touched;
 beforeEach(() => { t = sqliteDb(); lines = []; touched = 0; });
@@ -68,6 +68,13 @@ describe('seller:priority-backfill', () => {
     expect(await run()).toBe(1);
     expect(lines[1]).toBe('unclear: time_unreadable 2');
     expect(await run(['--apply'])).toBe(1);
+  });
+  it('a priority that is not current only because details changed is as good as it can be: nothing is left to do', async () => {
+    put('A', honestWithAnswers([confirmed('bank', 'verified')])); put('B', honestOf(GOOD), linksOf({ at: LATER, different: { bankAccount: 2 } }));
+    await run(['--apply']);
+    expect(lines.at(-1)).toBe('done: recorded 2; failures: none');
+    expect(await run(['--apply'])).toBe(0);
+    expect(lines.slice(2)).toEqual(['priorities to make: 0; all in the end: normal 2', 'done: none; failures: none']);
   });
   it('writes nothing at all while something is unclear, and says what', async () => {
     world();
