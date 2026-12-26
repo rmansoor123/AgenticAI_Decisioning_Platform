@@ -8,7 +8,7 @@ const TABLE = 'seller_verifications';
 export const CHECK_NAMES = Object.freeze(['identity', 'bank']);
 /** Of one answer; refresh takes the next ones when it is run again. */
 export const MAX_OPEN = 500;
-/** Finished requests of one seller that are looked at, the newest first. */
+/** Finished requests of one seller that are looked at: findings first, then what a live provider said, each the newest first. */
 export const MAX_LATEST = 50;
 
 const failed = (code) => Object.assign(new Error(`seller_verifications_store: ${code}`), { code });
@@ -42,7 +42,8 @@ const SQL = {
   cleanups: `${SELECT} WHERE state = 'finished' AND link_box IS NOT NULL ORDER BY answered_at, id LIMIT ?`,
   untold: `${SELECT} WHERE state = 'finished' AND result IS NOT NULL AND told_at IS NULL ORDER BY answered_at, id LIMIT ?`,
   setTold: `UPDATE ${TABLE} SET told_at = ${TIME} WHERE id = ? AND told_at IS NULL`,
-  latest: `${SELECT} WHERE seller_id = ? AND state = 'finished' AND result IS NOT NULL ORDER BY started_at DESC, day_slot DESC LIMIT ?`,
+  latest: `${SELECT} WHERE seller_id = ? AND state = 'finished' AND result IS NOT NULL
+    ORDER BY CASE WHEN result->>'outcome' IN ('confirmed', 'contradicted') THEN 0 ELSE 1 END, live DESC, started_at DESC, day_slot DESC LIMIT ?`,
 };
 
 const isText = (v, max = 300) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
@@ -151,7 +152,7 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
     need(isIsoTs(at));
     return (await dayUse(dayOf(at))).started;
   }
-  /** The answered requests of a seller, newest first. */
+  /** The answered requests of a seller, in the order of MAX_LATEST, so that no finding is lost behind many answers without one. */
   async function latestFor(sellerId) {
     need(isText(sellerId));
     return rowsOf(SQL.latest, [sellerId, MAX_LATEST], r => r.seller_id === sellerId && r.state === 'finished' && isObject(r.result));

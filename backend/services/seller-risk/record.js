@@ -42,9 +42,11 @@ const RENEW_TRIES = 5;
 /** So long after the decision of a run its honest assessment can still be on its way to the row. */
 const ON_ITS_WAY_MS = 60_000;
 
-/** The links as the row has them now; the stored answer when it has none, undefined for a decision without links. */
+/** The links as the row has them now. While they could not be read or the comparison is off, the answer stored with the decision stays, with
+ *  its own time, so that a known link is not lost; undefined for a decision without links. */
 function linksNow(seller, stored) {
-  if (seller.linkAssessment) return linkAnswerOf(seller.linkAssessment);
+  const current = linkAnswerOf(seller.linkAssessment);
+  if (!['unavailable', 'off'].includes(current.blocked)) return current;
   return stored.links === undefined ? undefined : { ...LINKS_BEFORE, ...stored.links };
 }
 

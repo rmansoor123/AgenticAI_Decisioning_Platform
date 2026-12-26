@@ -69,6 +69,26 @@ describe('renewHonestAssessment', () => {
     expect(s.row().honestAssessment.reasons).toContain('linked_to_blocked');
     expect(s.view().honest.links.blocked).toBe('linked_to_blocked');
   });
+  it.each([
+    ['unavailable', { status: 'unavailable', reason: 'timeout', at: '2026-12-26T14:00:00.000Z' }], ['off', { status: 'off', reason: 'hash_key_missing', at: '2026-12-26T14:00:00.000Z' }], ['unreadable', 'x'],
+  ])('a link assessment that is %s does not take back the stored answer about links', async (_name, linkAssessment) => {
+    const done = (blocked) => ({ status: 'done', blocked, groupPartial: false, notCompared: 0, notComparedMore: false, missing: 0, at: AT });
+    for (const blocked of ['linked_to_blocked', null]) {
+      const s = await setup({ links: done(blocked), seller: { linkAssessment } });
+      const { links } = structuredClone(s.row().honestAssessment);
+      expect(await s.renew()).toBe('renewed');
+      expect(s.row().honestAssessment.links).toEqual({ ...links, at: AT });
+      expect(s.row().honestAssessment.reasons.includes('linked_to_blocked')).toBe(blocked !== null);
+      expect(s.view()).not.toHaveProperty('unreadable');
+      // a finished one always counts, also when it says less
+      s.row().linkAssessment = { ...done(null), at: '2026-12-26T14:30:00.000Z' };
+      await s.renew();
+      expect(s.row().honestAssessment.links).toMatchObject({ blocked: 'none', at: '2026-12-26T14:30:00.000Z' });
+    }
+    const old = await setup({ seller: { linkAssessment } });
+    await old.renew();
+    expect(old.row().honestAssessment).toMatchObject({ version: 'seller-honest-v1' });
+  });
   it('keeps the stored answer about links when the row has no newer one, and v1 without links', async () => {
     const s = await setup({ links: { status: 'done', blocked: 'linked_to_blocked', groupPartial: false, notCompared: 0, notComparedMore: false, missing: 0, at: AT } });
     const { links } = structuredClone(s.row().honestAssessment);

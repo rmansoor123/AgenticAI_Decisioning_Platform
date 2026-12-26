@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { answered, failed, pending } from '../contract.js';
 import { createVerificationService } from '../service.js';
-import { createVerificationStore } from '../store.js';
+import { createVerificationStore, MAX_LATEST } from '../store.js';
 import { verificationDb } from './helpers/verification-db.js';
 
 const NOW = Date.parse('2026-12-26T12:00:00.000Z');
@@ -563,6 +563,42 @@ describe('resultsFor', () => {
     s.adapters.bank.fetchResult.mockResolvedValueOnce(mismatch('bank'));
     await s.service.refresh();
     expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe('bank/contradicted/mismatch');
+  });
+  /** One bank check after the other, a minute apart, with these answers. */
+  async function answers(s, ...list) {
+    for (const one of list) {
+      s.clock.now += MIN;
+      expect((await s.service.start(bank)).status).toBe('started');
+      s.adapters.bank.fetchResult.mockResolvedValueOnce(one);
+      await s.service.refresh();
+    }
+    return reasons(await s.service.resultsFor(SELLER))[1];
+  }
+  const nothing = (live = true) => answered('bank', { outcome: 'unknown', reason: 'not_answered', live });
+  const YES = 'bank/confirmed/verified', NO = 'bank/contradicted/mismatch';
+  it.each([
+    ['a finding stays when a later check finds nothing', () => [mismatch('bank'), nothing()], NO],
+    ['also when the provider failed, and after several', () => [mismatch('bank'), failed('item_gone', { live: true, retry: false }), nothing(), nothing()], NO],
+    ['a confirmation stays too', () => [confirmed('bank'), nothing()], YES],
+    ['a later confirmation takes the place of a contradiction, also with nothing between them', () => [mismatch('bank'), nothing(), confirmed('bank')], YES],
+    ['a later contradiction takes the place of a confirmation', () => [confirmed('bank'), nothing(), mismatch('bank')], NO],
+    ['a test answer never takes the place of a live finding', () => [mismatch('bank'), nothing(false)], NO],
+    ['nor of a live answer that found nothing', () => [nothing(), nothing(false)], 'bank/unknown/not_answered'],
+    ['without a finding the newest counts', () => [nothing(), failed('item_gone', { live: true, retry: false })], 'bank/unknown/unavailable'],
+    ['a test answer alone is told as one', () => [nothing(false)], 'bank/unknown/simulated_source'],
+  ])('%s', async (_name, list, expected) => { expect(await answers(setup(), ...list())).toBe(expected); });
+  it('a finding stays while a second request is open, and only for the same details', async () => {
+    const s = setup();
+    await answers(s, mismatch('bank'));
+    s.clock.now += MIN;
+    await s.service.start(bank);
+    expect(reasons(await s.service.resultsFor(SELLER))[1]).toBe(NO);
+    s.sellers['SLR-1'] = { ...SELLER, accountNumber: '9999888877' };
+    expect(reasons(await s.service.resultsFor(s.sellers['SLR-1']))[1]).toBe('bank/unknown/not_run');
+  });
+  it('a finding is not lost behind more answers than are looked at', async () => {
+    const s = setup({ config: { dailyLimit: 1000 } });
+    expect(await answers(s, mismatch('bank'), ...Array.from({ length: MAX_LATEST + 1 }, () => nothing()))).toBe(NO);
   });
   it('a row that was changed by hand confirms nothing', async () => {
     const s = setup({ live: false });

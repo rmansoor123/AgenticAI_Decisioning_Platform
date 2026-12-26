@@ -292,14 +292,17 @@ export function createVerificationService({ store, adapters, config, readSeller,
     return unknownResult(row.check, 'unavailable');
   }
 
-  /** The newest answer for each check that is about the details stated now. @returns {Promise<object[]>} one check result per check; never rejects */
+  /** What counts for each check, among the answers that are about the details stated now: the newest finding; without any, the newest answer of a
+   *  live provider, then that of a test. So a second check that is given up or finds nothing does not take a finding away. @returns {Promise<object[]>} one check result per check; never rejects */
   async function resultsFor(seller) {
     if (!isKey(key)) return CHECK_NAMES.map(c => unknownResult(c, 'unavailable'));
     try {
       const rows = isReal(seller) ? await store.latestFor(seller.sellerId) : [];
       return CHECK_NAMES.map((check) => {
-        const bound = bindingOf(seller, check, key), row = rows.find(r => r.check === check && isSameBinding(r.bound, bound));
-        if (row) return resultOf(row);
+        const bound = bindingOf(seller, check, key);
+        // in the order of latestFor; a row that was changed by hand is no finding, whatever it says
+        const fitting = rows.filter(r => r.check === check && isSameBinding(r.bound, bound)).map(resultOf);
+        if (fitting.length > 0) return fitting.find(r => r.outcome !== 'unknown') ?? fitting[0];
         // made with another key: whether it is about these details cannot be told
         return unknownResult(check, rows.some(r => r.check === check && !isSameKey(r.bound, key)) ? 'unavailable' : 'not_run');
       });
