@@ -16,8 +16,12 @@ export const isPaymentsRiskPath = (path) => /^\/api\/payments\/risk(\/|$)/i.test
 export const isKyaIngressPath = (path) => /^\/api\/kya\/agent(\/|$)/i.test(path || '');
 export const isKyaPath = (path) => /^\/api\/kya(\/|$)/i.test(path || '');
 
+// The webhooks of seller verification are called by servers too, with a signature: no CORS headers at all.
+export const isVerificationWebhookPath = (path) => /^\/api\/seller-verification\/webhook(\/|$)/i.test(path || '');
+const isForServersOnly = (path) => isKyaIngressPath(path) || isVerificationWebhookPath(path);
+
 export function safetyCorsDelegate(origins) {
-  return (req, callback) => callback(null, isKyaIngressPath(req.path) ? { origin: false } : (isTrustSafetyPath(req.path) || isMessagingPath(req.path) || isAtoSecurityPath(req.path) || isPaymentsRiskPath(req.path) || isKyaPath(req.path))
+  return (req, callback) => callback(null, isForServersOnly(req.path) ? { origin: false } : (isTrustSafetyPath(req.path) || isMessagingPath(req.path) || isAtoSecurityPath(req.path) || isPaymentsRiskPath(req.path) || isKyaPath(req.path))
     ? { origin: origins, allowedHeaders: ['Content-Type', 'X-Safety-Admin-Token', 'X-Safety-Reviewer-Token'], methods: ['GET', 'POST', 'PATCH', 'DELETE'] }
     : {});
 }
