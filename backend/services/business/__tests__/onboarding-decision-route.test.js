@@ -362,6 +362,105 @@ describe('a changed decision of the onboarding agent', () => {
       expect((await during(setActive, REJECTED, null, { statusHistory: [{ to: 'ACTIVE' }] })).status).toBe('BLOCKED');   // sent by the caller
     });
 
+    describe('what only the platform writes, sent by a caller', () => {
+      const REJECTED = { decision: REJECT, judge: { quality: 0.9, recommendation: 'uphold' } };
+      const REVIEWED = { action: 'REVIEW', confidence: 0.6, reason: 'r' };
+      const LATER = '2099-01-01T00:00:00.000Z';
+      const FORGED = [{ from: 'BLOCKED', to: 'ACTIVE', reason: 'forged', timestamp: LATER }];
+      const PAST = [{ from: 'ACTIVE', to: 'BLOCKED', reason: 'fraud', timestamp: '2026-01-01T00:00:00.000Z' }];
+      const post = (body) => fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'Bluebird', ...body }) });
+      /** One run, with `work` between the decision of the agent and its storing. */
+      const during = async (work, script, body) => {
+        const evaluate = agent.evaluateSeller.bind(agent);
+        const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async (...a) => { const r = await evaluate(...a); await work(); return r; });
+        const r = await again(script, body);
+        spy.mockRestore();
+        return r;
+      };
+      const row = () => table('sellers').get('SLR-D1');
+
+      it('a PUT with status and history during a run activates nobody', async () => {
+        for (const before of [{ status: 'BLOCKED', statusHistory: PAST }, null]) {
+          state.tables.clear();
+          if (before) put(before);
+          expect((await during(() => human('', 'PUT', { status: 'ACTIVE', statusHistory: FORGED }), REJECTED)).status).toBe('BLOCKED');
+          expect(row().statusHistory).toEqual(before?.statusHistory);
+          expect((await again()).status).toBe('UNDER_REVIEW');
+        }
+      });
+
+      it('nor does a PUT after the run: the seller stays blocked and marked', async () => {
+        put({ status: 'BLOCKED', statusHistory: PAST });
+        await human('', 'PUT', { status: 'ACTIVE', statusHistory: FORGED, phone: '1' });
+        expect(row()).toMatchObject({ status: 'BLOCKED', statusHistory: PAST, blockedBefore: true, phone: '1' });
+      });
+
+      it('nor does a second POST during a run, whichever run ends last', async () => {
+        put({ status: 'BLOCKED', statusHistory: PAST });
+        let release;
+        const held = new Promise(r => { release = r; });
+        const second = async () => {   // its run goes on until the first one is stored
+          vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async () => { await held; return { result: { decision: APPROVE } }; });
+          await post({ status: 'ACTIVE', statusHistory: FORGED });
+        };
+        expect((await during(second, REJECTED)).status).toBe('BLOCKED');
+        state.published = [];
+        release();
+        for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        expect(row()).toMatchObject({ status: 'UNDER_REVIEW', statusHistory: PAST, blockedBefore: true });
+      });
+
+      it('a stored history survives POST, PUT and what a person adds during the run', async () => {
+        put({ status: 'UNDER_REVIEW', statusHistory: PAST });
+        await human('', 'PUT', { statusHistory: [] });
+        expect(row().statusHistory).toEqual(PAST);
+        await again({ decision: REVIEWED }, { statusHistory: FORGED });
+        expect(row().statusHistory).toEqual(PAST);
+        await during(() => human('/status', 'PATCH', { status: 'UNDER_REVIEW', reason: 'looking' }), { decision: REVIEWED });
+        expect(row().statusHistory.map(h => h.reason)).toEqual(['fraud', 'looking']);
+      });
+
+      it('an activation counts only when it is newer than the start of the run', async () => {
+        const at = (timestamp) => () => { Object.assign(row(), { status: 'ACTIVE', statusHistory: [{ from: 'BLOCKED', to: 'ACTIVE', timestamp }] }); };
+        for (const old of ['2026-01-01T00:00:00.000Z', undefined, 'x']) expect([old, (await during(at(old), REJECTED)).status]).toEqual([old, 'BLOCKED']);
+        // an activation before the run is none during it
+        state.tables.clear();
+        put({ status: 'ACTIVE', statusHistory: [{ from: 'BLOCKED', to: 'ACTIVE', timestamp: LATER }] });
+        expect((await during(() => { row().status = 'ACTIVE'; }, REJECTED)).status).toBe('BLOCKED');
+      });
+
+      it('no other field of the platform is taken from POST or PUT; claims are', async () => {
+        const forged = { honestAssessment: 'F', blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
+        let seen;
+        await during(() => { seen = structuredClone(row()); }, { decision: APPROVE }, { ...forged, kycVerified: true });
+        for (const f of Object.keys(forged)) expect([f, seen[f]]).toEqual([f, undefined]);
+        expect(seen.kycVerified).toBe(true);
+        const stored = { status: 'UNDER_REVIEW', riskTier: 'CRITICAL', riskScore: 90, onboardingRiskAssessment: { decision: 'REVIEW' } };
+        put(stored);
+        await human('', 'PUT', { ...forged, bankVerified: true });
+        expect(row()).toEqual({ sellerId: 'SLR-D1', ...stored, bankVerified: true, updatedAt: expect.any(String) });
+      });
+
+      it('the event of a run that a person overruled says so, with the status that is stored', async () => {
+        const activate = () => human('/status', 'PATCH', { status: 'ACTIVE', reason: 'checked' });
+        const r = await during(activate, REJECTED);
+        expect(r.announced).toMatchObject({ decision: 'REJECT', status: 'ACTIVE', overruledBy: 'person' });
+        expect(r.announced.reasoning).toMatch(/^A person activated the seller during the run, so its REJECT was not applied\. too risky/);
+        for (const [work, script, decision, status] of [[activate, { decision: APPROVE }, 'APPROVE', 'ACTIVE'], [() => {}, REJECTED, 'REJECT', 'BLOCKED']]) {
+          state.tables.clear();
+          const { announced } = await during(work, script);
+          expect(announced).toMatchObject({ decision, status });
+          expect(announced).not.toHaveProperty('overruledBy');
+        }
+        state.tables.clear();
+        state.published = [];
+        vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async () => { await activate(); throw new Error('down'); });
+        await post({});
+        for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        expect(state.published[0]).toMatchObject({ type: 'agent:decision:error', status: 'ACTIVE' });
+      });
+    });
+
     it('an edit or another status does not lift it, only a person who activates the seller', async () => {
       for (const [path, method, body] of [['', 'PUT', { status: 'PENDING', blockedBefore: false }], ['/status', 'PATCH', { status: 'UNDER_REVIEW' }]]) {
         put({ status: 'BLOCKED' });
