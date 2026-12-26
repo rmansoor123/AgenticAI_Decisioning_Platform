@@ -1,0 +1,62 @@
+// backend/services/seller-risk/links/groups.js — the sellers around one seller, over strong links only (plan S2 Task 3). Pure but for the
+// `neighbours` function it is given. Whole steps are taken one after the other, so the order of the answers does not matter.
+import { byText, harmlessReasonOf, isKind, isText, orderedKinds, strengthOf } from './rules.js';
+
+export const MAX_STEPS = 3;
+/** The seller itself included. */
+export const MAX_SELLERS = 200;
+
+const STRENGTHS = ['strong', 'possible'];
+const unavailable = () => ({ status: 'unavailable', members: [], steps: 0, tooLarge: false, nearestBlocked: null });
+
+function isLink(row, asked) {
+  return asked.has(row?.from) && isText(row.sellerId) && STRENGTHS.includes(row.strength) && typeof row.blocked === 'boolean' && typeof row.simulated === 'boolean'
+    && Array.isArray(row.kinds) && row.kinds.length > 0 && Array.from(row.kinds).every(isKind)
+    // a strong link must be strong by its kinds: it is the only one that is followed
+    && (row.strength !== 'strong' || strengthOf(row.kinds) === 'strong');
+}
+
+/** The new sellers of one step. Of several ways to a seller the one from the smallest id is told. */
+function stepOf(rows, step, visited, simulated) {
+  const found = new Map();
+  for (const { from, sellerId, strength, kinds, blocked, simulated: world } of rows) {
+    if (strength !== 'strong' || world !== simulated || visited.has(sellerId)) continue;
+    const held = found.get(sellerId);
+    const via = !held || byText(from, held.from) < 0 ? { from, kinds } : { from: held.from, kinds: from === held.from ? [...held.kinds, ...kinds] : held.kinds };
+    found.set(sellerId, { ...via, blocked: blocked || Boolean(held?.blocked) });
+  }
+  return [...found].sort(([a], [b]) => byText(a, b))
+    .map(([sellerId, { from, kinds, blocked }]) => ({ sellerId, step, blocked, via: { sellerId: from, kinds: orderedKinds(kinds), reason: harmlessReasonOf(kinds) } }));
+}
+
+/**
+ * @param {object} input simulated: whether the seller is a simulated one (must be stated); neighbours(ids): the links of these sellers,
+ *   each as linksOf makes it plus `from`, the seller of `ids` it starts at. Possible links and the other world are passed over.
+ * @returns {Promise<{ status: 'done'|'unavailable', members: { sellerId, step, blocked, via: { sellerId, kinds, reason } }[], steps: number,
+ *   tooLarge: boolean, nearestBlocked: number|null }>} members without the seller itself; steps: the furthest step with a member, and at
+ *   MAX_STEPS the group may go on; tooLarge: members holds only the whole steps before the limit was passed; nearestBlocked: the step
+ *   of the nearest blocked seller, also in the step that was too large. Never rejects.
+ */
+export async function groupOf(input) {
+  const { sellerId, simulated, neighbours } = input ?? {};
+  if (!isText(sellerId) || typeof simulated !== 'boolean' || typeof neighbours !== 'function') return unavailable();
+  const visited = new Set([sellerId]);
+  const members = [];
+  let ids = [sellerId], steps = 0, tooLarge = false, nearestBlocked = null;
+  try {
+    while (ids.length > 0 && steps < MAX_STEPS) {
+      const answer = await neighbours([...ids]);
+      const asked = new Set(ids);
+      if (!Array.isArray(answer) || !Array.from(answer).every(r => isLink(r, asked))) return unavailable();
+      const next = stepOf(answer, steps + 1, visited, simulated);
+      if (next.some(m => m.blocked)) nearestBlocked ??= steps + 1;
+      tooLarge = visited.size + next.length > MAX_SELLERS;
+      if (tooLarge || next.length === 0) break;
+      steps++;
+      members.push(...next);
+      ids = next.map(m => m.sellerId);
+      ids.forEach(id => visited.add(id));
+    }
+  } catch { return unavailable(); }
+  return { status: 'done', members, steps, tooLarge, nearestBlocked };
+}
