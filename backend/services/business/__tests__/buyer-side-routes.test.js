@@ -510,7 +510,10 @@ describe('review: returns beside the order on record', () => {
     order(); earlier({ orderId: 'ord-1', refundAmount: 1 });
     expect((await giveBack()).row).toMatchObject({ status: 'UNDER_INVESTIGATION', riskFactors: [] });
     table('returns').clear();
-    for (const body of [{ orderId: 'ord-1' }, { buyerId: 'buy-1' }, { sellerId: 'slr-1' }]) expect((await giveBack(body)).row, JSON.stringify(body)).toMatchObject({ status: 'UNDER_INVESTIGATION', riskFactors: [] });
+    for (const body of [{ orderId: 'ord-1' }, { buyerId: 'buy-1' }, { sellerId: 'slr-1' }]) {
+      table('returns').clear();
+      expect((await giveBack(body)).row, JSON.stringify(body)).toMatchObject({ status: 'UNDER_INVESTIGATION', riskFactors: [] });
+    }
   });
 
   it('B-9 two approved payments under one number, or two sellers, give no order', async () => {
@@ -537,6 +540,10 @@ describe('review: what may restrict a buyer', () => {
     const r = await check();
     expect([r.row.status, r.row.riskAssessment.decision]).toEqual(['FLAG', 'FLAG']);
     expect(r.row.riskAssessment.reasoning).toMatch(/disputed or charged back/);
+  });
+  it('B-2 nor one whose purchase without a number is marked as charged back', async () => {
+    purchase({ transactionId: undefined, chargedBack: true });
+    expect((await check()).row.status).toBe('FLAG');
   });
   it('B-2 nor one whose only purchase was charged back in a row of its own', async () => {
     purchase({ transactionId: 'TXN-A', orderId: 'ORD-1' }); purchase({ type: 'CHARGEBACK', orderId: 'ORD-1' });
@@ -593,7 +600,10 @@ describe('review: what is said about the seller', () => {
   const payout = (h, id = `P${h}`) => table('payouts').set(id, { payoutId: id, sellerId: 'SLR-1', createdAt: ago(h) });
   it('B-6 invented returns after a payout give the seller no event; the case tells a person that nobody checked who filed them', async () => {
     payout(5); payout(6); state.script.plan = [{ tool: 'check_payout_return_timing', params: {} }];
-    for (let i = 0; i < 6; i++) await giveBack({ orderId: `INVENTED-${i}`, buyerId: `X-${i}` });
+    for (let i = 0; i < 6; i++) {
+      const { row } = await giveBack({ orderId: `INVENTED-${i}`, buyerId: `X-${i}` });
+      if (i === 1) expect(row.riskAssessment.pattern).toBeNull();   // two returns are no pattern
+    }
     const r = await giveBack({ orderId: 'INVENTED-7' });
     expect([state.risk, state.learned.filter(e => e.sellerId === 'SLR-1')]).toEqual([[], []]);
     expect(r.cases[0].pattern).toMatch(/^7 returns .*48 hours after a payout.*who filed them was not checked/);

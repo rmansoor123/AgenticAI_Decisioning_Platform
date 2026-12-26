@@ -58,7 +58,7 @@ export async function readOrderBook(db) {
     const [refunded, all, paid] = [sum(earlier.filter(isGranted)), sum(earlier), cents(order.amount)];
     const readable = earlier.every(r => refundOf(r) !== null);
     // with another open return on the order nobody knows yet what is left
-    const within = !isAmount(refundAmount) ? null : cents(refundAmount) + refunded > paid ? false : readable && !contested && cents(refundAmount) + all <= paid ? true : null;
+    const within = !isAmount(refundAmount) ? null : cents(refundAmount) + refunded > paid ? false : readable && cents(refundAmount) + all <= paid ? true : null;
     return { ...base, order: contested ? 'contested' : 'known', amountPaid: order.amount, refundedBefore: refunded / 100, withinAmountPaid: within, sameBuyer: compareIds(order.buyerId, buyerId), sameSeller: compareIds(order.sellerId, sellerId) };
   };
 }

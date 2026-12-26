@@ -311,7 +311,7 @@ const cents = (v) => Math.round(v * 100);
 const isGiven = (v) => v !== undefined && v !== null;
 /** Cents of an amount that was already refunded. What is no number could be any amount, so nothing more is refunded. */
 function refundedCents(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RequestError('The amount of an earlier refund cannot be read, so nothing can be refunded', 409);
+  if (!Number.isFinite(value) || value < 0) throw new RequestError('The amount of an earlier refund cannot be read, so nothing can be refunded', 409);
   return cents(value);
 }
 const currencyWord = (v) => String(v).trim().toUpperCase();
