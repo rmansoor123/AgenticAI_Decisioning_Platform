@@ -65,6 +65,30 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
     expect(ask('SELECT data->? FROM sellers', ['linkAssessment'])).toEqual([REFUSED, 0]);
     for (const parts of [['link', 'Assessment'], ['review', 'Priority']]) expect(ask('SELECT data->(?||?) FROM sellers', parts)).toEqual([REFUSED, 0]);
   });
+  it('reviewPriority put together from pieces by a function, an operator or an array', () => {
+    for (const sql of [
+      "SELECT data->(left('review',6)||'Priority') FROM sellers", "SELECT data->(nullif('review','')||'Priority') FROM sellers", "SELECT data->(rpad('review',6)||'Priority') FROM sellers",
+      "SELECT data->replace('review,Priority',',','') FROM sellers", "SELECT data->regexp_replace('review,Priority',',','') FROM sellers", "SELECT data->translate('review,Priority',',','') FROM sellers",
+      "SELECT data->(('{review,Priority}'::text[])[1]||('{review,Priority}'::text[])[2]) FROM sellers",
+      'SELECT data->concat($$review$$,$$Priority$$) FROM sellers', 'SELECT data->concat($a$review$a$,$b$Priority$b$) FROM sellers', "SELECT data->concat('review',$$Priority$$) FROM sellers",
+    ]) expect([sql, ...ask(sql)]).toEqual([sql, REFUSED, 0]);
+    for (const text of ['review,Priority', 'link,Assessment']) expect(ask('SELECT data->replace(?,?,?) FROM sellers', [text, ',', ''])).toEqual([REFUSED, 0]);
+  });
+  it('a query or a parameter that is too long, before any pattern; the longest is still answered fast', () => {
+    const TOO_LONG = { success: false, error: 'The query or one of its parameters is longer than 20000 characters' };
+    const sized = (n) => `SELECT '${'x'.repeat(n - 9)}'`;
+    expect(ask(sized(20_000))[1]).toBe(1);
+    expect(ask(sized(20_001))).toEqual([TOO_LONG, 0]);
+    expect(ask(`SELECT 1${' '.repeat(100_000)}`)).toEqual([TOO_LONG, 0]);
+    expect(ask('SELECT ?, ?', ['a', 'x'.repeat(20_000)])[1]).toBe(1);
+    expect(ask('SELECT ?, ?', ['a', 'x'.repeat(20_001)])).toEqual([TOO_LONG, 0]);
+    const start = performance.now();
+    for (const piece of ['r/*', ' ', "'", '--', '/*', '$a$', '$', 'review,', "||'r"]) {
+      const text = `SELECT 1 ${piece.repeat(20_000)}`.slice(0, 19_999);
+      ask(`${text}x`); ask('SELECT ?', [text]);
+    }
+    expect(performance.now() - start).toBeLessThan(20_000); // without the limit one of them alone took seconds
+  });
   it('and by the answer, at once or later', async () => {
     for (const row of [{ t: JSON.stringify(ROW) }, { all: [ROW] }, { key: 'linkAssessment', value: {} }, { value: { version: 'seller-links-v1' } }, { key: 'reviewPriority', value: {} }, { value: { version: 'seller-priority-v1' } }, { v: `slk_${'a'.repeat(32)}` }]) {
       state.raw = () => [{ n: 1 }, row];
@@ -75,7 +99,8 @@ describe('the SQL tool of the agents refuses what is recorded only', () => {
   });
   it('other queries go through as before', () => {
     for (const sql of ['SELECT * FROM sellers', "SELECT seller_id FROM sellers WHERE data->>'riskTier' = 'HIGH' -- a comment", "SELECT data->>'onboardingRiskAssessment' FROM sellers", "SELECT * FROM risk_events WHERE t ~ '\\d+'", 'SELECT char_length(x) FROM listings /* links */', "SELECT data->>'priority' FROM cases WHERE data->>'status' = 'IN_REVIEW' ORDER BY data->>'priority'",
-      'SELECT needs_review, priority FROM cases', 'SELECT id FROM cases ORDER BY needs_review , priority', "SELECT id FROM cases WHERE kind IN ('review', 'priority')", 'SELECT id, review /* open, or not */, priority FROM cases', 'SELECT concat(first, last), needs_review, priority FROM cases']) {
+      'SELECT needs_review, priority FROM cases', 'SELECT id FROM cases ORDER BY needs_review , priority', "SELECT id FROM cases WHERE kind IN ('review', 'priority')", 'SELECT id, review /* open, or not */, priority FROM cases', 'SELECT concat(first, last), needs_review, priority FROM cases',
+      "SELECT first || ' ' || last AS name, needs_review, priority FROM cases"]) {
       const [r, calls] = ask(sql);
       expect([sql, r.success, r.rowCount, r.sql, calls]).toEqual([sql, true, 1, `${sql} LIMIT 500`, 1]);
     }
