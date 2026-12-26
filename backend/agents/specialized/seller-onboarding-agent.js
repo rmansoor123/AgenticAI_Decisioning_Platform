@@ -44,6 +44,15 @@ import { createGraphTools } from '../tools/graph-tools.js';
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
 
+/**
+ * `provenance` of a tool result (what the provider itself answered) is for the honest assessment only. Not
+ * enumerable: no prompt, log, trace, event or API answer that takes a whole result or evidence entry carries it.
+ */
+function withHiddenProvenance(target, provenance) {
+  if (target && provenance) Object.defineProperty(target, 'provenance', { value: provenance, enumerable: false, configurable: true });
+  return target;
+}
+
 export class SellerOnboardingAgent extends BaseAgent {
   constructor() {
     super({
@@ -905,16 +914,22 @@ export class SellerOnboardingAgent extends BaseAgent {
     };
   }
 
+  // Override act: from here on the provenance of a result is hidden from everything that takes the whole result
+  async act(action) {
+    const result = await super.act(action);
+    return withHiddenProvenance(result, result?.provenance);
+  }
+
   // Override observe to generate onboarding decision
   async observe(actions, context) {
     // Ensure actions is always an array
     const safeActions = Array.isArray(actions) ? actions : [];
-    const evidence = safeActions.map(a => ({
+    const evidence = safeActions.map(a => withHiddenProvenance({
       source: a.action.type,
       data: a.result?.data,
       success: a.result?.success !== false,
       timestamp: new Date().toISOString()
-    }));
+    }, a.result?.provenance));
 
     // Analyze evidence (pass sellerData to include ID verification results)
     const riskFactors = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);

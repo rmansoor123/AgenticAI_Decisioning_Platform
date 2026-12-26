@@ -135,7 +135,8 @@ describe('sanctions, with the real tool on an invented list', () => {
 
   it('a list that was never loaded says "clear"; the check says unknown', async () => {
     const r = await free.screenWatchlistFree({ name: 'Ann Example', country: 'GB' });
-    expect(r.data).toMatchObject({ sanctionsMatch: false, source: 'ofac-local', list: { size: null, downloadedAt: null } });
+    expect(r.data).toMatchObject({ sanctionsMatch: false, source: 'ofac-local' });
+    expect(r.provenance.list).toEqual({ size: null, downloadedAt: null });
     expect(getOFACStatus().initialized).toBe(false);
     expect(of('sanctions', r, CONTEXT)).toBe('unknown/none/unavailable');
   });
@@ -153,15 +154,16 @@ describe('sanctions, with the real tool on an invented list', () => {
     expect(await text('Ann Example', 'Zoran Maldovic')).toBe('contradicted/public_list/list_match');
   });
   it('the limits 0.85 and 0.95', async () => {
-    const base = (await free.screenWatchlistFree({ name: 'Ann Example', businessName: 'Bluebird Trading Ltd' })).data;
-    const at = (score) => of('sanctions', { success: true, data: { ...base, sanctionsMatch: true, matches: [{ score: 0.85 }, { score }] } });
+    const { data: base, provenance } = await free.screenWatchlistFree({ name: 'Ann Example', businessName: 'Bluebird Trading Ltd' });
+    const at = (score) => of('sanctions', { success: true, data: { ...base, sanctionsMatch: true, matches: [{ score: 0.85 }, { score }] }, provenance });
     expect([at(0.85), at(0.949), at(0.95), at(1)]).toEqual(['unknown/none/weak_match', 'unknown/none/weak_match', 'contradicted/public_list/list_match', 'contradicted/public_list/list_match']);
     for (const odd of [undefined, null, '0.96', 1.2, NaN]) expect(at(odd)).toBe('unknown/none/unavailable');
-    for (const over of [{ sanctionsMatch: true }, { matches: [{ score: 0.9 }] }, { sanctionsMatch: null }, { latinTopScore: undefined }]) expect(of('sanctions', { success: true, data: { ...base, ...over } })).toBe('unknown/none/unavailable');
+    for (const over of [{ sanctionsMatch: true }, { matches: [{ score: 0.9 }] }, { sanctionsMatch: null }]) expect(of('sanctions', { success: true, data: { ...base, ...over }, provenance })).toBe('unknown/none/unavailable');
   });
   it('accents count as Latin and do not hide a match; another script is not supported', async () => {
     expect(await text('José Peñalva')).toBe('contradicted/public_list/list_match');
     expect(await text('Łukasz Øberg-Weiß', 'Café “Blå” – Bar')).toBe('confirmed/public_list/not_listed');
+    for (const [name, company] of [['Əli Məmmədov', 'Oʻzbek Savdo'], ['Ann Example', 'Bluebird®'], ['Ann Example', 'Bluebird €']]) expect([name, company, await text(name, company)]).toEqual([name, company, 'confirmed/public_list/not_listed']);
     for (const name of ['Зоран Малдович', '山田太郎', 'محمد', 'Zoran Mаldovic Example Person'])  expect([name, await text(name)]).toEqual([name, expect.stringMatching(/^unknown/)]);
     expect(await text('山田太郎')).toBe('unknown/none/not_supported');
     expect(await text('Ann Example', '山田商店')).toBe('unknown/none/not_supported');
@@ -186,7 +188,7 @@ describe('sanctions, with the real tool on an invented list', () => {
       expect(await screen('Zoran Maldovic')).toMatchObject({ reason: 'list_match', facts: { listLoaded: false } });
     } finally { vi.useRealTimers(); }
     const r = await free.screenWatchlistFree({ name: 'Ann Example' });
-    for (const downloadedAt of [null, 'yesterday', '2999-01-01T00:00:00.000Z']) expect(of('sanctions', { success: true, data: { ...r.data, list: { ...r.data.list, downloadedAt } } })).toBe('unknown/none/unavailable');
+    for (const downloadedAt of [null, 'yesterday', '2999-01-01T00:00:00.000Z']) expect(of('sanctions', { success: true, data: r.data, provenance: { ...r.provenance, list: { ...r.provenance.list, downloadedAt } } })).toBe('unknown/none/unavailable');
   });
 });
 
@@ -300,22 +302,24 @@ describe('property: nothing random, hashed, claimed or format-only is ever confi
   // the most favourable data for every check at once
   const answered = { proxy: false, hosting: false, abuseConfidenceScore: 0, isTor: false, usageType: 'Fixed Line ISP', deliverable: true, disposable: false, suspicious: false, reputation: 'high', deliverability: 'DELIVERABLE',
     appears: 0, frequency: 0, companyNumber: '00102498', jurisdiction: 'gb', status: 'Active', inactive: false, country: 'gb', road: 'High Street', houseNumber: '1', type: 'house' };
-  const good = { verified: true, isRegistered: true, status: 'ACTIVE', registrationNumber: '00102498', country: 'GB', name: 'Ann Example', businessName: 'Bluebird Ltd', sanctionsMatch: false, matches: [], latinTopScore: 0,
-    list: { size: 19635, downloadedAt: '2026-12-25T11:00:00.000Z' }, isBlocked: false, stopForumSpam: { appears: false, frequency: 0 }, ownershipMatch: true, creditScore: 800, isValid: true, isDeliverable: true, isDisposable: false,
+  const good = { verified: true, isRegistered: true, status: 'ACTIVE', registrationNumber: '00102498', country: 'GB', name: 'Ann Example', businessName: 'Bluebird Ltd', sanctionsMatch: false, matches: [],
+    isBlocked: false, stopForumSpam: { appears: false, frequency: 0 }, ownershipMatch: true, creditScore: 800, isValid: true, isDeliverable: true, isDisposable: false,
     suspicious: false, riskScore: 0, riskLevel: 'LOW', isProxy: false, isVpn: false, isTor: false, isDatacenter: false, riskIndicators: [], documentNumber: 'A12345678', formatCheck: { valid: true }, routingNumber: '021000021',
-    accountNumber: '1234****', routingValidation: { checksumValid: true }, confidence: 0.99, verifiedAt: AT, screenedAt: AT, asAnswered: answered };
+    accountNumber: '1234****', routingValidation: { checksumValid: true }, confidence: 0.99, verifiedAt: AT, screenedAt: AT };
+  const list = { size: 19635, downloadedAt: '2026-12-25T11:00:00.000Z' };
+  const provenance = { asAnswered: answered, list, latinTopScore: 0 };
   const sources = [...Object.keys(SOURCES), undefined, null, '', 'onfido', 'IP-API', 'ip-api ', 'constructor', '__proto__', 7, ['ip-api'], {}];
   const valid = (r, check) => { expect(r.check).toBe(check); expect(Object.isFrozen(r)).toBe(true); expect(JSON.stringify(r)).not.toMatch(/00102498|A12345678|021000021|1234\*|Ann|Bluebird|High|\d{5}/); };
 
   it('over every check and source, with the best possible data', () => {
     const confirmed = {};
     for (const check of CHECKS) for (const source of sources) {
-      const r = fromToolResult(check, { success: true, data: { ...good, source } }, CONTEXT);
+      const r = fromToolResult(check, { success: true, data: { ...good, source }, provenance }, CONTEXT);
       valid(r, check);
       if (r.outcome === 'confirmed') (confirmed[check] ??= []).push(source);
-      expect(of(check, { success: true, data: { ...good, source, simulated: true } }, CONTEXT)).not.toMatch(/^confirmed/);
-      expect(of(check, { success: false, data: { ...good, source } }, CONTEXT)).toMatch(/^unknown/);
-      expect(of(check, { data: { ...good, source } }, CONTEXT)).toMatch(/^unknown/);
+      expect(of(check, { success: true, data: { ...good, source, simulated: true }, provenance }, CONTEXT)).not.toMatch(/^confirmed/);
+      expect(of(check, { success: false, data: { ...good, source }, provenance }, CONTEXT)).toMatch(/^unknown/);
+      expect(of(check, { data: { ...good, source }, provenance }, CONTEXT)).toMatch(/^unknown/);
     }
     for (const list of [...Object.values(confirmed), ...Object.values(CAN)]) list.sort();
     expect(confirmed).toEqual(CAN);
@@ -324,82 +328,51 @@ describe('property: nothing random, hashed, claimed or format-only is ever confi
   it('over odd values in every field: no exception, no leak, no wrong confirmation', () => {
     const odd = [undefined, null, '', 'false', 'true', 0, 1, -1, NaN, Infinity, true, false, [], {}, [null], '123456789', { valueOf: 1 }, 10n, new Date(NaN)];
     for (const check of CHECKS) for (const source of Object.keys(SOURCES)) for (const key of Object.keys(good)) for (const v of odd) {
-      const r = fromToolResult(check, { success: true, data: { ...good, source, [key]: v } }, CONTEXT);
+      const r = fromToolResult(check, { success: true, data: { ...good, source, [key]: v }, provenance }, CONTEXT);
       valid(r, check);
       if (r.outcome === 'confirmed') expect(CAN[check]).toContain(source);
     }
     for (const check of CHECKS) for (const source of Object.keys(SOURCES)) for (const key of Object.keys(answered)) for (const v of odd) {
-      const r = fromToolResult(check, { success: true, data: { ...good, source, asAnswered: { ...answered, [key]: v } } }, CONTEXT);
+      const r = fromToolResult(check, { success: true, data: { ...good, source }, provenance: { ...provenance, asAnswered: { ...answered, [key]: v } } }, CONTEXT);
       valid(r, check);
       if (r.outcome === 'confirmed') expect(CAN[check]).toContain(source);
     }
   });
 
   it('a missing value never confirms where the check depends on it', () => {
-    const needs = { 'ofac-local': ['name', 'sanctionsMatch', 'matches', 'latinTopScore', 'list', 'screenedAt'] };
+    const needs = { 'ofac-local': ['name', 'sanctionsMatch', 'matches', 'screenedAt'] };
     const answers = { stopforumspam: ['appears', 'frequency'], 'ip-api': ['proxy', 'hosting'], abuseipdb: ['abuseConfidenceScore', 'isTor', 'usageType'], emailrep: ['deliverable', 'disposable', 'suspicious', 'reputation'],
       abstractapi: ['deliverability', 'disposable'], opencorporates: ['companyNumber', 'jurisdiction', 'status'], nominatim: ['country'] };
     expect([...Object.keys(needs), ...Object.keys(answers)].sort()).toEqual(Object.values(CAN).flat().sort());
     for (const check of Object.keys(CAN)) for (const source of CAN[check]) for (const v of [null, undefined]) {
-      for (const key of answers[source] ?? []) expect(of(check, { success: true, data: { ...good, source, asAnswered: { ...answered, [key]: v } } }, CONTEXT)).toBe('unknown/none/not_answered');
-      if (answers[source]) expect(of(check, { success: true, data: { ...good, source, asAnswered: v } }, CONTEXT)).toBe('unknown/none/not_answered');
-      expect(of(check, { success: true, data: { ...good, source, verifiedAt: v, screenedAt: v } }, CONTEXT)).toMatch(/^unknown/);
+      for (const key of answers[source] ?? []) expect(of(check, { success: true, data: { ...good, source }, provenance: { ...provenance, asAnswered: { ...answered, [key]: v } } }, CONTEXT)).toBe('unknown/none/not_answered');
+      if (answers[source]) expect(of(check, { success: true, data: { ...good, source }, provenance: { ...provenance, asAnswered: v } }, CONTEXT)).toBe('unknown/none/not_answered');
+      expect(of(check, { success: true, data: { ...good, source, verifiedAt: v, screenedAt: v }, provenance }, CONTEXT)).toMatch(/^unknown/);
     }
     for (const check of ['sanctions']) for (const source of CAN[check]) for (const key of needs[source]) for (const v of [null, undefined])
-      expect(of(check, { success: true, data: { ...good, source, [key]: v } }, CONTEXT)).toMatch(/^unknown/);
+      expect(of(check, { success: true, data: { ...good, source, [key]: v }, provenance }, CONTEXT)).toMatch(/^unknown/);
+  });
+
+  it('a missing, forged or unreadable provenance never confirms', () => {
+    const boom = () => { throw new Error('secret 123456789'); };
+    for (const check of CHECKS) for (const source of Object.keys(SOURCES)) {
+      const data = { ...good, source };
+      for (const given of [undefined, null, 5, 'x', [], {}, { list }, { latinTopScore: 0 }, { get asAnswered() { return boom(); }, get list() { return boom(); } }]) expect(of(check, { success: true, data, provenance: given }, CONTEXT)).toMatch(/^(unknown|contradicted\/format)/);
+      expect(of(check, { success: true, data, get provenance() { return boom(); } }, CONTEXT)).toMatch(/^(unknown|contradicted\/format)/);
+      // what stands in `data` does not count as an answer
+      expect(of(check, { success: true, data: { ...data, ...provenance } }, CONTEXT)).toMatch(/^(unknown|contradicted\/format)/);
+    }
   });
 
   it('odd results, getters that throw or change their answer', () => {
     const boom = () => { throw new Error('secret 123456789'); };
     let reads = 0;
-    const odd = [undefined, null, 0, '', 'ok', true, [], {}, () => 1, Promise.resolve(1), { success: true }, { success: true, data: null }, { success: true, data: 'x' }, { success: true, data: [] }, { success: 'true', data: good },
+    const odd = [undefined, null, 0, '', 'ok', true, [], {}, () => 1, Promise.resolve(1), { success: true }, { success: true, data: null }, { success: true, data: 'x' }, { success: true, data: [] }, { success: 'true', data: good, provenance },
       { get success() { return boom(); } }, { success: true, get data() { return boom(); } }, new Proxy({}, { get: boom, ownKeys: boom, getOwnPropertyDescriptor: boom }),
-      ...Object.keys(good).map(k => ({ success: true, data: Object.defineProperty({ ...good, source: 'ip-api' }, k, { enumerable: true, get: boom }) }))];
+      ...Object.keys(good).map(k => ({ success: true, data: Object.defineProperty({ ...good, source: 'ip-api' }, k, { enumerable: true, get: boom }), provenance }))];
     for (const check of CHECKS) for (const r of odd) expect(of(check, r, CONTEXT)).toMatch(/^unknown/);
-    for (const check of CHECKS) expect(of(check, { success: true, data: { ...good, get source() { return reads++ % 2 ? 'ip-api' : 'simulation'; } } }, CONTEXT)).not.toMatch(/^confirmed/), reads = 0;
+    for (const check of CHECKS) expect(of(check, { success: true, data: { ...good, get source() { return reads++ % 2 ? 'ip-api' : 'simulation'; } }, provenance }, CONTEXT)).not.toMatch(/^confirmed/), reads = 0;
     for (const [check, source] of [['address', 'nominatim'], ['business', 'opencorporates']]) for (const c of [{ get request() { return boom(); } }, null, 5, { request: 'x' }, { request: { registrationNumber: 1, country: 2 } }])
-      expect(of(check, { success: true, data: { ...good, source } }, c)).toBe('unknown/none/not_provided');
-  });
-});
-
-describe('the fields that the present decision reads', () => {
-  const time = expect.any(String);
-  const without = ({ success, data }) => { const { asAnswered: _a, list: _l, latinTopScore: _t, ...rest } = data; return { success, data: rest }; };
-
-  it('are what they were, gaps filled as before', async () => {
-    answers = { 'ip-api.com': { status: 'success' } };
-    expect(without(await free.checkIpReputationFree('203.0.113.7'))).toEqual({ success: true, data: { ipAddress: '203.0.113.7', riskScore: 0, riskLevel: 'LOW', isVpn: false, isProxy: false, isTor: false, isDatacenter: false,
-      location: { country: undefined, countryName: undefined, city: undefined, region: undefined, lat: undefined, lon: undefined, isHighRiskCountry: false }, asn: { number: '', organization: undefined, isHighRisk: false }, isMobile: false, checkedAt: time, source: 'ip-api' } });
-    vi.stubEnv('ABUSEIPDB_API_KEY', 'k');
-    answers = { 'api.abuseipdb.com': { data: {} } };
-    expect(without(await free.checkIpReputationFree('203.0.113.7'))).toEqual({ success: true, data: { ipAddress: '203.0.113.7', riskScore: 0, riskLevel: 'LOW', isVpn: false, isProxy: false, isTor: false, isDatacenter: false,
-      location: { isHighRiskCountry: false }, asn: { number: 'AS', isHighRisk: false }, abuseHistory: { reports: 0, lastReported: null }, checkedAt: time, source: 'abuseipdb' } });
-    vi.stubEnv('ABSTRACT_EMAIL_API_KEY', 'k');
-    answers = { 'emailvalidation.abstractapi.com': { email: 'x' } };
-    const mail = { email: 'a@example.com', isDisposable: false, isFreeProvider: false, isBusinessEmail: true, isCatchAll: false, verifiedAt: time };
-    expect(without(await free.verifyEmailFree('a@example.com'))).toEqual({ success: true, data: { ...mail, isValid: false, isDeliverable: false, hasValidMx: false, domain: { name: 'example.com' }, riskScore: 30, riskLevel: 'MEDIUM', source: 'abstractapi' } });
-    vi.stubEnv('EMAILREP_API_KEY', 'k');
-    answers = { 'emailrep.io': { email: 'x' } };
-    expect(without(await free.verifyEmailFree('a@example.com'))).toEqual({ success: true, data: { ...mail, isValid: true, isDeliverable: true, hasValidMx: true, domain: { name: 'example.com', isNew: false }, riskScore: 25, riskLevel: 'LOW', source: 'emailrep' } });
-    answers = { 'api.stopforumspam.org': { success: 1, email: {} } };
-    expect(without(await free.checkFraudDatabasesFree({ email: 'scammer@fake.net', businessName: 'A' }))).toEqual({ success: true, data: { email: 'scammer@fake.net', businessName: 'A', isBlocked: false, isHighRisk: true, riskScore: 0,
-      stopForumSpam: { appears: false, frequency: 0, lastSeen: null }, consortiumData: {}, checkedAt: time, source: 'stopforumspam' } });
-    vi.stubEnv('OPENCORPORATES_API_KEY', 'k');
-    const asked = { businessName: 'A', registrationNumber: '1', country: 'GB', businessCategory: 'TOYS' };
-    answers = { 'api.opencorporates.com': { results: { companies: [{ company: { name: 'A LTD' } }] } } };
-    expect(without(await free.verifyBusinessFree(asked))).toEqual({ success: true, data: { ...asked, businessName: 'A LTD', isRegistered: true, registrationDate: null, businessAge: null, status: 'ACTIVE', legalEntityType: 'UNKNOWN', verifiedAt: time, source: 'opencorporates' } });
-    answers = { 'api.opencorporates.com': { error: 'x' } };
-    expect(without(await free.verifyBusinessFree(asked))).toEqual({ success: true, data: { ...asked, isRegistered: false, status: 'NOT_FOUND', verifiedAt: time, source: 'opencorporates' } });
-    const place = { address: 'x', country: 'GB', addressType: 'HOME' };
-    answers = { 'nominatim.openstreetmap.org': [{ lat: '1', lon: '2', display_name: 'X' }] };
-    expect(without(await findAddress(place))).toEqual({ success: true, data: { ...place, verified: true, verificationMethod: 'GEOCODING', formattedAddress: 'X', location: { lat: 1, lon: 2 }, riskIndicators: ['INCOMPLETE_ADDRESS'], verifiedAt: time, source: 'nominatim' } });
-    answers = { 'nominatim.openstreetmap.org': { error: 'x' } };
-    expect(without(await findAddress(place))).toEqual({ success: true, data: { ...place, verified: false, verificationMethod: 'GEOCODING', riskIndicators: ['ADDRESS_NOT_FOUND'], verifiedAt: time, source: 'nominatim' } });
-    const who = { name: 'Zoran Maldovic', businessName: 'Bluebird Ltd', country: 'GB' };
-    expect(without(await free.screenWatchlistFree(who))).toEqual({ success: true, data: { ...who, sanctionsMatch: true, pepMatch: false, watchlistMatch: true,
-      matches: [{ name: 'ZORAN MALDOVIC', score: 1, sdnType: 'Individual', programs: ['X'], listSource: 'OFAC SDN' }], screenedAt: time, source: 'ofac-local' } });
-  });
-  it('the present decision does not read the new ones', () => {
-    expect(readFileSync(new URL('../../../agents/specialized/seller-onboarding-agent.js', import.meta.url), 'utf8')).not.toMatch(/asAnswered|latinTopScore|data\??\.list\b/);
+      expect(of(check, { success: true, data: { ...good, source }, provenance }, c)).toBe('unknown/none/not_provided');
   });
 });

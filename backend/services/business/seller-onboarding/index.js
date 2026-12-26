@@ -624,7 +624,9 @@ router.post('/tools/execute', async (req, res) => {
     }
 
     // Execute the tool handler
+    // provenance is for the honest assessment inside the platform only
     const result = await tool.handler(params || {});
+    if (result?.provenance) delete result.provenance;
     res.json({ success: true, toolName, result });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

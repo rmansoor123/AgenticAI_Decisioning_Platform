@@ -1,7 +1,7 @@
 // backend/services/seller-risk/checks/from-tool-result.js — turns a result of the present onboarding tools into a check result
 // (plan S1 Task 1). Pure. A source confirms only through a reader below, for its own check; everything else is unknown. The tools fill
-// gaps with friendly values or with the seller's own input, so a reader uses `asAnswered`: what the provider itself returned, null for
-// what it left out. Risk scores that mix in the country or a made-up list are not read.
+// gaps with friendly values or with the seller's own input, so a reader uses the `provenance` beside `data`: what the provider itself
+// returned, null for what it left out. Risk scores that mix in the country or a made-up list are not read.
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { toPlainLatin } from '../../../agents/tools/free-apis.js';
 import { CHECKS, checkResult, unknownResult } from './result.js';
@@ -51,15 +51,15 @@ function listIsGood(list, screenedAt) {
   const age = Date.parse(screenedAt) - Date.parse(list.downloadedAt);
   return age >= 0 && age <= LIST_MAX_AGE_MS;
 }
-function ofac(d) {
-  if (!Array.isArray(d.matches) || !isBool(d.sanctionsMatch) || d.sanctionsMatch !== d.matches.length > 0 || typeof d.latinTopScore !== 'number') return unavailable();
-  const scores = [...d.matches.map(m => m?.score), d.latinTopScore];
+function ofac(d, { provenance: { list, latinTopScore } }) {
+  if (!Array.isArray(d.matches) || !isBool(d.sanctionsMatch) || d.sanctionsMatch !== d.matches.length > 0 || typeof latinTopScore !== 'number') return unavailable();
+  const scores = [...d.matches.map(m => m?.score), latinTopScore];
   if (!scores.every(s => typeof s === 'number' && s >= 0 && s <= 1)) return unavailable();
   const topScore = Math.round(scores.reduce((a, b) => Math.max(a, b)) * 1000) / 1000;
   const person = toPlainLatin(d.name), business = toPlainLatin(d.businessName);
   // a company name in the field for the person: nobody was screened
   const personScreened = isText(d.name) && (person === null || bare(person) !== bare(business));
-  const facts = { personScreened, listLoaded: listIsGood(d.list, d.screenedAt), topScore };
+  const facts = { personScreened, listLoaded: listIsGood(list, d.screenedAt), topScore };
   // a strong match stays one on an old list too: the name is on it, and a person has to look
   if (topScore >= MATCH_SCORE) return contradicted('public_list', 'list_match', facts);
   if (!facts.listLoaded) return unavailable(facts);
@@ -71,7 +71,7 @@ function ofac(d) {
 }
 
 /** Only the answer of the public list; it covers the e-mail address only. */
-function stopForumSpam({ asAnswered: a }) {
+function stopForumSpam(_d, { provenance: { asAnswered: a } }) {
   if (a?.appears === 1) return contradicted('public_list', 'list_match', { emailListed: true });
   if (missing(a?.appears, a?.frequency)) return notAnswered();
   return a.appears === 0 && a.frequency === 0 ? confirmed('public_list', 'not_listed', { emailListed: false }) : unavailable();
@@ -84,9 +84,9 @@ function network(anonymous, hosting) {
   if (missing(anonymous, hosting)) return notAnswered();
   return anonymous === false && hosting === false ? confirmed('provider', 'no_anonymous_network') : unavailable();
 }
-const ipApi = ({ asAnswered: a }) => network(a?.proxy, a?.hosting);
+const ipApi = (_d, { provenance: { asAnswered: a } }) => network(a?.proxy, a?.hosting);
 /** 30 is where the tool itself starts to call the address risky. */
-function abuseIpDb({ asAnswered: a }) {
+function abuseIpDb(_d, { provenance: { asAnswered: a } }) {
   const score = a?.abuseConfidenceScore;
   if (typeof score === 'number' && score > 30 && score <= 100) return contradicted('provider', 'abuse_reports');
   const found = network(a?.isTor, isText(a?.usageType) ? /data center|hosting/i.test(a.usageType) : null);
@@ -95,7 +95,7 @@ function abuseIpDb({ asAnswered: a }) {
   return typeof score === 'number' && score >= 0 && score <= 100 ? found : unavailable();
 }
 
-function emailRep({ asAnswered: a }) {
+function emailRep(_d, { provenance: { asAnswered: a } }) {
   if (a?.disposable === true) return contradicted('provider', 'disposable');
   if (a?.deliverable === false) return contradicted('provider', 'undeliverable');
   if (a?.suspicious === true) return contradicted('provider', 'suspicious');
@@ -103,7 +103,7 @@ function emailRep({ asAnswered: a }) {
   // "none" is an address nobody has seen before: new, not bad
   return a.disposable === false && a.deliverable === true && a.suspicious === false && isText(a.reputation) && a.reputation !== 'none' ? confirmed('provider', 'deliverable') : unavailable();
 }
-function abstractApi({ asAnswered: a }) {
+function abstractApi(_d, { provenance: { asAnswered: a } }) {
   if (a?.disposable === true) return contradicted('provider', 'disposable');
   if (a?.deliverability === 'UNDELIVERABLE') return contradicted('provider', 'undeliverable');
   if (missing(a?.disposable, a?.deliverability)) return notAnswered();
@@ -114,7 +114,7 @@ const ACTIVE = ['ACTIVE', 'GOOD STANDING', 'REGISTERED', 'LIVE'];
 const INACTIVE = /\b(INACTIVE|DISSOLVED|LIQUIDAT\w*|STRUCK OFF|CANCELL?ED|REVOKED|SUSPENDED|TERMINATED|DEREGISTERED|CEASED|CLOSED|FORFEITED|WITHDRAWN)\b/;
 /** The tool takes the first hit for the name, whichever company that is, so it counts only when the register returned the number and
  *  country that the seller gave. */
-function openCorporates({ asAnswered: a }, { request }) {
+function openCorporates(_d, { provenance: { asAnswered: a }, request }) {
   if (!a) return notAnswered();
   if (a.found === false) return unavailable({ entryFound: false }); // the tool looks at one page of a search by name: no proof of absence
   const number = bare(request?.registrationNumber), from = country(request?.country);
@@ -129,7 +129,7 @@ function openCorporates({ asAnswered: a }, { request }) {
 }
 
 /** Says that the address exists, not who is there. An address the map does not know contradicts nothing. */
-function nominatim({ asAnswered: a }, { request }) {
+function nominatim(_d, { provenance: { asAnswered: a }, request }) {
   if (!a) return notAnswered();
   if (a.found === false) return unavailable({ entryFound: false });
   const from = country(request?.country);
@@ -175,13 +175,13 @@ function failure(check, error) {
 
 /**
  * @param {string} check one of CHECKS
- * @param {object} toolResult what the tool returned: { success, data?, error? }
+ * @param {object} toolResult what the tool returned: { success, data?, provenance?, error? }
  * @param {{ request?: { registrationNumber?: string, country?: string } }} [context] request: what the seller gave. Without it a
  *   business and an address stay unknown.
  */
 export function fromToolResult(check, toolResult, context) {
   if (!CHECKS.includes(check)) return unknownResult(check, 'not_supported'); // throws: no such check
-  const result = plainCopy(() => toolResult);
+  const result = plainCopy(() => ({ success: toolResult.success, data: toolResult.data, error: toolResult.error }));
   if (result?.success !== true) return finish(check, failure(check, result?.error), null, null);
   const data = result.data;
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return finish(check, unavailable(), null, null);
@@ -189,7 +189,7 @@ export function fromToolResult(check, toolResult, context) {
   const source = typeof data.source === 'string' && Object.hasOwn(SOURCES, data.source) ? data.source : null;
   if (data.simulated === true) return finish(check, unknown('simulated_source'), source, checkedAt);
   if (!source || !SOURCES[source].checks.includes(check)) return finish(check, unknown('not_supported'), source, checkedAt);
-  const given = { request: plainCopy(() => context.request) };
+  const given = { request: plainCopy(() => context.request), provenance: Object(plainCopy(() => toolResult.provenance)) };
   const answer = SOURCES[source].read(data, given);
   return finish(check, answer.outcome === 'confirmed' && !checkedAt ? unavailable() : answer, source, checkedAt);
 }

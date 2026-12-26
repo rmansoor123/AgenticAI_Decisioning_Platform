@@ -7,8 +7,9 @@
  *
  * Fallback chain: free API → existing simulation from external-apis.js
  *
- * `asAnswered` holds what the provider itself returned, null for a field it left out. The other fields
- * fill such gaps with defaults or with the seller's own input, so they cannot confirm anything.
+ * `provenance`, beside `data`, holds what the provider itself returned (`asAnswered`, null for a field it
+ * left out). The fields of `data` fill such gaps with defaults or with the seller's own input, so they
+ * cannot confirm anything. It is kept out of `data` because the start of `data` goes into the prompts.
  */
 
 import { checkIpReputation, verifyEmail, checkBusinessRegistration } from './external-apis.js';
@@ -86,9 +87,9 @@ export async function checkIpReputationFree(ipAddress) {
           },
           isMobile,
           checkedAt: new Date().toISOString(),
-          source: 'ip-api',
-          asAnswered: { proxy: data.proxy ?? null, hosting: data.hosting ?? null }
-        }
+          source: 'ip-api'
+        },
+        provenance: { asAnswered: { proxy: data.proxy ?? null, hosting: data.hosting ?? null } }
       };
     }
   } catch (e) {
@@ -136,13 +137,13 @@ export async function checkIpReputationFree(ipAddress) {
               lastReported: d.lastReportedAt || null
             },
             checkedAt: new Date().toISOString(),
-            source: 'abuseipdb',
-            asAnswered: {
-              abuseConfidenceScore: d.abuseConfidenceScore ?? null,
-              isTor: d.isTor ?? null,
-              usageType: d.usageType ?? null
-            }
-          }
+            source: 'abuseipdb'
+          },
+          provenance: { asAnswered: {
+            abuseConfidenceScore: d.abuseConfidenceScore ?? null,
+            isTor: d.isTor ?? null,
+            usageType: d.usageType ?? null
+          } }
         };
       }
     } catch (e) {
@@ -209,14 +210,14 @@ export async function verifyEmailFree(email) {
             riskScore: Math.min(100, riskScore),
             riskLevel: riskScore > 50 ? 'HIGH' : riskScore > 25 ? 'MEDIUM' : 'LOW',
             verifiedAt: new Date().toISOString(),
-            source: 'emailrep',
-            asAnswered: {
-              deliverable: data.details?.deliverable ?? null,
-              disposable: data.details?.disposable ?? null,
-              suspicious: data.suspicious ?? null,
-              reputation: data.reputation ?? null
-            }
-          }
+            source: 'emailrep'
+          },
+          provenance: { asAnswered: {
+            deliverable: data.details?.deliverable ?? null,
+            disposable: data.details?.disposable ?? null,
+            suspicious: data.suspicious ?? null,
+            reputation: data.reputation ?? null
+          } }
         };
       }
     } catch (e) {
@@ -260,12 +261,12 @@ export async function verifyEmailFree(email) {
             riskScore: Math.min(100, riskScore),
             riskLevel: riskScore > 50 ? 'HIGH' : riskScore > 25 ? 'MEDIUM' : 'LOW',
             verifiedAt: new Date().toISOString(),
-            source: 'abstractapi',
-            asAnswered: {
-              deliverability: data.deliverability ?? null,
-              disposable: data.is_disposable_email?.value ?? null
-            }
-          }
+            source: 'abstractapi'
+          },
+          provenance: { asAnswered: {
+            deliverability: data.deliverability ?? null,
+            disposable: data.is_disposable_email?.value ?? null
+          } }
         };
       }
     } catch (e) {
@@ -316,7 +317,9 @@ export async function screenWatchlistFree(params) {
         listSource: 'OFAC SDN'
       })),
       screenedAt: new Date().toISOString(),
-      source: ofacResult.source || 'ofac-local',
+      source: ofacResult.source || 'ofac-local'
+    },
+    provenance: {
       // the list that was searched; null when it was not loaded
       list: {
         size: ofacResult.indexSize ?? businessOfac?.indexSize ?? null,
@@ -369,9 +372,9 @@ export async function checkFraudDatabasesFree(params) {
             },
             consortiumData: fraudCheck.data?.consortiumData || {},
             checkedAt: new Date().toISOString(),
-            source: 'stopforumspam',
-            asAnswered: { appears: emailResult.appears ?? null, frequency: emailResult.frequency ?? null }
-          }
+            source: 'stopforumspam'
+          },
+          provenance: { asAnswered: { appears: emailResult.appears ?? null, frequency: emailResult.frequency ?? null } }
         };
       }
     } catch (e) {
@@ -445,14 +448,14 @@ export async function verifyBusinessFree(params) {
             legalEntityType: top.company_type || 'UNKNOWN',
             verifiedAt: new Date().toISOString(),
             source: 'opencorporates',
-            opencorporatesUrl: top.opencorporates_url,
-            asAnswered: {
-              companyNumber: top.company_number ?? null,
-              jurisdiction: top.jurisdiction_code ?? null,
-              status: top.current_status ?? null,
-              inactive: top.inactive ?? null
-            }
-          }
+            opencorporatesUrl: top.opencorporates_url
+          },
+          provenance: { asAnswered: {
+            companyNumber: top.company_number ?? null,
+            jurisdiction: top.jurisdiction_code ?? null,
+            status: top.current_status ?? null,
+            inactive: top.inactive ?? null
+          } }
         };
       }
 
@@ -464,10 +467,10 @@ export async function verifyBusinessFree(params) {
           isRegistered: false,
           status: 'NOT_FOUND',
           verifiedAt: new Date().toISOString(),
-          source: 'opencorporates',
-          // null: an error answer (refused key, limit), not an empty search result
-          asAnswered: Array.isArray(json.results?.companies) ? { found: false } : null
-        }
+          source: 'opencorporates'
+        },
+        // null: an error answer (refused key, limit), not an empty search result
+        provenance: { asAnswered: Array.isArray(json.results?.companies) ? { found: false } : null }
       };
     } catch (e) {
       console.warn('[free-apis] OpenCorporates failed:', e.message);
@@ -532,14 +535,14 @@ export async function verifyAddressFree(params) {
             },
             riskIndicators,
             verifiedAt: new Date().toISOString(),
-            source: 'nominatim',
-            asAnswered: {
-              country: addr.country_code ?? null,
-              road: addr.road ?? null,
-              houseNumber: addr.house_number ?? null,
-              type: r.type ?? null
-            }
-          }
+            source: 'nominatim'
+          },
+          provenance: { asAnswered: {
+            country: addr.country_code ?? null,
+            road: addr.road ?? null,
+            houseNumber: addr.house_number ?? null,
+            type: r.type ?? null
+          } }
         };
       }
 
@@ -552,10 +555,10 @@ export async function verifyAddressFree(params) {
           verificationMethod: 'GEOCODING',
           riskIndicators: ['ADDRESS_NOT_FOUND'],
           verifiedAt: new Date().toISOString(),
-          source: 'nominatim',
-          // null: an error answer, not an empty search result
-          asAnswered: Array.isArray(results) ? { found: false } : null
-        }
+          source: 'nominatim'
+        },
+        // null: an error answer, not an empty search result
+        provenance: { asAnswered: Array.isArray(results) ? { found: false } : null }
       };
     } catch (e) {
       console.warn('[free-apis] Nominatim failed:', e.message);
@@ -745,7 +748,7 @@ export async function verifyIdentityDeterministic(params) {
 // ============================================================================
 
 // The SDN list is plain ASCII: "José" is compared with it as "Jose" too, or its accents would lower the score.
-const LATIN = { ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ð: 'd', Ð: 'D', þ: 'th', Þ: 'Th', ß: 'ss', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ı: 'i' };
+const LATIN = { ł: 'l', Ł: 'L', ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ð: 'd', Ð: 'D', þ: 'th', Þ: 'Th', ß: 'ss', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ı: 'i', ə: 'e', Ə: 'E', 'ʻ': "'", 'ʼ': "'", '®': '', '€': '' };
 
 /** The name in plain ASCII, or null for another script. */
 export function toPlainLatin(name) {

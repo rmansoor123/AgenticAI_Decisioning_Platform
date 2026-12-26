@@ -58,8 +58,10 @@ describe('checkResult', () => {
   });
 
   it('takes no value that could carry a document, account or tax number, a name or a raw answer', () => {
-    for (const v of ['123456789', 'a12345', 12345, 1234567890, -1, NaN, Infinity, 'John Doe', 'john', 'smith-trading', { a: 1 }, [1], undefined, () => 1]) expect(() => make({ facts: { statusKnown: true, v } })).toThrow(refused);
+    for (const v of ['123456789', 'a12345', 12345, 1234567890, 1234.567, 12.345, 1e-7, 0.1234, -1, NaN, Infinity, 'John Doe', 'john', 'smith-trading', { a: 1 }, [1], undefined, () => 1]) expect(() => make({ facts: { statusKnown: true, v } })).toThrow(refused);
     for (const facts of [null, [], 'x', { statusKnown: true, 'Bad Key': true }, { statusKnown: true, k123456: true }]) expect(() => make({ facts })).toThrow(refused);
+    expect(() => make({ facts: { statusKnown: true, [Symbol('12345')]: true } })).toThrow(refused);
+    expect(() => make({ [Symbol('raw')]: {} })).toThrow(refused);
     for (const source of ['A B', 'acct-123456789', '', 5, undefined]) expect(() => make({ source })).toThrow(refused);
     expect(make({ facts: { statusKnown: true, a: true, b: null, c: 0.95, d: 9999, e: 'not_listed' } }).facts.d).toBe(9999);
   });

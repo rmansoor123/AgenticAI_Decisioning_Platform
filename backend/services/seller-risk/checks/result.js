@@ -47,7 +47,7 @@ const isCode = (v) => typeof v === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(v)
 const isFactName = (k) => /^[a-z][A-Za-z0-9]{0,39}$/.test(k) && fewDigits(k);
 const FACT_CODES = new Set(Object.values(REASONS).flat());
 const isFact = (v) => v === null || typeof v === 'boolean' || FACT_CODES.has(v)
-  || (typeof v === 'number' && v >= 0 && v <= 9999 && Math.round(v * 1000) / 1000 === v);
+  || (typeof v === 'number' && v >= 0 && v <= 9999 && fewDigits(String(v)) && Math.round(v * 1000) / 1000 === v);
 
 function basisFits(outcome, basis, reason) {
   if (outcome === 'unknown') return basis === (UNKNOWN_BASIS[reason] ?? 'none');
@@ -75,7 +75,7 @@ function readInput(input) {
 
 export function checkResult(input) {
   const { check, outcome, reason, basis, source, simulated, checkedAt, facts, ...rest } = readInput(input) ?? refuse('fields');
-  if (Object.keys(rest).length > 0) refuse('fields');
+  if (Reflect.ownKeys(rest).length > 0) refuse('fields');
   if (!CHECKS.includes(check)) refuse('check');
   if (!OUTCOMES.includes(outcome)) refuse('outcome');
   if (!reasonsOf(check, outcome).includes(reason)) refuse('reason');
@@ -84,7 +84,7 @@ export function checkResult(input) {
   if (typeof simulated !== 'boolean' || (reason === 'simulated_source' && !simulated)) refuse('simulated');
   if (!sourceFits(outcome, basis, source, simulated)) refuse('source');
   if (checkedAt === null ? outcome === 'confirmed' : !isIsoTs(checkedAt)) refuse('checkedAt');
-  if (facts === null || !Object.entries(facts).every(([k, v]) => isFactName(k) && isFact(v))) refuse('facts');
+  if (facts === null || !Reflect.ownKeys(facts).every(k => typeof k === 'string' && isFactName(k) && isFact(facts[k]))) refuse('facts');
   if (outcome === 'confirmed' && !(NEEDED_FACTS[check] ?? []).every(k => facts[k] === true)) refuse('facts');
   const values = { check, outcome, reason, basis, source, simulated, checkedAt, facts: Object.freeze(facts) };
   return Object.freeze(Object.fromEntries(FIELDS.map(k => [k, values[k]])));
