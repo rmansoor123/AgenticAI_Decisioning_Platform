@@ -928,10 +928,13 @@ export class SellerOnboardingAgent extends BaseAgent {
 
   // Override reflect: the critique cannot approve what only a person may approve
   async reflect(observation, actions, input, context) {
-    const reflection = await super.reflect(observation, actions, input, context);
+    const answer = await super.reflect(observation, actions, input, context);
+    // the steps after this one join the concerns; a model may answer a text or an object instead of a list
+    const { concerns: raised } = answer;
+    const reflection = Array.isArray(raised) ? answer : { ...answer, concerns: typeof raised === 'string' ? [raised] : [] };
     const hold = approvalHold(observation?.riskFactors);
     if (!hold || String(reflection.revisedAction).trim().toUpperCase() !== 'APPROVE') return reflection;
-    const concerns = [...(Array.isArray(reflection.concerns) ? reflection.concerns : []), hold.reason];
+    const concerns = [...reflection.concerns, hold.reason];
     if (observation.decision?.action === 'REVIEW') return { ...reflection, shouldRevise: false, revisedAction: null, revisedConfidence: null, concerns };
     return { ...reflection, revisedAction: 'REVIEW', revisedConfidence: null, concerns };
   }

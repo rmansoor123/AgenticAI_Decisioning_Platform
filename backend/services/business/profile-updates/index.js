@@ -2,6 +2,7 @@ import express from 'express';
 import { randomUUID } from 'crypto';
 import { db_ops } from '../../../shared/common/database.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
+import { rememberBlock } from '../seller-onboarding/decision-to-store.js';
 import { getProfileMutationAgent } from '../../../agents/specialized/profile-mutation-agent.js';
 
 const router = express.Router();
@@ -153,9 +154,9 @@ router.post('/', async (req, res) => {
         if (decision === 'LOCK' && req.body.sellerId) {
           const seller = await db_ops.getById('sellers', 'seller_id', req.body.sellerId);
           if (seller) {
-            await db_ops.update('sellers', 'seller_id', req.body.sellerId, {
+            await db_ops.update('sellers', 'seller_id', req.body.sellerId, rememberBlock(seller.data, {
               ...seller.data, status: 'UNDER_REVIEW', lockReason: reasoning, lockedAt: new Date().toISOString()
-            });
+            }));
           }
         }
 

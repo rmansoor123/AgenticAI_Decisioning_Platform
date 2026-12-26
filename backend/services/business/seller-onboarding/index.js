@@ -4,7 +4,7 @@ import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
-import { decisionToStore, factorsToStore, reasoningToStore, rememberBlock, STATUS_OF, wasBlocked } from './decision-to-store.js';
+import { afterRun, decisionToStore, factorsToStore, fromCaller, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, toAnnounce, wasBlocked } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
@@ -80,11 +80,9 @@ router.post('/sellers', async (req, res) => {
   try {
     // Use submitted form data if it has meaningful fields, otherwise generate synthetic
     const hasFormData = req.body.businessName || req.body.email || req.body.sellerId;
-    const sellerData = hasFormData ? { ...req.body } : generateSeller();
+    const sellerData = hasFormData ? fromCaller(req.body) : generateSeller();
     const sellerId = sellerData.sellerId || `SLR-${Date.now().toString(36).toUpperCase()}`;
     sellerData.sellerId = sellerId;
-    delete sellerData.honestAssessment; // written by the platform only
-    delete sellerData.blockedBefore;
 
     // Map underscore-prefixed pre-qualification flags from frontend
     if (sellerData._kycVerified) sellerData.kycVerified = true;
@@ -116,9 +114,11 @@ router.post('/sellers', async (req, res) => {
     sellerData.status = 'EVALUATING';
     // Safety state survives a re-submit: a stored document failure is re-imposed, and an ID image
     // the document scan already blocked (scanned under its TEMP- seller id) fails KYC here.
+    const startedAt = Date.now();
     const existingSeller = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
     Object.assign(sellerData, preserveSafetyState('seller', existingSeller, sellerData));
     if (wasBlocked(existingSeller)) sellerData.blockedBefore = true; // the row is overwritten below
+    if (existingSeller?.statusHistory) sellerData.statusHistory = existingSeller.statusHistory;
     const linkedIdDocument = sellerData.idVerification?.savedImageIds?.idDocument;
     if (linkedIdDocument && isBlockedIdDocument((await db_ops.getById('seller_images', 'image_id', linkedIdDocument))?.data)) {
       Object.assign(sellerData, applyDocumentFailure(sellerData));
@@ -175,9 +175,9 @@ router.post('/sellers', async (req, res) => {
     console.log(`[Onboarding Agent] Evaluating seller: ${sellerId} (correlation: ${correlationId})`);
     sellerOnboarding.evaluateSeller(sellerId, sellerData, { _correlationId: correlationId })
       .then(async agentResult => {
-        // A document failure or a block applied meanwhile is kept.
+        // What was applied meanwhile is kept: a document failure, a block, and the activation by a person.
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
-        const blocked = sellerData.blockedBefore === true || wasBlocked(current);
+        const blocked = wasBlocked(sellerData) || wasBlocked(current);
         const decision = decisionToStore(agentResult, { blocked });
         const riskAssessment = {
           riskScore: agentResult.result?.overallRisk?.score || 50,
@@ -185,6 +185,7 @@ router.post('/sellers', async (req, res) => {
           decision: decision.action,
           confidence: decision.confidence,
           reasoning: reasoningToStore(agentResult, decision),
+          ...policiesToStore(agentResult),
           evaluatedAt: new Date().toISOString(),
           agentEvaluation: {
             agentId: sellerOnboarding.agentId,
@@ -199,7 +200,7 @@ router.post('/sellers', async (req, res) => {
         };
 
         // Update seller with final decision
-        const updatedData = { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action], ...(blocked ? { blockedBefore: true } : {}) };
+        const updatedData = afterRun(sellerData, current, { ...sellerData, onboardingRiskAssessment: riskAssessment, status: STATUS_OF[decision.action] }, startedAt);
         await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, updatedData));
 
         // Emit risk events
@@ -214,7 +215,7 @@ router.post('/sellers', async (req, res) => {
         if (!sellerData.bankVerified) {
           emitRiskEvent({ sellerId, domain: 'onboarding', eventType: 'BANK_VERIFICATION_FAILED', riskScore: 30, metadata: {} });
         }
-        if (decision.action === 'REJECT') {
+        if (updatedData.status === 'BLOCKED') {
           emitRiskEvent({ sellerId, domain: 'onboarding', eventType: 'SELLER_BLOCKED', riskScore: 80, metadata: { reason: decision.reason } });
         }
 
@@ -225,9 +226,8 @@ router.post('/sellers', async (req, res) => {
             bus.publish('agent:decision:complete', {
               correlationId,
               sellerId,
-              decision: decision.action,
+              ...toAnnounce(decision, updatedData.status, decision.reason || agentResult.result?.reasoning),
               confidence: decision.confidence,
-              reasoning: decision.reason || agentResult.result?.reasoning,
               riskScore: riskAssessment.riskScore,
               timestamp: new Date().toISOString()
             });
@@ -285,7 +285,8 @@ router.post('/sellers', async (req, res) => {
         console.error(`[Onboarding Agent] Error evaluating ${sellerId}:`, error.message);
         // Update seller status to reflect failure
         const current = (await db_ops.getById('sellers', 'seller_id', sellerId))?.data;
-        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message, ...(wasBlocked(current) ? { blockedBefore: true } : {}) }));
+        const failed = afterRun(sellerData, current, { ...sellerData, status: 'EVALUATION_FAILED', error: error.message }, startedAt);
+        await db_ops.update('sellers', 'seller_id', sellerId, preserveSafetyState('seller', current, failed));
         // Emit error event
         try {
           import('../../../gateway/websocket/event-bus.js').then(({ getEventBus }) => {
@@ -293,6 +294,7 @@ router.post('/sellers', async (req, res) => {
             bus.publish('agent:decision:error', {
               correlationId,
               sellerId,
+              status: failed.status,
               error: error.message,
               timestamp: new Date().toISOString()
             });
@@ -313,9 +315,8 @@ router.put('/sellers/:sellerId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
 
-    const { honestAssessment: _honestAssessment, ...edits } = req.body ?? {}; // written by the platform only
     // A body-merge edit cannot lift a document failure (only the explicit status PATCH is an override).
-    const updated = preserveSafetyState('seller', existing.data, rememberBlock(existing.data, { ...existing.data, ...edits, updatedAt: new Date().toISOString() }));
+    const updated = preserveSafetyState('seller', existing.data, rememberBlock(existing.data, { ...existing.data, ...fromCaller(req.body), updatedAt: new Date().toISOString() }));
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
     res.json({ success: true, data: updated });

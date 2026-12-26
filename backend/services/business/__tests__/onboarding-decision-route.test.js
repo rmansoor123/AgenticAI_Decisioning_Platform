@@ -48,6 +48,7 @@ vi.spyOn(getPlatformIntegrator(), 'enrich').mockImplementation(async () => ({ en
 vi.spyOn(getOutcomeSimulator(), 'scheduleOutcome').mockImplementation(() => null);
 vi.spyOn(getConfidenceCalibrator(), 'getCalibratedConfidence').mockImplementation(c => c);
 for (const m of ['log', 'warn', 'error']) vi.spyOn(console, m).mockImplementation(() => {});
+const REAL = new Map(agent.tools);
 agent.evalTracker = { evaluateDecision: async () => {} };
 agent.reasoningCheckpoint = { save: () => {}, clear: () => {} };
 const deepens = agent._shouldDeepenInvestigation.bind(agent);
@@ -57,6 +58,8 @@ const CLEAN = {
   screen_watchlist: { success: true, data: { name: 'Ann Example', businessName: 'Bluebird', sanctionsMatch: false, pepMatch: false, matches: [], source: 'ofac-local' }, provenance: { list: { size: 19000 }, latinTopScore: 0, readable: true, personScreened: true } },
   verify_email: { success: true, data: { isDeliverable: true, isDisposable: false } },
 };
+/** The second round runs verify_identity; an answer that does not say verified is for POL-002 a failed check. */
+const VERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: true } } };
 const UNVERIFIED = { ...CLEAN, verify_identity: { success: true, data: { verified: false } } };
 const LISTED = { ...CLEAN, screen_watchlist: { success: true, data: { sanctionsMatch: true, pepMatch: false, matches: [] } } };
 const toolsAnswer = (answers) => { for (const [name, tool] of agent.tools) agent.tools.set(name, { ...tool, handler: async () => structuredClone(answers[name] ?? { success: true, data: {} }) }); };
@@ -110,13 +113,54 @@ describe('a changed decision of the onboarding agent', () => {
     expect([r.status, r.stored.decision]).toEqual(['UNDER_REVIEW', 'REVIEW']);
   });
 
-  // KNOWN GAP, not wanted behaviour: base-agent hands the policies the whole decision object as `action`, so POL-001, 002, 003 and 005 never
-  // see an APPROVE that no reflection revised. Closing it switches these policies on for onboarding, which the user decides. Then this
-  // test has to change.
-  it('KNOWN GAP: the same approval without a revision passes the policies', async () => {
-    toolsAnswer(UNVERIFIED);
-    const r = await onboard({ also: ['verify_identity'], decision: APPROVE });
-    expect([r.status, r.result.policyOverride]).toEqual(['ACTIVE', undefined]);
+  describe('the policies on a direct approval, which no reflection revised', () => {
+    const ok = (data) => ({ success: true, data });
+    const HELD = {
+      // the screening rule of the agent does not read watchlistMatch, so this one is the policy alone
+      'POL-001': ['Cannot approve: sanctions/watchlist match detected', { screen_watchlist: ok({ sanctionsMatch: false, pepMatch: false, watchlistMatch: true, matches: [] }) }],
+      'POL-002': ['Cannot approve: KYC verification failed', { verify_identity: ok({ verified: false }) }],
+      'POL-003': ['Cannot approve: duplicate account with prior fraud detected', { check_duplicates: ok({ isDuplicate: true, duplicates: [{ sellerId: 'SLR-2', status: 'BLOCKED' }] }) }],
+      'POL-005': ['Cannot auto-approve: risk score exceeds threshold', { verify_email: ok({ isDisposable: true, isDeliverable: false }), check_fraud_databases: ok({ isHighRisk: true }), check_duplicates: ok({ isDuplicate: true, duplicates: [] }) }],
+    };
+    for (const [policyId, [message, answers]] of Object.entries(HELD)) {
+      it(`${policyId}: a person decides, and the row says why`, async () => {
+        toolsAnswer({ ...CLEAN, ...answers });
+        const r = await onboard({ also: Object.keys(answers), decision: APPROVE });
+        expect(r.result.decision).toEqual({ action: 'REVIEW', originalAction: 'APPROVE', changedBy: 'policy', confidence: null, reason: message, llmEnhanced: true });
+        expect(r.result.recommendation).toMatchObject({ action: 'REVIEW', originalAction: 'APPROVE', overriddenBy: [policyId] });
+        expect([r.status, r.stored.decision, r.stored.confidence, r.stored.policyViolations]).toEqual(['UNDER_REVIEW', 'REVIEW', null, [{ policyId, message }]]);
+        expect(r.stored.reasoning.startsWith(`Decision changed from APPROVE to REVIEW by policy: ${message}\n`)).toBe(true);
+        expect(r.announced).toMatchObject({ decision: 'REVIEW', reasoning: message });
+      });
+    }
+
+    it('a clean seller is approved, by the real identity and duplicate checks, and is no duplicate of itself', async () => {
+      toolsAnswer(CLEAN);
+      for (const name of ['verify_identity', 'check_duplicates']) agent.tools.set(name, REAL.get(name));
+      const seller = { documentType: 'PASSPORT', documentNumber: 'A12345678', country: 'US', phone: '+15550100', taxId: 'T-1', riskTier: 'CRITICAL' };
+      const script = { also: ['verify_identity', 'check_duplicates'], decision: APPROVE };
+      const r = await onboard(script, seller);
+      expect([r.status, r.stored.decision, r.result.policyOverride]).toEqual(['ACTIVE', 'APPROVE', undefined]);
+      expect(r.stored).not.toHaveProperty('policyViolations');
+      expect(r.result.evidence.map(e => e.source)).toEqual(expect.arrayContaining(['verify_identity', 'check_duplicates']));
+      // the same seller beside a blocked one with its tax id
+      table('sellers').set('SLR-2', { sellerId: 'SLR-2', taxId: 'T-1', status: 'BLOCKED' });
+      state.published = [];
+      expect((await onboard(script, seller)).stored.policyViolations.map(v => v.policyId)).toEqual(['POL-003']);
+    });
+
+    it('a REVIEW or REJECT is not touched by them, and the policies are asked about the word', async () => {
+      const enforce = vi.spyOn(agent.policyEngine, 'enforce');
+      toolsAnswer(UNVERIFIED);
+      for (const [action, status] of [['REVIEW', 'UNDER_REVIEW'], ['REJECT', 'BLOCKED']]) {
+        state.published = [];
+        enforce.mockClear();
+        const r = await onboard({ also: ['verify_identity'], decision: { action, confidence: 0.9, reason: 'r' }, judge: { quality: 0.9, recommendation: 'uphold' } });
+        expect([r.status, r.result.policyOverride, r.stored.policyViolations]).toEqual([status, undefined, undefined]);
+        expect(enforce.mock.calls[0][0].action).toBe(action);
+      }
+      enforce.mockRestore();
+    });
   });
 
   it('judge: an overturned REJECT becomes REVIEW', async () => {
@@ -171,6 +215,7 @@ describe('a changed decision of the onboarding agent', () => {
     ];
     for (const [label, decision, reflection, status, by] of CASES) {
       it(label, async () => {
+        toolsAnswer(VERIFIED);
         const r = await onboard({ deepen: true, decision, reflection });
         expect(r.result._investigationRounds).toBe(1);
         expect([r.status, r.stored.reasoning.match(/^Decision changed from \w+ to \w+ by (\w+)/)?.[1]]).toEqual([status, by]);
@@ -179,7 +224,7 @@ describe('a changed decision of the onboarding agent', () => {
 
     it('an earlier revision never softens a later decision, and a second revision decides', async () => {
       const STATUS = { APPROVE: 'ACTIVE', REVIEW: 'UNDER_REVIEW', REJECT: 'BLOCKED' };
-      toolsAnswer({ ...CLEAN, verify_identity: { success: true, data: { verified: true } } });   // else POL-002 stops a revised approval
+      toolsAnswer(VERIFIED);
       const ACTIONS = Object.keys(STATUS);   // from mild to severe
       for (const earlier of ACTIONS) {
         for (const later of ACTIONS) {
@@ -280,6 +325,140 @@ describe('a changed decision of the onboarding agent', () => {
       spy.mockRestore();
       expect([r.status, r.stored.signals.some(f => f.factor === 'BLOCKED_BEFORE'), r.announced.decision]).toEqual(['UNDER_REVIEW', true, 'REVIEW']);
       expect((await again()).status).toBe('UNDER_REVIEW');
+    });
+
+    it('a person who activates the seller during the run is not overruled, whatever the run decides', async () => {
+      const evaluate = agent.evaluateSeller.bind(agent);
+      const during = async (work, script, before, body) => {
+        state.tables.clear();
+        state.risk = [];
+        if (before) put(before);
+        const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async (...a) => { const r = script ? await evaluate(...a) : null; await work(); if (!r) throw new Error('down'); return r; });
+        state.published = [];
+        if (script) await again(script, body);
+        else {
+          await fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'B' }) });
+          for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        }
+        spy.mockRestore();
+        return table('sellers').get('SLR-D1');
+      };
+      const patch = (status) => () => human('/status', 'PATCH', { status, reason: 'checked' });
+      const REJECTED = { decision: REJECT, judge: { quality: 0.9, recommendation: 'uphold' } };
+      for (const before of [{ status: 'BLOCKED' }, null]) {
+        for (const script of [{ decision: APPROVE }, { decision: { action: 'REVIEW', confidence: 0.6, reason: 'r' } }, REJECTED, null]) {
+          const row = await during(patch('ACTIVE'), script, before);
+          expect([row.status, row.blockedBefore, row.statusHistory.map(h => [h.to, h.reason])]).toEqual(['ACTIVE', undefined, [['ACTIVE', 'checked']]]);
+          expect(state.risk.map(e => e.eventType)).not.toContain('SELLER_BLOCKED');
+          if (script === REJECTED) expect(row.onboardingRiskAssessment.decision).toBe('REJECT');   // what the run found stays readable
+        }
+      }
+      // another status is no activation, and nor is an ACTIVE that no person set
+      expect((await during(patch('UNDER_REVIEW'), { decision: APPROVE }, { status: 'BLOCKED' })).status).toBe('UNDER_REVIEW');
+      expect((await during(async () => { await patch('ACTIVE')(); await patch('BLOCKED')(); }, { decision: APPROVE })).status).toBe('UNDER_REVIEW');
+      expect((await during(() => put({ status: 'ACTIVE' }), REJECTED)).status).toBe('BLOCKED');
+      const setActive = () => { table('sellers').get('SLR-D1').status = 'ACTIVE'; };
+      expect((await during(async () => { await patch('UNDER_REVIEW')(); setActive(); }, REJECTED)).status).toBe('BLOCKED');
+      expect((await during(setActive, REJECTED, null, { statusHistory: [{ to: 'ACTIVE' }] })).status).toBe('BLOCKED');   // sent by the caller
+    });
+
+    describe('what only the platform writes, sent by a caller', () => {
+      const REJECTED = { decision: REJECT, judge: { quality: 0.9, recommendation: 'uphold' } };
+      const REVIEWED = { action: 'REVIEW', confidence: 0.6, reason: 'r' };
+      const LATER = '2099-01-01T00:00:00.000Z';
+      const FORGED = [{ from: 'BLOCKED', to: 'ACTIVE', reason: 'forged', timestamp: LATER }];
+      const PAST = [{ from: 'ACTIVE', to: 'BLOCKED', reason: 'fraud', timestamp: '2026-01-01T00:00:00.000Z' }];
+      const post = (body) => fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'Bluebird', ...body }) });
+      /** One run, with `work` between the decision of the agent and its storing. */
+      const during = async (work, script, body) => {
+        const evaluate = agent.evaluateSeller.bind(agent);
+        const spy = vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async (...a) => { const r = await evaluate(...a); await work(); return r; });
+        const r = await again(script, body);
+        spy.mockRestore();
+        return r;
+      };
+      const row = () => table('sellers').get('SLR-D1');
+
+      it('a PUT with status and history during a run activates nobody', async () => {
+        for (const before of [{ status: 'BLOCKED', statusHistory: PAST }, null]) {
+          state.tables.clear();
+          if (before) put(before);
+          expect((await during(() => human('', 'PUT', { status: 'ACTIVE', statusHistory: FORGED }), REJECTED)).status).toBe('BLOCKED');
+          expect(row().statusHistory).toEqual(before?.statusHistory);
+          expect((await again()).status).toBe('UNDER_REVIEW');
+        }
+      });
+
+      it('nor does a PUT after the run: the seller stays blocked and marked', async () => {
+        put({ status: 'BLOCKED', statusHistory: PAST });
+        await human('', 'PUT', { status: 'ACTIVE', statusHistory: FORGED, phone: '1' });
+        expect(row()).toMatchObject({ status: 'BLOCKED', statusHistory: PAST, blockedBefore: true, phone: '1' });
+      });
+
+      it('nor does a second POST during a run, whichever run ends last', async () => {
+        put({ status: 'BLOCKED', statusHistory: PAST });
+        let release;
+        const held = new Promise(r => { release = r; });
+        const second = async () => {   // its run goes on until the first one is stored
+          vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async () => { await held; return { result: { decision: APPROVE } }; });
+          await post({ status: 'ACTIVE', statusHistory: FORGED });
+        };
+        expect((await during(second, REJECTED)).status).toBe('BLOCKED');
+        state.published = [];
+        release();
+        for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        expect(row()).toMatchObject({ status: 'UNDER_REVIEW', statusHistory: PAST, blockedBefore: true });
+      });
+
+      it('a stored history survives POST, PUT and what a person adds during the run', async () => {
+        put({ status: 'UNDER_REVIEW', statusHistory: PAST });
+        await human('', 'PUT', { statusHistory: [] });
+        expect(row().statusHistory).toEqual(PAST);
+        await again({ decision: REVIEWED }, { statusHistory: FORGED });
+        expect(row().statusHistory).toEqual(PAST);
+        await during(() => human('/status', 'PATCH', { status: 'UNDER_REVIEW', reason: 'looking' }), { decision: REVIEWED });
+        expect(row().statusHistory.map(h => h.reason)).toEqual(['fraud', 'looking']);
+      });
+
+      it('an activation counts only when it is newer than the start of the run', async () => {
+        const at = (timestamp) => () => { Object.assign(row(), { status: 'ACTIVE', statusHistory: [{ from: 'BLOCKED', to: 'ACTIVE', timestamp }] }); };
+        for (const old of ['2026-01-01T00:00:00.000Z', undefined, 'x']) expect([old, (await during(at(old), REJECTED)).status]).toEqual([old, 'BLOCKED']);
+        // an activation before the run is none during it
+        state.tables.clear();
+        put({ status: 'ACTIVE', statusHistory: [{ from: 'BLOCKED', to: 'ACTIVE', timestamp: LATER }] });
+        expect((await during(() => { row().status = 'ACTIVE'; }, REJECTED)).status).toBe('BLOCKED');
+      });
+
+      it('no other field of the platform is taken from POST or PUT; claims are', async () => {
+        const forged = { honestAssessment: 'F', blockedBefore: true, onboardingRiskAssessment: { decision: 'APPROVE', policyViolations: [] }, policyViolations: ['F'], safety: { documentFailed: true }, riskTier: 'LOW', riskScore: 0 };
+        let seen;
+        await during(() => { seen = structuredClone(row()); }, { decision: APPROVE }, { ...forged, kycVerified: true });
+        for (const f of Object.keys(forged)) expect([f, seen[f]]).toEqual([f, undefined]);
+        expect(seen.kycVerified).toBe(true);
+        const stored = { status: 'UNDER_REVIEW', riskTier: 'CRITICAL', riskScore: 90, onboardingRiskAssessment: { decision: 'REVIEW' } };
+        put(stored);
+        await human('', 'PUT', { ...forged, bankVerified: true });
+        expect(row()).toEqual({ sellerId: 'SLR-D1', ...stored, bankVerified: true, updatedAt: expect.any(String) });
+      });
+
+      it('the event of a run that a person overruled says so, with the status that is stored', async () => {
+        const activate = () => human('/status', 'PATCH', { status: 'ACTIVE', reason: 'checked' });
+        const r = await during(activate, REJECTED);
+        expect(r.announced).toMatchObject({ decision: 'REJECT', status: 'ACTIVE', overruledBy: 'person' });
+        expect(r.announced.reasoning).toMatch(/^A person activated the seller during the run, so its REJECT was not applied\. too risky/);
+        for (const [work, script, decision, status] of [[activate, { decision: APPROVE }, 'APPROVE', 'ACTIVE'], [() => {}, REJECTED, 'REJECT', 'BLOCKED']]) {
+          state.tables.clear();
+          const { announced } = await during(work, script);
+          expect(announced).toMatchObject({ decision, status });
+          expect(announced).not.toHaveProperty('overruledBy');
+        }
+        state.tables.clear();
+        state.published = [];
+        vi.spyOn(agent, 'evaluateSeller').mockImplementationOnce(async () => { await activate(); throw new Error('down'); });
+        await post({});
+        for (let i = 0; i < 400 && !state.published.length; i++) await new Promise(r => setTimeout(r, 5));
+        expect(state.published[0]).toMatchObject({ type: 'agent:decision:error', status: 'ACTIVE' });
+      });
     });
 
     it('an edit or another status does not lift it, only a person who activates the seller', async () => {

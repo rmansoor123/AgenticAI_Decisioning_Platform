@@ -2570,10 +2570,19 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
   - No seller got a stored present decision (the `decision.action` bug below).
   - The first 19 rows were recorded before `2d376fe`, so 10 of them say "lacks information from the seller" for the bank check although the seller gave the details.
 - **Seeds:** 5101–5106 are spent for the baseline, live seed 5071 is used, **5201–5206 are held out for S3 and must not be looked at.**
-- **Known bugs outside S1, not changed because a fix changes the present process:**
-  - The present sanctions screening accepts a call without a name and reports it as clear (see the live run).
-  - Parallel onboarding runs share one agent; the end of one run sets `currentChain` to null and can abort another, which is then stored as `UNDER_REVIEW` without evidence.
-  - `base-agent.js` stores a revised or downgraded decision as a text, while the onboarding service reads `decision.action`: the row then has no decision and the status is always `UNDER_REVIEW`.
+- **Known bugs of the onboarding process, still open:**
   - Claims in `POST /sellers` count as verified; only US-style bank codes pass the bank check; the country adds risk points.
   - `executeSafeSQL` does not await `db_ops.raw`, so SQL tools give the model no rows on Postgres. `verifyBusinessFree` passes the country as the register's jurisdiction.
+  - `PATCH /sellers/:id/status` has no authentication. Posting a blocked seller again replaces its row and drops its `riskTier`, so POL-003 no longer fires for others with the same data.
+  - A LOCK or SUSPENDED set while an evaluation runs is overwritten when it ends.
 - **Known limits:** an address sent as an object (`SellerJourney.jsx`) is recorded as not run; no form asks for the legal form, so every form seller counts as a company; the duplicate search has no index; a model that writes SQL naming the field can still read it.
+
+## Seller onboarding — screening, decision and parallel runs (fixed 2026-12-25)
+
+- **No approval without a screened person.** `specialized/onboarding-checks.js` puts the seller's own details into every seller check, whatever the model planned, and adds `screen_watchlist` when it is missing. No readable person's name, no list or a failed call gives `WATCHLIST_NOT_SCREENED`; a match from 0.85 to below 0.95 gives `WATCHLIST_POSSIBLE_MATCH`. Neither these nor a strong match can end in an automatic approval. Names are judged in `agents/tools/person-name.js`, shared with the honest assessment.
+- **The decision keeps its shape** (`agents/core/decision-shape.js`), only for agents with `decisionActions`, which is the onboarding agent alone. A revised REJECT now blocks and a revised APPROVE activates. After a citation, policy, safety or judge hold nothing approves any more. Other agents behave as before, including their old flaws with object decisions.
+- **POL-001, 002, 003 and 005 now also apply to a direct approval** of a new seller; the row says which in `onboardingRiskAssessment.policyViolations`. POL-002 holds many honest sellers, because the free identity check knows few number formats.
+- **State of a run belongs to the run** (`agents/core/run-state.js`, AsyncLocalStorage): parallel runs of one agent no longer abort each other. Never put per-run state on `this`.
+- **Blocked sellers:** the mark `blockedBefore` survives a new sign-up with the same id; only `PATCH status ACTIVE` lifts it. `PLATFORM_ONLY` in `seller-onboarding/decision-to-store.js` lists the fields a caller cannot send. **PUT can no longer set `status`; use `PATCH /status`.**
+- **Expect many manual reviews:** the simulated ID scan always says "John Doe", a weak match on the real list, and companies without a named account holder are never approved automatically.
+- **Live run `S5071B_20261226`** (`SLR-S5071-31` to `-40`, marked `simulated`, four at a time, gpt-4o-mini): no aborted run, a stored decision for all 10, a person's name in every screening that had one (4 clear, 4 possible matches), and neither the empty nor the "N/A" account holder passed. All 10 went to review, so an automatic approval and the four policies were seen in tests only, not live.

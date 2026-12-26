@@ -185,7 +185,7 @@ export class BaseAgent {
   _changeDecision(decision, action, change) {
     return this.decisionActions ? changeDecision(decision, action, change) : action;
   }
-  /** The action that a result holds. Without decisionActions an object decision is returned whole, also for memory and knowledge. */
+  /** The action that a result holds. Without decisionActions an object decision is returned whole, also for memory, knowledge and policies. */
   _actionIn(result) {
     return result?.recommendation?.action || (this.decisionActions ? actionOf(result?.decision) : result?.decision);
   }
@@ -919,7 +919,8 @@ export class BaseAgent {
         agentId: this.agentId, step: 'POLICY', description: 'Enforcing hard/soft policy rules',
         proposedDecision: thought.result?.recommendation?.action || thought.result?.decision
       });
-      const proposedDecision = thought.result?.recommendation || { action: thought.result?.decision, confidence: thought.result?.confidence };
+      // with decisionActions the policies get the word; the object of another agent equals no action, so rules about an approval do not read it
+      const proposedDecision = thought.result?.recommendation || { action: this._actionIn(thought.result), confidence: thought.result?.confidence };
       if (proposedDecision?.action) {
         const policyResult = this.policyEngine.enforce(
           proposedDecision,

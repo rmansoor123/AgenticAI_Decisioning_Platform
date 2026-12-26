@@ -26,10 +26,22 @@ const bare = (plain) => plain?.toUpperCase().replace(/[\s\p{P}]/gu, '') || null;
 /** The same name but for case, spaces, signs and accents; a name in another script equals nothing here. */
 export const nameKey = (n) => bare(toPlainLatin(n));
 
-/** The name of the company in the field for the person names nobody. `companyName`: null for a sole trader, who may trade under their own
+const PLACEHOLDERS = ['NA', 'NOTAPPLICABLE', 'NOTPROVIDED'];
+const PLACEHOLDER_WORDS = ['NONE', 'UNKNOWN', 'TEST', 'NULL', 'UNDEFINED', 'TBD'];
+/** "xxx", "aaaa yyy"; two equal letters ("Oo") only when nothing else is there. */
+const isOneLetter = (word) => /^([A-Z])\1{2,}$/.test(word);
+/** What is typed into a field that must not stay empty: "N/A", "unknown", "TBD", "-", "xxx". "Test Averin" and "Na Li" are names. */
+function isPlaceholder(name) {
+  const plain = toPlainLatin(name);
+  if (plain === null) return !/\p{L}/u.test(name);   // another script can be a name, signs and digits cannot
+  return !/[A-Za-z]{2}/.test(plain) || PLACEHOLDERS.includes(bare(plain)) || /^([A-Z])\1+$/.test(bare(plain))
+    || plain.toUpperCase().match(/[A-Z]+/g).every(w => PLACEHOLDER_WORDS.includes(w) || isOneLetter(w));
+}
+
+/** The name of the company in the field for the person names nobody, and nor does a placeholder. `companyName`: null for a sole trader, who may trade under their own
  *  name. Whether the name can be read is another question (isReadable). */
 export function namesPerson(name, companyName) {
-  return isText(name) && (nameKey(name) === null || nameKey(name) !== nameKey(companyName));
+  return isText(name) && !isPlaceholder(name) && (nameKey(name) === null || nameKey(name) !== nameKey(companyName));
 }
 
 const PERSON_FORMS = ['SOLETRADER', 'SOLEPROPRIETOR', 'SOLEPROPRIETORSHIP', 'INDIVIDUAL'];
