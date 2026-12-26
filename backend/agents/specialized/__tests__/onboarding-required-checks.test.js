@@ -65,7 +65,7 @@ async function run({ seller = SELLER, tools = {}, deepen = false } = {}) {
   const thought = await agent.evaluateSeller('SLR-1', seller);
   expect(thought.error).toBeUndefined();
   const { decision, riskFactors } = thought.result;
-  return { thought, decision, action: decision.action, open: riskFactors.map(f => f.factor).filter(f => f.endsWith('_NOT_CHECKED')), count: (name) => calls.filter(([n]) => n === name).length, params: (name) => calls.find(([n]) => n === name)?.[1] };
+  return { thought, decision, action: decision.action, factors: riskFactors.map(f => f.factor), open: riskFactors.map(f => f.factor).filter(f => f.endsWith('_NOT_CHECKED')), count: (name) => calls.filter(([n]) => n === name).length, params: (name) => calls.find(([n]) => n === name)?.[1] };
 }
 const NONE = ['IDENTITY_NOT_CHECKED', 'BANK_NOT_CHECKED'];
 
@@ -131,18 +131,37 @@ describe('what is no answer', () => {
     expect(same.open).toEqual([]);
   });
 
-  it('the statement of the seller that the model passes on is no check; a real one beside it is', async () => {
-    const seller = { ...SELLER, kycVerified: true, bankVerified: true };
-    const claimed = [{ tool: ID, params: { kycVerified: true } }, { tool: BANK, params: { bankVerified: true } }];
-    script.plan = claimed;
-    expect((await run({ seller })).open).toEqual(NONE);
-    script.plan = [...claimed, ...BOTH.map(tool => ({ tool, params: {} }))];
-    expect((await run({ seller })).open).toEqual([]);
-    script.plan = [{ tool: 'verify_email', params: {} }];   // the added calls pass no statement on
-    expect((await run({ seller })).open).toEqual([]);
-    script.model = false;   // the rules pass all statements on
-    const byRules = await run({ seller });
-    expect([byRules.open, byRules.action]).toEqual([NONE, 'REVIEW']);
+  it('a statement of the seller never replaces the two checks, with a model, with the rules, in the follow-up', async () => {
+    const claims = { kycVerified: true, bankVerified: true, _preQualified: true, idVerification: { isValid: true, confidence: 0.97, extractedData: { firstName: 'Cid', lastName: 'Third' } } };
+    const seller = { ...SELLER, ...claims };
+    const source = (r, name) => r.thought.result.evidence.filter(e => e.source === name).map(e => e.data.source);
+    const check = (r, times = 1) => {
+      for (const [name, method] of [[ID, 'format-validation'], [BANK, 'aba-checksum']]) {
+        expect([name, r.count(name), source(r, name)]).toEqual([name, times, Array(times).fill(method)]);
+        for (const claim of Object.keys(claims)) expect(r.params(name)).not.toHaveProperty(claim);
+      }
+      expect([r.open, r.action]).toEqual([[], 'APPROVE']);
+      expect(r.params('screen_watchlist').otherNames).toEqual(['Cid Third']);   // the name on the scan is still screened
+    };
+    for (const params of [claims, {}]) {
+      script.plan = BOTH.map(tool => ({ tool, params }));
+      check(await run({ seller }));
+    }
+    Object.assign(script, { reflection: { shouldRevise: false, concerns: ['1', '2', '3'] }, followUp: BOTH.map(tool => ({ tool, params: claims })) });
+    check(await run({ seller, deepen: true }), 2);
+    script.model = false;
+    check(await run({ seller }));
+    // the seller states it, the real check says no
+    script.model = true;
+    Object.assign(script, { reflection: null });
+    const failed = await run({ seller: { ...seller, documentNumber: '1', routingNumber: '123456789' } });
+    expect([failed.action, failed.decision.changedBy, failed.factors]).toEqual(['REVIEW', 'policy', expect.arrayContaining(['ID_FORMAT_MISMATCH', 'BANK_ROUTING_INVALID'])]);
+  });
+
+  it('the other tools get the statements as before', async () => {
+    script.plan = [{ tool: 'verify_business', params: { kycVerified: true, _preQualified: true } }];
+    const r = await run({ seller: { ...SELLER, kycVerified: true, _preQualified: true } });
+    expect(r.params('verify_business')).toMatchObject({ kycVerified: true, _preQualified: true });
   });
 
   it('a weak check that failed is a check: the points and policies decide as before', async () => {
@@ -156,6 +175,35 @@ describe('what is no answer', () => {
     script.model = false;
     const r = await run({ tools: { [BANK]: down } });
     expect([r.open, r.action]).toEqual([[NONE[1]], 'REVIEW']);
+  });
+});
+
+describe('a seller who gave no details', () => {
+  const PROVIDER = { [ID]: says({ verified: true }), [BANK]: says({ verified: true }) };
+  const held = { severity: 'MEDIUM', score: 20, reason: 'not_given' };
+  for (const none of [undefined, null, '', '  ', '--']) {
+    it(`${JSON.stringify(none)} in the place of the number: the check has nothing to check, whatever the tool answers`, async () => {
+      for (const tools of [{}, PROVIDER]) {
+        const bank = await run({ seller: { ...SELLER, accountNumber: none }, tools });   // the routing number alone is there
+        expect(bank.thought.result.riskFactors).toContainEqual({ factor: NONE[1], ...held });
+        expect(bank.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No bank details with an account number were given: a person has to ask for them' });
+        const id = await run({ seller: { ...SELLER, documentNumber: none }, tools });
+        expect(id.thought.result.riskFactors).toContainEqual({ factor: NONE[0], ...held });
+        expect(id.decision).toMatchObject({ action: 'REVIEW', changedBy: 'missing_check', reason: 'No document number was given: a person has to ask for it' });
+      }
+    });
+  }
+
+  it('the gap counts once: 20 points, and none for "not verified" or "verified"', async () => {
+    const bare = { ...SELLER, documentNumber: '', accountNumber: '', routingNumber: '' };
+    for (const tools of [{}, PROVIDER, { [ID]: says({ verified: false }), [BANK]: says({ verified: false }) }]) {
+      const r = await run({ seller: bare, tools });
+      expect(r.thought.result.riskFactors.map(f => [f.factor, f.score])).toEqual([['WATCHLIST_CLEAR', -10], [NONE[0], 20], [NONE[1], 20]]);
+      expect(r.thought.result.evidence.filter(e => BOTH.includes(e.source)).every(e => typeof e.data.verified === 'boolean' || e.data.verified === null)).toBe(true);   // the evidence is not changed
+    }
+    // a finding of its own stays, and so does the no of a provider that was asked by an id of its own
+    const other = await run({ seller: { ...bare, applicantId: 'a1', accountId: 'b1' }, tools: { [ID]: says({ verified: false }), [BANK]: says({ verified: false, ownershipMatch: false }) } });
+    expect(other.factors).toEqual(['WATCHLIST_CLEAR', 'IDENTITY_NOT_VERIFIED', 'BANK_ACCOUNT_NOT_VERIFIED', 'BANK_OWNERSHIP_MISMATCH', ...NONE]);
   });
 });
 
@@ -202,11 +250,14 @@ describe('later steps', () => {
 });
 
 describe('the reason', () => {
-  const hold = (...factors) => approvalHold(factors.map(factor => ({ factor })));
+  const hold = (...factors) => approvalHold(factors.map(f => (typeof f === 'string' ? { factor: f } : f)));
+  const missing = (factor) => ({ factor, reason: 'not_given' });
   it('names what is missing, in one sentence', () => {
     expect(hold(NONE[0])).toEqual({ by: 'missing_check', reason: 'The identity check gave no answer about this seller: a person has to do it' });
     expect(hold(NONE[1])).toEqual({ by: 'missing_check', reason: 'The bank account check gave no answer about this seller: a person has to do it' });
     expect(hold(...NONE)).toEqual({ by: 'missing_check', reason: 'The identity check and the bank account check gave no answer about this seller: a person has to do them' });
+    expect(hold(...NONE.map(missing)).reason).toBe('No document number and no bank details with an account number were given: a person has to ask for them');
+    expect(hold(NONE[0], missing(NONE[1])).reason).toBe('The identity check gave no answer about this seller: a person has to do it. No bank details with an account number were given: a person has to ask for them');
     expect(hold('X')).toBeNull();
   });
   it('the reasons of the screening and of an earlier block come first and stay as they were', () => {

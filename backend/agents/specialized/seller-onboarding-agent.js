@@ -41,7 +41,7 @@ import { createToolExecutor } from '../core/tool-executor.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { createGraphTools } from '../tools/graph-tools.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, screeningFactor, uncheckedFactors, withRequiredChecks } from './onboarding-checks.js';
+import { aboutSeller, approvalHold, askAboutEach, BLOCKED_BEFORE, canAskProvider, duplicateType, isTooLong, NOT_SCREENED, screeningFactor, withRequiredChecks, withUnchecked } from './onboarding-checks.js';
 
 // Three-tier API mode: 'free' (default), 'real' (enterprise), 'simulation' (dev/testing)
 const API_MODE = process.env.API_MODE || (process.env.USE_REAL_APIS === 'true' ? 'real' : 'free');
@@ -950,9 +950,9 @@ export class SellerOnboardingAgent extends BaseAgent {
     }, a.result?.provenance));
 
     // Analyze evidence (pass sellerData to include ID verification results)
-    const riskFactors = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
-    if (!evidence.some(e => e.source === 'screen_watchlist')) riskFactors.push({ ...NOT_SCREENED });
-    riskFactors.push(...uncheckedFactors(evidence, context.input?.sellerData));
+    const found = this.analyzeOnboardingEvidence(evidence, context.input?.sellerData);
+    if (!evidence.some(e => e.source === 'screen_watchlist')) found.push({ ...NOT_SCREENED });
+    const riskFactors = withUnchecked(found, evidence, context.input?.sellerData);
     const overallRisk = this.calculateOnboardingRisk(riskFactors);
     const decision = await this.generateOnboardingDecision(overallRisk, riskFactors);
 

@@ -124,9 +124,10 @@ describe('a planned check is about the seller', () => {
     const bare = await run({ businessName: 'Bluebird' });
     expect([bare.called('verify_identity'), bare.called('verify_bank_account')]).toEqual([[{}], [{}]]);
     // a claim of the seller stays where the model passed it on, and is not added where it did not
+    script.plan = [{ tool: 'verify_business', params: { kycVerified: false } }, { tool: 'verify_address', params: {} }];
     const claiming = await run({ ...SELLER, kycVerified: true });
-    expect(claiming.called('verify_identity')[0].kycVerified).toBe(true);
-    expect(claiming.called('verify_business')[0]).not.toHaveProperty('kycVerified');
+    expect(claiming.called('verify_business')[0].kycVerified).toBe(true);
+    expect(claiming.called('verify_address')[0]).not.toHaveProperty('kycVerified');
   });
 
   it('numbers in place of text do not break the bank and document tools', async () => {
@@ -451,6 +452,18 @@ it('the honest assessment reads the filled calls as checks of this seller', asyn
   expect(await sanctions(SELLER)).toEqual(['confirmed/not_listed']);   // the person and the company, one finding
   expect(await sanctions({ ...SELLER, accountHolderName: WEAK })).toEqual(['unknown/weak_match']);
   expect(await sanctions({ ...SELLER, accountHolderName: 'Zoran Maldovic' })).toEqual(['contradicted/list_match']);
+});
+
+it('the honest assessment lists what the seller stated, and reads the identity and bank check as made', async () => {
+  const seller = { ...SELLER, kycVerified: true, bankVerified: true, _preQualified: true, idVerification: { isValid: true } };
+  const { handler: identity } = new SellerOnboardingAgent().tools.get('verify_identity');
+  const { handler: bank } = new SellerOnboardingAgent().tools.get('verify_bank_account');
+  script.plan = ['verify_identity', 'verify_bank_account'].map(tool => ({ tool, params: { kycVerified: true, bankVerified: true, idVerification: { isValid: true } } }));
+  const r = await run(seller, { tools: { verify_identity: identity, verify_bank_account: bank } });
+  const a = await assessSeller({ ...runOf(r.thought), sellerData: seller, screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: async () => [], now: Date.now });
+  expect(a.claims).toMatchObject({ kycVerified: true, bankVerified: true, preQualified: true, idVerification: true });
+  expect(a.checks.filter(c => ['identity', 'bank'].includes(c.check)).map(c => [c.check, c.outcome, c.reason])).toEqual([['identity', 'unknown', 'format_only'], ['bank', 'unknown', 'format_only']]);
+  expect(a.action).toBe('REVIEW');
 });
 
 it('the free tool still answers a call without a name as before', async () => {

@@ -41,7 +41,8 @@ const FIELDS = {
   analyze_historical_patterns: same('businessCategory', 'country'),
 };
 const BY_ID = ['query_risk_profile', 'get_seller_features'];
-/** Statements of the seller that make a tool skip its check. Passed on where the plan has them, never added, never invented. */
+/** Statements of the seller that make a tool skip its check. Passed on where the plan has them, never added, never invented, and never to the
+ *  two checks that an approval needs (NEEDED). */
 const CLAIMS = ['kycVerified', 'bankVerified', '_preQualified', 'idVerification'];
 /** The tools call string methods on these. */
 const AS_TEXT = ['accountNumber', 'routingNumber', 'documentNumber'];
@@ -68,7 +69,7 @@ export function aboutSeller(action, input) {
     const value = typeof sources === 'function' ? sources(seller) : sources.map(s => seller[s]).find(isStated) ?? seller[key];
     set(key, AS_TEXT.includes(key) && Number.isFinite(value) ? String(value) : value);
   }
-  for (const claim of CLAIMS) if (Object.hasOwn(params, claim)) set(claim, seller[claim]);
+  for (const claim of CLAIMS) if (Object.hasOwn(params, claim)) set(claim, Object.hasOwn(NEEDED, action.type) ? undefined : seller[claim]);
   return { ...action, params };
 }
 
@@ -139,10 +140,14 @@ export function screeningFactor(evidence) {
   return factor ? { ...factor } : null;
 }
 
-/** The two checks that need an answer before an approval: their factor, their name, and the values that an answer repeats from the call. */
+/** The two checks that need an answer before an approval: their factor, their name, the number they are about, and the values that an answer
+ *  repeats from the call. `verdicts` and `refusal` (of a provider) are the factors of an answer; a provider that was asked by one of `ids`
+ *  can refuse without the number. */
 const NEEDED = {
-  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', repeats: ['documentNumber'] },
-  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'] },
+  verify_identity: { factor: 'IDENTITY_NOT_CHECKED', name: 'the identity check', number: 'documentNumber', details: 'no document number', repeats: ['documentNumber'],
+    verdicts: ['ID_FORMAT_MISMATCH', 'ID_FORMAT_VALID'], refusal: 'IDENTITY_NOT_VERIFIED', ids: ['applicantId', 'documentId'] },
+  verify_bank_account: { factor: 'BANK_NOT_CHECKED', name: 'the bank account check', number: 'accountNumber', details: 'no bank details with an account number', repeats: ['accountNumber', 'routingNumber', 'accountHolderName'],
+    verdicts: ['BANK_ROUTING_INVALID', 'BANK_ROUTING_VALID'], refusal: 'BANK_ACCOUNT_NOT_VERIFIED', ids: ['accessToken', 'accountId'] },
 };
 const PLANNED = { screen_watchlist: 'Every seller is screened', verify_identity: 'No approval without an identity check', verify_bank_account: 'No approval without a bank check' };
 /** The planned actions and, at the end, the required checks that are not among them. `params`: of an added call; act() fills in the seller. */
@@ -165,16 +170,30 @@ function isOfSeller(repeated, stated) {
 const NO_CHECK = ['pre-qualified', 'simulation'];
 const answers = ({ success, data }, seller, repeats) => Boolean(success) && typeof data?.verified === 'boolean' && !NO_CHECK.includes(data.source)
   && repeats.every(key => isOfSeller(data[key], seller?.[key]));
-/** A factor for each needed check that no call of the run answered about this seller. The points say that something is not known. */
-export function uncheckedFactors(evidence, seller) {
-  return Object.entries(NEEDED).filter(([source, { repeats }]) => !evidence.some(e => e.source === source && answers(e, seller, repeats)))
-    .map(([, { factor }]) => ({ factor, severity: 'MEDIUM', score: 20 }));
+/** Without the number there is nothing to check, so no answer counts, not even that of a provider. A routing number is not an account. */
+const isGiven = (number) => isStated(number) && plainValue(number) !== '';
+
+/**
+ * The factors of a run, and one more for each needed check that no call answered about this seller. Its 20 points say that something is not
+ * known. A seller who gave no number gets only these: "not verified" and "verified" would count the same gap again, or give credit for
+ * nothing. The 20 stay and not the others, because the hold depends on this factor.
+ */
+export function withUnchecked(factors, evidence, seller) {
+  const open = Object.entries(NEEDED).filter(([source, { number, repeats }]) => !(isGiven(seller?.[number]) && evidence.some(e => e.source === source && answers(e, seller, repeats))))
+    .map(([, needed]) => ({ ...needed, given: isGiven(seller?.[needed.number]) }));
+  const sameGap = open.filter(n => !n.given).flatMap(n => [...n.verdicts, ...(n.ids.some(id => isStated(seller?.[id])) ? [] : [n.refusal])]);
+  return [...factors.filter(f => !sameGap.includes(f.factor)),
+    ...open.map(({ factor, given }) => ({ factor, severity: 'MEDIUM', score: 20, ...(given ? {} : { reason: 'not_given' }) }))];
 }
-function uncheckedReason(found) {
-  const names = Object.values(NEEDED).filter(n => found.includes(n.factor)).map(n => n.name);
-  if (names.length === 0) return null;
-  const list = names.join(' and ');
-  return `${list[0].toUpperCase()}${list.slice(1)} gave no answer about this seller: a person has to do ${names.length > 1 ? 'them' : 'it'}`;
+function uncheckedReason(factors) {
+  const open = Object.values(NEEDED).flatMap(n => factors.filter(f => f.factor === n.factor).slice(0, 1).map(f => ({ ...n, given: f.reason !== 'not_given' })));
+  const list = (texts) => { const all = texts.join(' and '); return `${all[0].toUpperCase()}${all.slice(1)}`; };
+  const silent = open.filter(n => n.given).map(n => n.name);
+  const absent = open.filter(n => !n.given).map(n => n.details);
+  const reasons = [];
+  if (silent.length > 0) reasons.push(`${list(silent)} gave no answer about this seller: a person has to do ${silent.length > 1 ? 'them' : 'it'}`);
+  if (absent.length > 0) reasons.push(`${list(absent)} ${absent.join() === NEEDED.verify_identity.details ? 'was given: a person has to ask for it' : 'were given: a person has to ask for them'}`);
+  return reasons.join('. ') || null;
 }
 
 /** Why a run with these factors must not be approved without a person, as { by, reason }; null when nothing speaks against it. */
@@ -182,7 +201,7 @@ export function approvalHold(factors) {
   const found = (factors ?? []).map(f => f.factor);
   const screening = HOLDS[found.find(f => Object.hasOwn(HOLDS, f))];
   const blocked = found.includes(BLOCKED_BEFORE.factor) ? EARLIER_BLOCK.reason : null;
-  const unchecked = uncheckedReason(found);
+  const unchecked = uncheckedReason(factors ?? []);
   const reasons = [screening, blocked, unchecked].filter(Boolean);
   if (reasons.length === 0) return null;
   return { by: screening ? 'screening' : blocked ? EARLIER_BLOCK.by : 'missing_check', reason: reasons.join('. ') };

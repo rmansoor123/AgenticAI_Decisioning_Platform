@@ -74,7 +74,7 @@ const APPROVE = { action: 'APPROVE', confidence: 0.9, reason: 'all clean', reaso
 const REJECT = { action: 'REJECT', confidence: 0.9, reason: 'too risky' };
 async function onboard(script, body = {}) {
   state.script = script;
-  await fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'Bluebird', accountHolderName: 'Ann Example', email: 'ann@example.com', country: 'GB', ...body }) });
+  await fetch(`${base}/sellers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sellerId: 'SLR-D1', businessName: 'Bluebird', accountHolderName: 'Ann Example', email: 'ann@example.com', country: 'GB', documentNumber: 'A12345678', accountNumber: '12345678', ...body }) });
   for (let i = 0; i < 400 && !state.published.some(e => /^agent:decision:/.test(e.type)); i++) await new Promise(r => setTimeout(r, 5));
   const row = table('sellers').get('SLR-D1');
   return { status: row.status, stored: row.onboardingRiskAssessment, announced: state.published.find(e => e.type === 'agent:decision:complete'), result: agent.thoughtLog.at(-1).result };
@@ -118,6 +118,9 @@ describe('a changed decision of the onboarding agent', () => {
     toolsAnswer(CLEAN);
     state.published = [];
     expect((await onboard(script)).status).toBe('ACTIVE');
+    state.published = [];
+    const bare = await onboard(script, { accountNumber: ' ', bankVerified: true });
+    expect([bare.status, bare.stored.signals.at(-1)]).toEqual(['UNDER_REVIEW', { factor: 'BANK_NOT_CHECKED', severity: 'MEDIUM', score: 20, reason: 'not_given' }]);
   });
 
   // POL-002 as an example. It works on what a reflection revised, because that step writes a text for the policies to read.

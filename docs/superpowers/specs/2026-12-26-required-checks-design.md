@@ -7,6 +7,10 @@ Approved by the user on 2026-12-26 ("yes", to: always require the identity and b
 
 **What counts as not checked:** no call; a call that failed or gave no data; a denied or withheld call; an answer that is about another seller; `source` `pre-qualified` (the seller only stated it: `kycVerified`, `bankVerified`) or `simulation`. A call that worked makes up for one that did not. Weak real checks (`format-validation`, `aba-checksum`) count as checked: they are what is there without a provider.
 
+**No details are not a check** (ruling of the coordinator after the first version). Without an account number (missing, blank, only punctuation) no answer of `verify_bank_account` counts, and without a document number none of `verify_identity`, whatever the tool says. A routing number alone is not enough. The factor carries `reason: 'not_given'`, and the hold says that no details were given. The gap counts once: the 20 points of `..._NOT_CHECKED` stay, because the hold depends on that factor; the points for "not verified" (15) and "verified" (-10) of the same check are dropped, because nothing was verified. A finding of its own stays: another owner of the account, or the refusal of a provider that was asked by its own id.
+
+**Statements do not replace the two checks** (same ruling). `kycVerified`, `bankVerified`, `_preQualified` and `idVerification` are never passed to these two tools, by a model, the rules or a second round, so the real check runs. The other tools get them as before. The honest assessment still lists them as stated, because it reads them from the seller; the names on a scanned document are still screened, and a scanned document number is still checked.
+
 **What happens:** factors `IDENTITY_NOT_CHECKED` and `BANK_NOT_CHECKED` (MEDIUM, 20 points, like `WATCHLIST_NOT_SCREENED`), and REVIEW instead of APPROVE with the reason, also after reflection, a second round, or the rules without a model. REJECT stays REJECT.
 
 **Not in here:** a bank check that ran and failed still only adds points (the user decides); no change of POL-001 to POL-005; other agents as before; sellers decided earlier are not looked at again.
