@@ -24,10 +24,14 @@ const DETAILS = {
   bank: (s, key) => ({ account: detail('bankAccount', { routingNumber: s.routingNumber, accountNumber: s.accountNumber, country: 'US' }, [s.routingNumber, s.accountNumber], key) }),
 };
 
+const keyMark = (key) => keyedHash('key', 'id', key);
+/** Whether a binding was made with this key. With another one nothing can be compared, which is not "other details". */
+export const isSameKey = (binding, key) => isKey(key) && binding?.key === keyMark(key);
+
 /** @returns {object|null} null without a key; a detail that is not stated is null */
 export function bindingOf(seller, check, key) {
   if (!isKey(key)) return null;
-  return { person: nameOf('person', personOf(seller), key), business: nameOf('business', seller.businessName, key), ...DETAILS[check](seller, key) };
+  return { person: nameOf('person', personOf(seller), key), business: nameOf('business', seller.businessName, key), ...DETAILS[check](seller, key), key: keyMark(key) };
 }
 
 const isBinding = (b) => b !== null && typeof b === 'object' && !Array.isArray(b) && Object.keys(b).length > 0;

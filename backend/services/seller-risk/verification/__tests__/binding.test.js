@@ -1,6 +1,6 @@
 // seller verification Task 2: what a check was about, as keyed fingerprints.
 import { describe, it, expect } from 'vitest';
-import { bindingOf, isSameBinding, personOf } from '../binding.js';
+import { bindingOf, isSameBinding, isSameKey, personOf } from '../binding.js';
 
 const key = 'ab'.repeat(32);
 const SELLER = Object.freeze({ sellerId: 'SLR-1', name: 'Ann Invented', businessName: 'Invented Crates Ltd', documentNumber: 'P94837201', routingNumber: '110000000', accountNumber: '1111222233', country: 'US' });
@@ -8,8 +8,8 @@ const same = (check, change) => isSameBinding(bindingOf(SELLER, check, key), bin
 
 describe('bindingOf', () => {
   it('holds keyed values only', () => {
-    expect(Object.keys(bindingOf(SELLER, 'identity', key))).toEqual(['person', 'business', 'document']);
-    expect(Object.keys(bindingOf(SELLER, 'bank', key))).toEqual(['person', 'business', 'account']);
+    expect(Object.keys(bindingOf(SELLER, 'identity', key))).toEqual(['person', 'business', 'document', 'key']);
+    expect(Object.keys(bindingOf(SELLER, 'bank', key))).toEqual(['person', 'business', 'account', 'key']);
     for (const check of ['identity', 'bank']) for (const v of Object.values(bindingOf(SELLER, check, key))) expect(v).toMatch(/^sl[kv]_[a-p]{32}$/);
     expect(bindingOf(SELLER, 'bank', 'cd'.repeat(32)).person).not.toBe(bindingOf(SELLER, 'bank', key).person);
     for (const bad of [null, undefined, 'x']) expect(bindingOf(SELLER, 'bank', bad)).toBeNull();
@@ -36,6 +36,13 @@ describe('bindingOf', () => {
     for (const other of [null, undefined, {}, [], 'x', { ...b, more: 1 }]) { expect(isSameBinding(b, other)).toBe(false); expect(isSameBinding(other, b)).toBe(false); }
     expect(isSameBinding(null, null)).toBe(false);
     expect(isSameBinding({}, {})).toBe(false);
+  });
+  it('tells another key from other details', () => {
+    const b = bindingOf(SELLER, 'identity', key);
+    expect(isSameKey(b, key)).toBe(true);
+    expect(isSameKey(b, 'cd'.repeat(32))).toBe(false);
+    expect(isSameKey(bindingOf({ ...SELLER, name: 'Berta Fictional' }, 'identity', key), key)).toBe(true);
+    expect(isSameKey({}, key)).toBe(false);
   });
   it('the person is the name, or else the account holder', () => {
     expect([personOf(SELLER), personOf({ name: ' ', accountHolderName: 'Berta Fictional' }), personOf({})]).toEqual(['Ann Invented', 'Berta Fictional', null]);

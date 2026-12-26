@@ -13,6 +13,7 @@
  *   result         the check result; null when the provider was never reached
  *   code, cleanup  why there is no answer; what is left at the provider
  *   claim_id, claimed_until   who reads the answer now
+ *   told_at        when the assessment of the seller was renewed with the answer
  *
  * To take it back: down() here; on Postgres drop the table seller_verifications, its indexes go with it.
  */
@@ -37,6 +38,7 @@ const TYPES = {
   cleanup: 'TEXT',
   claim_id: 'TEXT',
   claimed_until: 'TEXT',
+  told_at: 'TEXT',
 };
 export const COLUMNS = Object.keys(TYPES);
 export const INDEXES = [

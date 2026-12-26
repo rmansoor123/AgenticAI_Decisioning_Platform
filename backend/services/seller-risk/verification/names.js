@@ -86,11 +86,12 @@ function compare(all, first, last) {
   return rest !== null ? sameGiven(rest, given) : otherSurname(words, given, surname);
 }
 
-/** A name in one piece: the last word is taken as the surname. */
+/** A name in one piece: the last word is taken as the surname, with the suffix behind it ("Smith Jr."). */
 function partsOf(verified) {
   if (typeof verified !== 'string') return verified ?? {};
   const words = verified.trim().split(/\s+/);
-  return { firstName: words.slice(0, -1).join(' '), lastName: words.at(-1) };
+  const n = words.length > 2 && SUFFIXES.has(wordsOf(words.at(-1)).join('')) ? 2 : 1;
+  return { firstName: words.slice(0, -n).join(' '), lastName: words.slice(-n).join(' ') };
 }
 
 /**

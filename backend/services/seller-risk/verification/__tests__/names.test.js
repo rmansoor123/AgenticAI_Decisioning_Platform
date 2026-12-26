@@ -10,7 +10,7 @@ describe('the same person', () => cases(true, [
   ['Ann Lee', doc('Ann Marie', 'Lee')], ['Ann Marie Lee', doc('Ann', 'Lee')], ['Ann M. Lee', doc('Ann Marie', 'Lee')], ['Ann Marie Lee', doc('Ann M', 'Lee')],
   ['José Núñez', doc('JOSE', 'NUNEZ')], ['Jörg Müller', doc('JOERG', 'MUELLER')], ['Jorg Muller', doc('Jörg', 'Müller')],
   ["Sean O'Brien", doc('Sean', 'OBrien')], ['Ana de la Cruz', doc('Ana', 'Delacruz')], ['Ana Delacruz', doc('Ana', 'De La Cruz')], ['Mary-Ann Lee', doc('Maryann', 'Lee')],
-  ['Dr. Ann Lee', doc('Ann', 'Lee')], ['John Smith Jr.', doc('John', 'Smith')], ['Ann Lee', 'Ann Marie Lee'], ['Nguyen Van An', doc('Van An', 'Nguyen')],
+  ['Dr. Ann Lee', doc('Ann', 'Lee')], ['John Smith Jr.', doc('John', 'Smith')], ['John Smith Jr.', 'John Smith Jr.'], ['John Smith III', 'John Smith'], ['John Smith', 'John Smith Sr'], ['John Smith', doc('John', 'Smith Jr')], ['Ann Lee', 'Ann Marie Lee'], ['Nguyen Van An', doc('Van An', 'Nguyen')],
 ]));
 
 describe('another person', () => cases(false, [
@@ -24,7 +24,7 @@ describe('cannot be told', () => cases(null, [
   ['李 安', doc('An', 'Li')], ['An Li', doc('安', '李')], ['Анна Ли', doc('Anna', 'Li')],
   ['A Lee', doc('Ann', 'Lee')], ['Bob Smith', doc('Robert', 'Smith')], ['Alex Smith', doc('Alexander', 'Smith')], ['Marie Lee', doc('Ann Marie', 'Lee')], ['Jon Smith', doc('John', 'Smith')],
   ['Mohammed Ali', doc('Muhammad', 'Ali')], ['Ann Smith', doc('Ann', 'Smyth')], ['Ann Marie', doc('Ann Marie', 'Lee')],
-  ['Ana Garcia', doc('Ana', 'Garcia Lopez')], ['Ana Smith', doc('Ana', 'Smith-Jones')], ['Ann Marie Lee', doc('Ann Rose', 'Lee')], ['John Smith Jr', doc('John', 'Smith Sr')],
+  ['Ana Garcia', doc('Ana', 'Garcia Lopez')], ['Ana Smith', doc('Ana', 'Smith-Jones')], ['Ann Marie Lee', doc('Ann Rose', 'Lee')], ['John Smith Jr', doc('John', 'Smith Sr')], ['John Smith Jr', 'John Smith Sr.'], ['John Smith II', 'John Smith III'], ['John Jr', 'John Jr'],
   // the review of fix round 1: all of these are one person
   ['Tom Smith', doc('Thomas', 'Smith')], ['Dave Smith', doc('David', 'Smith')], ['Andy Smith', doc('Andrew', 'Smith')], ['Nick Smith', doc('Nicholas', 'Smith')], ['Steve Smith', doc('Stephen', 'Smith')],
   ['Jenny Smith', doc('Jennifer', 'Smith')], ['Larry Smith', doc('Lawrence', 'Smith')], ['Tony Smith', doc('Anthony', 'Smith')], ['Peggy Smith', doc('Margaret', 'Smith')], ['Hans Smith', doc('Johannes', 'Smith')],

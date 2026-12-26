@@ -3,7 +3,7 @@
 import Database from 'better-sqlite3';
 import migration from '../../../../../shared/common/migrations/035-seller-verifications.js';
 
-const TIMES = ['started_at', 'answered_at', 'expires_at', 'claimed_until'], JSONS = ['bound', 'result'];
+const TIMES = ['started_at', 'answered_at', 'expires_at', 'claimed_until', 'told_at'], JSONS = ['bound', 'result'];
 
 export function verificationDb({ migrated = true } = {}) {
   const sqlite = new Database(':memory:');

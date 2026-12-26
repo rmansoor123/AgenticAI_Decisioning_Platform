@@ -1027,7 +1027,8 @@ CREATE TABLE IF NOT EXISTS seller_verifications (
     code TEXT,
     cleanup TEXT,
     claim_id TEXT,
-    claimed_until TIMESTAMPTZ
+    claimed_until TIMESTAMPTZ,
+    told_at TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_seller_verifications_open ON seller_verifications (seller_id, check_name) WHERE state <> 'finished';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_seller_verifications_day ON seller_verifications (started_day, day_slot);

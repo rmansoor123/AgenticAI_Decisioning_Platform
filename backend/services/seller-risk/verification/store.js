@@ -30,7 +30,7 @@ const SQL = {
   used: `SELECT CAST(COUNT(*) AS INTEGER) AS started, CAST(COALESCE(MAX(day_slot), 0) AS INTEGER) AS used FROM ${TABLE} WHERE started_day = ?`,
   openFor: `${SELECT} WHERE seller_id = ? AND check_name = ? AND state <> 'finished' LIMIT 2`,
   setStarted: `UPDATE ${TABLE} SET state = 'open', provider_ref = ?, link_box = ?, expires_at = ${TIME} WHERE id = ? AND state = 'reserved'`,
-  finish: `UPDATE ${TABLE} SET state = 'finished', answered_at = ${TIME}, code = ? WHERE id = ? AND state = 'reserved'`,
+  finish: `UPDATE ${TABLE} SET state = 'finished', answered_at = ${TIME}, code = ?, link_box = NULL, ${FREE} WHERE id = ? AND state <> 'finished'`,
   endLost: `UPDATE ${TABLE} SET state = 'finished', answered_at = ${TIME}, code = 'start_lost' WHERE state = 'reserved' AND expires_at <= ${TIME}`,
   claim: `UPDATE ${TABLE} SET claim_id = ?, claimed_until = ${TIME} WHERE id = ? AND state = ? AND (claimed_until IS NULL OR claimed_until <= ${TIME}) RETURNING ${COLUMNS.join(', ')}`,
   release: `UPDATE ${TABLE} SET ${FREE} WHERE ${HELD}`,
@@ -40,6 +40,8 @@ const SQL = {
   byRef: `${SELECT} WHERE provider = ? AND provider_ref = ? LIMIT 2`,
   open: `${SELECT} WHERE state = 'open' ORDER BY started_at, id LIMIT ?`,
   cleanups: `${SELECT} WHERE state = 'finished' AND link_box IS NOT NULL ORDER BY answered_at, id LIMIT ?`,
+  untold: `${SELECT} WHERE state = 'finished' AND result IS NOT NULL AND told_at IS NULL ORDER BY answered_at, id LIMIT ?`,
+  setTold: `UPDATE ${TABLE} SET told_at = ${TIME} WHERE id = ? AND told_at IS NULL`,
   latest: `${SELECT} WHERE seller_id = ? AND state = 'finished' AND result IS NOT NULL ORDER BY started_at DESC, day_slot DESC LIMIT ?`,
 };
 
@@ -104,7 +106,7 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
     need(isUuid(id), isText(ref), !String(ref).startsWith('link-'), box === null || isText(box, 2000), isIsoTs(expiresAt));
     if (await change(SQL.setStarted, [ref, box, expiresAt, id]) !== 1) refuse('not_reserved');
   }
-  /** A start that led nowhere. */
+  /** A start that led nowhere. Its reference may have been saved without a reply, so an open request ends too. */
   async function finish(id, { at, code }) {
     need(isUuid(id), isIsoTs(at), isCode(code));
     return await change(SQL.finish, [at, code, id]) === 1;
@@ -138,6 +140,12 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
   const openRequests = () => rowsOf(SQL.open, [MAX_OPEN], r => r.state === 'open');
   /** Finished, but something is left at the provider that can still be removed. */
   const openCleanups = () => rowsOf(SQL.cleanups, [MAX_OPEN], r => r.state === 'finished' && r.link_box !== null);
+  /** Answered, but nobody was told yet. */
+  const untold = () => rowsOf(SQL.untold, [MAX_OPEN], r => r.state === 'finished' && isObject(r.result));
+  async function setTold(id, at) {
+    need(isUuid(id), isIsoTs(at));
+    return await change(SQL.setTold, [at, id]) === 1;
+  }
   /** How many were started on the UTC day of `at`. */
   async function startedToday(at) {
     need(isIsoTs(at));
@@ -149,5 +157,5 @@ export function createVerificationStore({ db, isPostgres = onPostgres }) {
     return rowsOf(SQL.latest, [sellerId, MAX_LATEST], r => r.seller_id === sellerId && r.state === 'finished' && isObject(r.result));
   }
 
-  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, startedToday, latestFor };
+  return { reserve, setStarted, finish, endLost, claim, release, saveAnswer, saveCleanup, openFor, findByRef, openRequests, openCleanups, untold, setTold, startedToday, latestFor };
 }

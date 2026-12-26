@@ -98,6 +98,25 @@ describe('claim and answer', () => {
   });
 });
 
+describe('told', () => {
+  it('answered requests wait until somebody was told', async () => {
+    const { store, rows } = setup();
+    for (const n of [1, 2]) { await started(store, n); await store.claim(ID(n), { claimId: 'a', at: at(1), until: at(3), state: 'open' }); await store.saveAnswer(ID(n), 'a', { at: at(n), result: RESULT, live: false }); }
+    await store.reserve(request(3)); await store.finish(ID(3), { at: at(1), code: 'timeout' });   // nothing to tell
+    expect((await store.untold()).map(r => r.id)).toEqual([ID(1), ID(2)]);
+    expect(await store.setTold(ID(1), at(5))).toBe(true);
+    expect(await store.setTold(ID(1), at(6))).toBe(false);
+    expect(rows()[0].told_at).toBe(at(5));
+    expect((await store.untold()).map(r => r.id)).toEqual([ID(2)]);
+  });
+  it('a start that failed ends also when its reference was saved after all', async () => {
+    const { store, rows } = setup();
+    await store.reserve(request(1)); await store.setStarted(ID(1), { ref: 'r', box: 'v1.box', expiresAt: at(60) });
+    expect(await store.finish(ID(1), { at: at(1), code: 'query_failed' })).toBe(true);
+    expect(rows()[0]).toMatchObject({ state: 'finished', link_box: null, code: 'query_failed', result: null });
+  });
+});
+
 describe('reading', () => {
   it('by reference within the provider, open ones, and the finished ones of a seller, newest first', async () => {
     const { store } = setup();

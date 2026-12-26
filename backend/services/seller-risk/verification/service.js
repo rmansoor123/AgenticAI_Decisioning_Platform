@@ -6,7 +6,7 @@ import { isReadable, isSoleTrader, namesPerson } from '../../../agents/tools/per
 import { withLimit } from '../assess.js';
 import { checkResult, unknownResult } from '../checks/result.js';
 import { usAccountOf } from './bank-number.js';
-import { bindingOf, isSameBinding, personOf } from './binding.js';
+import { bindingOf, isSameBinding, isSameKey, personOf } from './binding.js';
 import { statesPerson } from './company-names.js';
 import { answered, attempt, failed, toCheckResult } from './contract.js';
 import { canRetry, coded } from './http.js';
@@ -25,6 +25,8 @@ export const GRACE_MS = 24 * 60 * MINUTE;
 export const CLEANUP_MS = 30 * MINUTE;
 const SAVE_TRIES = 3;
 const TELL_LIMIT_MS = 10_000;
+/** A provider gives up on a delivery after some seconds. */
+const WEBHOOK_WAIT_MS = 8_000;
 
 const SENT_WITH_ANSWER = { identity: [], bank: ['person_name', 'business_name'] };
 /** Whose reference opens the answer by itself: kept encrypted, found by its hash. */
@@ -53,11 +55,16 @@ const isReal = (seller) => seller.simulated === undefined || seller.simulated ==
 
 /**
  * @param {object} options store: createVerificationStore; adapters: { identity, bank }; config: verificationConfig(env); readSeller(id): the
- *   stored row's data or null; key: `secret` of resolvePaymentsHashKey; now: clock in ms; onAnswered(sellerId): called after an answer
- *   was stored, cannot change it
+ *   stored row's data or null; key: `secret` of resolvePaymentsHashKey; now: clock in ms; onAnswered(sellerId): called after an answer was
+ *   stored, cannot change it; it has to reject when it failed, then refresh() calls it again, so it may be called twice
  */
-export function createVerificationService({ store, adapters, config, readSeller, key, now = Date.now, onAnswered = null, tellLimitMs = TELL_LIMIT_MS }) {
+export function createVerificationService({ store, adapters, config, readSeller, key, now = Date.now, onAnswered = null, tellLimitMs = TELL_LIMIT_MS, webhookWaitMs = WEBHOOK_WAIT_MS }) {
   const isoIn = (ms) => new Date(now() + ms).toISOString();
+  /** Without the key nothing can be opened or compared; that is an error of the setup and must not end any request. */
+  const needKey = () => { if (!isKey(key)) throw coded('hash_key_missing'); };
+  const isOver = (row) => row.expiresAt <= isoIn(0);
+  const isPastGrace = (row) => now() - Date.parse(row.expiresAt) >= GRACE_MS;
+  const isCleanupOver = (row) => now() - Date.parse(row.answeredAt) > CLEANUP_MS;
   const isOn = (check) => config[check]?.status === 'on' && Boolean(adapters[check]);
   const refOf = (provider, providerRef) => (CONFIDENTIAL_REF.includes(provider) ? hashOfRef(providerRef, key) : providerRef);
   const sellerOf = async (id) => { try { return await readSeller(id); } catch { throw coded('seller_unreadable'); } };
@@ -66,7 +73,7 @@ export function createVerificationService({ store, adapters, config, readSeller,
   async function sellerFor({ sellerId, check }) {
     if (!CHECK_NAMES.includes(check)) throw coded('check_unknown');
     if (!isOn(check)) throw coded(config[check]?.reason ?? 'not_configured');
-    if (!isKey(key)) throw coded('hash_key_missing');
+    needKey();
     const seller = await sellerOf(sellerId);
     if (!seller) throw coded('seller_missing');
     if (!isReal(seller)) throw coded('simulated_seller');
@@ -78,14 +85,16 @@ export function createVerificationService({ store, adapters, config, readSeller,
   /** What a start would do. No call and no write. */
   async function preview({ sellerId, check }) {
     const { provider = null, live = false } = CHECK_NAMES.includes(check) ? config[check] ?? {} : {};
-    const about = { check, provider, live, costs: true, sentAtStart: ['random_reference'], sentWithAnswer: SENT_WITH_ANSWER[check] ?? [], startedToday: null, dailyLimit: config.dailyLimit };
+    const about = { check, provider, live, costs: true, readsFirst: false, sentAtStart: ['random_reference'], sentWithAnswer: SENT_WITH_ANSWER[check] ?? [], startedToday: null, dailyLimit: config.dailyLimit };
     try {
       await sellerFor({ sellerId, check });
-      const at = isoIn(0), open = await store.openFor(sellerId, check);
-      about.startedToday = await store.startedToday(at);
-      if (open && !(open.state === 'reserved' && open.expiresAt <= at)) throw coded('open_request');
+      const open = await store.openFor(sellerId, check);
+      about.startedToday = await store.startedToday(isoIn(0));
+      if (open && !isOver(open)) throw coded('open_request');
       if (about.startedToday >= config.dailyLimit) throw coded('daily_limit');
-      return { possible: true, reason: null, ...about };
+      // a start would read the old one first, and stop when that gives an answer
+      about.readsFirst = open?.state === 'open';
+      return { possible: true, reason: about.readsFirst ? 'expired_request' : null, ...about };
     } catch (error) { return { possible: false, reason: codeOf(error), ...about }; }
   }
 
@@ -103,10 +112,27 @@ export function createVerificationService({ store, adapters, config, readSeller,
     return { status: 'started', id, url, expiresAt };
   }
 
-  /** @returns {Promise<{ status: 'started', id, url, expiresAt } | { status: 'refused', reason: string }>} never rejects */
+  /** An expired request of the same seller and check is read once more before a new one is paid for. @returns null when nothing is in the way, or the refusal */
+  async function settleExpired({ sellerId, check }) {
+    const open = await store.openFor(sellerId, check);
+    if (open?.state !== 'open' || !isOver(open)) return null;   // reserve() says the rest
+    if (await store.startedToday(isoIn(0)) >= config.dailyLimit) return { status: 'refused', reason: 'daily_limit' };
+    const said = await answer(open.id);
+    await said.told;
+    if (said.outcome === 'retry') return { status: 'refused', reason: 'retry', code: said.code };
+    if (said.outcome === 'pending' || said.outcome === 'busy') return { status: 'refused', reason: said.outcome };
+    // answered by us or by somebody else in the meantime
+    const row = (await store.latestFor(sellerId)).find(r => r.id === open.id);
+    return ['confirmed', 'contradicted'].includes(row && resultOf(row).outcome) ? { status: 'refused', reason: 'answered_now' } : null;
+  }
+
+  /** @returns {Promise<{ status: 'started', id, url, expiresAt } | { status: 'refused', reason: string, code?: string }>} never rejects; code: why a
+   *  retry is needed */
   async function start({ sellerId, check }) {
     try {
       const seller = await sellerFor({ sellerId, check });
+      const inTheWay = await settleExpired({ sellerId, check });
+      if (inTheWay) return inTheWay;
       const id = randomUUID(), at = isoIn(0);
       await store.endLost(at);
       const said = await store.reserve({
@@ -121,19 +147,26 @@ export function createVerificationService({ store, adapters, config, readSeller,
     } catch (error) { return { status: 'refused', reason: codeOf(error) }; }
   }
 
-  async function tell(sellerId) {
-    if (!onAnswered) return;
-    try { await withLimit(async () => onAnswered(sellerId), tellLimitMs); } catch (error) { console.warn('[SellerVerification] assessment not renewed:', codeOf(error)); }
+  /** Never rejects. @returns {Promise<boolean>} */
+  async function tell({ id, sellerId }) {
+    if (!onAnswered) return false;
+    try {
+      await withLimit(async () => onAnswered(sellerId), tellLimitMs);
+      await store.setTold(id, isoIn(0));
+      return true;
+    } catch (error) { console.warn('[SellerVerification] assessment not renewed:', codeOf(error)); return false; }
   }
 
   /** A read answer cannot be read again, so one failure of the database must not lose it. */
   async function save(row, claimId, answer, { fits }) {
-    const at = isoIn(0), source = adapters[row.check].name;
+    const at = isoIn(0), source = adapters[row.check]?.name ?? null;
     const result = fits ? toCheckResult(answer, { check: row.check, source, checkedAt: at }) : unknownResult(row.check, 'not_run', { source, checkedAt: at, simulated: !answer.live });
     // after a token that is over there is nothing to try again with
     const values = { at, result, live: answer.live, code: answer.code, cleanup: answer.cleanup, keepBox: answer.cleanup !== null && row.box !== null && canRetry(answer.code) };
+    let isUnclear = false;
     for (let triesLeft = SAVE_TRIES; ; triesLeft--) {
-      try { return await store.saveAnswer(row.id, claimId, values); } catch (error) { if (triesLeft <= 1) throw error; }
+      // refused after a try without a reply: that one may have saved it, and telling twice does no harm
+      try { return await store.saveAnswer(row.id, claimId, values) || isUnclear; } catch (error) { if (triesLeft <= 1) throw error; isUnclear = true; }
     }
   }
 
@@ -142,18 +175,25 @@ export function createVerificationService({ store, adapters, config, readSeller,
     const adapter = adapters[row.check];
     let ref;
     try { ref = row.box === null ? row.ref : openToken(row.box, { key, id: row.id }); } catch (error) { return { answer: failed(codeOf(error), { live: adapter.live, retry: false }), fits: true }; }
+    // read now, a paid answer would be lost, because what it was about cannot be compared; with the old key back it can
+    if (!isSameKey(row.bound, key)) {
+      if (!isPastGrace(row)) throw coded('key_changed');
+      await attempt(() => adapter.close(ref));
+      return { answer: failed('key_changed', { live: adapter.live, retry: false }), fits: true };
+    }
     const seller = await sellerOf(row.sellerId);
     // about other details by now: it is read all the same, so that nothing is left at the provider, but nothing is sent or compared
     const fits = Boolean(seller) && isReal(seller) && isSameBinding(row.bound, bindingOf(seller, row.check, key));
-    const over = now() - Date.parse(row.expiresAt);
-    if (over >= 0) await attempt(() => adapter.close(ref));   // from here on the answer is final
+    if (isOver(row)) await attempt(() => adapter.close(ref));   // from here on the answer is final
     const answer = await adapter.fetchResult(ref, fits ? statedOf(seller, row.check) : null);
-    if (over < GRACE_MS) return { answer, fits };
+    if (!isPastGrace(row)) return { answer, fits };
     return { answer: answer.state === 'pending' ? answered(row.check, { outcome: 'unknown', reason: 'not_answered', live: answer.live }) : { ...answer, retry: false }, fits };
   }
 
-  /** @returns {Promise<{ outcome: 'answered'|'already_answered'|'pending'|'retry'|'busy', code?: string }>} rejects when the database fails */
+  /** @returns {Promise<{ outcome: 'answered'|'already_answered'|'pending'|'retry'|'busy', code?: string, told?: Promise<boolean> }>} as soon as the answer
+   *  is stored; told: when the assessment was renewed, never rejects. Rejects without a key and when the database fails */
   async function answer(id) {
+    needKey();
     const claimId = randomUUID();
     const row = await store.claim(id, { claimId, at: isoIn(0), until: isoIn(CLAIM_MS), state: 'open' });
     if (row === null) return { outcome: 'busy' };
@@ -167,8 +207,24 @@ export function createVerificationService({ store, adapters, config, readSeller,
       return got.answer.state === 'pending' ? { outcome: 'pending' } : { outcome: 'retry', code: got.answer.code };
     }
     if (!await save(row, claimId, got.answer, got)) return { outcome: 'already_answered' };
-    await tell(row.sellerId);
-    return { outcome: 'answered' };
+    return { outcome: 'answered', told: tell(row) };
+  }
+
+  /** answer() for a delivery that cannot wait: after the wait the read goes on, and stores its answer by itself. */
+  async function answerWithin(id, ms) {
+    const reading = answer(id).catch(error => ({ outcome: 'retry', code: codeOf(error) }));
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, ms, { outcome: 'retry', code: 'still_reading' }); });
+    try { return await Promise.race([reading, late]); } finally { clearTimeout(timer); }
+  }
+
+  /** The provider is switched off and the request is over: it ends without asking anybody. */
+  async function endUnasked({ id }) {
+    const claimId = randomUUID();
+    const row = await store.claim(id, { claimId, at: isoIn(0), until: isoIn(CLAIM_MS), state: 'open' });
+    if (row === null || !await save(row, claimId, failed('provider_off', { live: row.live, retry: false }), { fits: true })) return false;
+    await tell(row);
+    return true;
   }
 
   /** The message only says which request to look at. 503: the provider should send it again. @returns {Promise<{ http: 200|400|404|503, code: string }>} never rejects */
@@ -183,7 +239,7 @@ export function createVerificationService({ store, adapters, config, readSeller,
       const row = await store.findByRef(provider, ref);
       if (row === null) return { http: 200, code: 'unknown_reference' };
       if (row.state === 'finished') return { http: 200, code: 'already_answered' };
-      const { outcome, code = outcome } = await answer(row.id);
+      const { outcome, code = outcome } = await answerWithin(row.id, webhookWaitMs);
       if (outcome === 'busy' && (await store.findByRef(provider, ref))?.state === 'finished') return { http: 200, code: 'already_answered' };
       return { http: outcome === 'busy' || outcome === 'retry' ? 503 : 200, code };
     } catch (error) { return { http: 503, code: codeOf(error) }; }
@@ -191,10 +247,11 @@ export function createVerificationService({ store, adapters, config, readSeller,
 
   /** Tries once more to remove what is left at the provider. @returns {Promise<boolean|null>} null: somebody else is at it */
   async function cleanUp({ id }) {
+    needKey();
     const claimId = randomUUID();
     const row = await store.claim(id, { claimId, at: isoIn(0), until: isoIn(CLAIM_MS), state: 'finished' });
     if (row === null || row.box === null) { if (row) await store.release(id, claimId); return null; }
-    if (now() - Date.parse(row.answeredAt) > CLEANUP_MS) { await store.saveCleanup(id, claimId, { cleanup: row.cleanup, keepBox: false }); return false; }
+    if (isCleanupOver(row)) { await store.saveCleanup(id, claimId, { cleanup: row.cleanup, keepBox: false }); return false; }
     let said;
     try { said = await adapters[row.check].forget(openToken(row.box, { key, id })); } catch (error) { said = { ok: false, code: codeOf(error) }; }
     const again = !said.ok && said.code !== 'box_unreadable' && canRetry(said.code);
@@ -202,21 +259,27 @@ export function createVerificationService({ store, adapters, config, readSeller,
     return said.ok;
   }
 
-  /** Asks for every open request and ends those that are over. Rejects when the database fails. */
+  /** Asks for every open request and ends those that are over. Rejects without a key, before anything is read or written, and when the
+   *  database fails. */
   async function refresh() {
-    const counts = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, lost: await store.endLost(isoIn(0)), cleaned: 0, cleanupLeft: 0 };
-    // read before the answers: what was left behind just now has had its tries
-    const cleanups = await store.openCleanups();
+    needKey();
+    const counts = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: await store.endLost(isoIn(0)), cleaned: 0, cleanupLeft: 0, told: 0, untold: 0 };
+    const isAsked = (row) => isOn(row.check) && config[row.check].provider === row.provider;
+    // both read before the answers: those have had their tries
+    const cleanups = await store.openCleanups(), untold = onAnswered ? await store.untold() : [];
     for (const row of await store.openRequests()) {
       counts.open++;
-      if (!isOn(row.check) || config[row.check].provider !== row.provider) { counts.off++; continue; }
-      const { outcome } = await answer(row.id);
+      if (!isAsked(row)) { counts[isPastGrace(row) && await endUnasked(row) ? 'ended' : 'off']++; continue; }
+      const { outcome, told } = await answer(row.id);
+      await told;
       counts[outcome === 'already_answered' ? 'busy' : outcome]++;
     }
     for (const row of cleanups) {
-      if (!isOn(row.check) || config[row.check].provider !== row.provider) { counts.cleanupLeft++; continue; }
-      if (await cleanUp(row)) counts.cleaned++; else counts.cleanupLeft++;
+      // a switched-off provider is not asked, but what is over is emptied
+      const isDue = isAsked(row) || isCleanupOver(row);
+      if (isDue && await cleanUp(row)) counts.cleaned++; else counts.cleanupLeft++;
     }
+    for (const row of untold) counts[await tell(row) ? 'told' : 'untold']++;
     return counts;
   }
 
@@ -236,7 +299,9 @@ export function createVerificationService({ store, adapters, config, readSeller,
       const rows = isReal(seller) ? await store.latestFor(seller.sellerId) : [];
       return CHECK_NAMES.map((check) => {
         const bound = bindingOf(seller, check, key), row = rows.find(r => r.check === check && isSameBinding(r.bound, bound));
-        return row ? resultOf(row) : unknownResult(check, 'not_run');
+        if (row) return resultOf(row);
+        // made with another key: whether it is about these details cannot be told
+        return unknownResult(check, rows.some(r => r.check === check && !isSameKey(r.bound, key)) ? 'unavailable' : 'not_run');
       });
     } catch { return CHECK_NAMES.map(c => unknownResult(c, 'unavailable')); }
   }

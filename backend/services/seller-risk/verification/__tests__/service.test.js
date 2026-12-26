@@ -12,6 +12,7 @@ const SELLER = Object.freeze({ sellerId: 'SLR-1', name: 'Ann Invented', business
 const TOKEN = 'link-production-invented-0001';
 const FACTS = { bank: { ownershipMatch: true }, identity: { nameMatch: true } };
 const confirmed = (check, over = {}) => answered(check, { outcome: 'confirmed', reason: 'verified', facts: FACTS[check], live: true, ...over });
+const NO_COUNTS = { open: 0, answered: 0, pending: 0, retry: 0, busy: 0, off: 0, ended: 0, lost: 0, cleaned: 0, cleanupLeft: 0, told: 0, untold: 0 };
 const mismatch = (check) => answered(check, { outcome: 'contradicted', reason: 'mismatch', live: true });
 
 function setup({ config, sellers = { 'SLR-1': SELLER }, key = KEY, live = true, ...options } = {}) {
@@ -65,6 +66,7 @@ describe('start', () => {
     [{ sellers: { 'SLR-1': { ...SELLER, name: 'Invented Crates' } } }, identity, 'name_missing'],
     [{ sellers: { 'SLR-1': { ...SELLER, name: '李 安' } } }, identity, 'name_not_comparable'],
     [{ sellers: { 'SLR-1': { ...SELLER, name: 'Ann' } } }, identity, 'name_not_comparable'],
+    [{ sellers: { 'SLR-1': { ...SELLER, name: 'John Jr' } } }, identity, 'name_not_comparable'],
     [{ key: null }, bank, 'hash_key_missing'],
     [{ config: { dailyLimit: 0 } }, bank, 'daily_limit'],
     [{}, { sellerId: 'SLR-1', check: 'constructor' }, 'check_unknown'],
@@ -76,6 +78,10 @@ describe('start', () => {
   });
   it('a sole trader who trades under their own name can be checked', async () => {
     const s = setup({ sellers: { 'SLR-1': { ...SELLER, businessName: 'Ann Invented', businessType: 'Sole Trader' } } });
+    expect((await s.service.start(identity)).status).toBe('started');
+  });
+  it('a suffix is no surname', async () => {
+    const s = setup({ sellers: { 'SLR-1': { ...SELLER, name: 'Ann Invented Jr.' } } });
     expect((await s.service.start(identity)).status).toBe('started');
   });
   it('several at once lead to one call', async () => {
@@ -98,6 +104,15 @@ describe('start', () => {
     expect(s.adapters.identity.close).toHaveBeenCalledWith('vs_invented0');
     expect(s.rows()).toMatchObject([{ state: 'finished', code: 'query_failed' }]);
   });
+  it('a reference that was saved without a reply ends too', async () => {
+    const s = setup();
+    const setStarted = s.store.setStarted;
+    s.store.setStarted = async (...args) => { await setStarted(...args); throw Object.assign(new Error('x'), { code: 'query_failed' }); };
+    expect(await s.service.start(bank)).toEqual({ status: 'refused', reason: 'query_failed' });
+    expect(s.rows()).toMatchObject([{ state: 'finished', code: 'query_failed', link_box: null }]);
+    s.store.setStarted = setStarted;
+    expect((await s.service.start(bank)).status).toBe('started');
+  });
   it('after a crash the reservation blocks for ten minutes and no longer', async () => {
     const s = setup();
     s.adapters.bank.start.mockImplementationOnce(() => new Promise(() => {}));
@@ -117,10 +132,66 @@ describe('start', () => {
   });
 });
 
+describe('start with an expired request', () => {
+  const expired = async (reply, options) => {
+    const s = setup(options);
+    await s.service.start(identity);
+    s.clock.now += 25 * HOUR;
+    s.adapters.identity.start.mockClear();
+    if (reply) s.adapters.identity.fetchResult.mockResolvedValueOnce(reply);
+    return s;
+  };
+  it('reads it first; a finding is an answer and no new check is paid for', async () => {
+    for (const reply of [confirmed('identity'), mismatch('identity')]) {
+      const s = await expired(reply);
+      expect(await s.service.start(identity)).toEqual({ status: 'refused', reason: 'answered_now' });
+      expect(s.adapters.identity.start).not.toHaveBeenCalled();
+      expect(s.adapters.identity.close).toHaveBeenCalledTimes(1);
+      expect(s.rows()).toMatchObject([{ state: 'finished', told_at: expect.any(String) }]);
+    }
+  });
+  it('without a finding the new one starts', async () => {
+    const s = await expired(answered('identity', { outcome: 'unknown', reason: 'not_answered', live: true }));
+    expect((await s.service.start(identity)).status).toBe('started');
+    expect(s.rows().map(r => r.state)).toEqual(['finished', 'open']);
+  });
+  it('nor does it start while the old one may still be answered', async () => {
+    const waiting = await expired(pending({ live: true }));
+    expect(await waiting.service.start(identity)).toEqual({ status: 'refused', reason: 'pending' });
+    const later = await expired(failed('timeout', { live: true }));
+    expect(await later.service.start(identity)).toEqual({ status: 'refused', reason: 'retry', code: 'timeout' });
+    const held = await expired();
+    await held.store.claim(held.rows()[0].id, { claimId: 'x', at: new Date(held.clock.now).toISOString(), until: new Date(held.clock.now + MIN).toISOString(), state: 'open' });
+    expect(await held.service.start(identity)).toEqual({ status: 'refused', reason: 'busy' });
+    for (const s of [waiting, later, held]) { expect(s.rows()).toMatchObject([{ state: 'open' }]); expect(s.adapters.identity.start).not.toHaveBeenCalled(); }
+  });
+  it('one that somebody else has just answered is looked up, not paid for again', async () => {
+    const s = await expired();
+    const saveAnswer = s.store.saveAnswer;
+    s.store.saveAnswer = async (...args) => { await saveAnswer(...args); return false; };
+    expect(await s.service.start(identity)).toEqual({ status: 'refused', reason: 'answered_now' });
+  });
+  it('every other refusal comes before the read', async () => {
+    const s = await expired(null, { config: { dailyLimit: 1 } });
+    s.sellers['SLR-1'] = { ...SELLER, name: undefined };
+    expect((await s.service.start(identity)).reason).toBe('name_missing');
+    s.sellers['SLR-1'] = SELLER;
+    s.sellers['SLR-2'] = { ...SELLER, sellerId: 'SLR-2' };
+    expect((await s.service.start({ sellerId: 'SLR-2', check: 'identity' })).status).toBe('started');
+    expect((await s.service.start(identity)).reason).toBe('daily_limit');
+    expect(s.adapters.identity.fetchResult).not.toHaveBeenCalled();
+  });
+  it('preview says so and reads nothing', async () => {
+    const s = await expired();
+    expect(await s.service.preview(identity)).toMatchObject({ possible: true, reason: 'expired_request', readsFirst: true });
+    expect(s.adapters.identity.fetchResult).not.toHaveBeenCalled();
+  });
+});
+
 describe('preview', () => {
   it('says what would go where, without a call or a write', async () => {
     const s = setup();
-    expect(await s.service.preview(bank)).toEqual({ possible: true, reason: null, check: 'bank', provider: 'plaid', live: true, costs: true, sentAtStart: ['random_reference'], sentWithAnswer: ['person_name', 'business_name'], startedToday: 0, dailyLimit: 20 });
+    expect(await s.service.preview(bank)).toEqual({ possible: true, reason: null, check: 'bank', provider: 'plaid', live: true, costs: true, readsFirst: false, sentAtStart: ['random_reference'], sentWithAnswer: ['person_name', 'business_name'], startedToday: 0, dailyLimit: 20 });
     expect(await s.service.preview(identity)).toMatchObject({ provider: 'stripe', sentAtStart: ['random_reference'], sentWithAnswer: [] });
     expect(s.adapters.bank.start).not.toHaveBeenCalled();
     expect(s.log.every(l => l.sql.startsWith('SELECT'))).toBe(true);
@@ -156,6 +227,7 @@ describe('webhook', () => {
   it('a repeated one changes nothing and does not read again', async () => {
     const s = setup();
     await s.service.start(bank); await s.hook('plaid', TOKEN);
+    await vi.waitFor(() => expect(s.rows()[0].told_at).not.toBeNull());
     const before = s.rows();
     s.adapters.bank.fetchResult.mockResolvedValue(mismatch('bank'));
     expect(await s.hook('plaid', TOKEN)).toEqual({ http: 200, code: 'already_answered' });
@@ -172,6 +244,7 @@ describe('webhook', () => {
   it('two at the same time read once', async () => {
     const s = setup();
     await s.service.start(bank);
+    s.adapters.bank.fetchResult.mockImplementationOnce(async () => { await new Promise(r => { setTimeout(r, 20); }); return confirmed('bank'); });
     const said = await Promise.all([s.hook('plaid', TOKEN), s.hook('plaid', TOKEN)]);
     expect(s.adapters.bank.fetchResult).toHaveBeenCalledTimes(1);
     expect(said).toContainEqual({ http: 200, code: 'answered' });
@@ -225,7 +298,7 @@ describe('webhook', () => {
       await s.service.start(bank);
       expect(await s.hook('plaid', TOKEN)).toEqual({ http: 200, code: 'answered' });
     }
-    expect(warn).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(3));
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Ann/);
     warn.mockRestore();
   });
@@ -272,12 +345,116 @@ describe('webhook', () => {
   });
 });
 
+describe('webhook that takes long', () => {
+  it('503 while the read goes on; its answer is stored and the next delivery gets 200', async () => {
+    const s = setup({ webhookWaitMs: 20 });
+    await s.service.start(bank);
+    let finish;
+    s.adapters.bank.fetchResult.mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    expect(await s.hook('plaid', TOKEN)).toEqual({ http: 503, code: 'still_reading' });
+    expect(await s.hook('plaid', TOKEN)).toEqual({ http: 503, code: 'busy' });
+    finish(confirmed('bank'));
+    await vi.waitFor(() => expect(s.rows()[0].state).toBe('finished'));
+    expect(await s.hook('plaid', TOKEN)).toEqual({ http: 200, code: 'already_answered' });
+    expect(s.adapters.bank.fetchResult).toHaveBeenCalledTimes(1);
+  });
+  it('a failure in the background is caught there', async () => {
+    const s = setup({ webhookWaitMs: 20 });
+    const unhandled = vi.fn(); process.on('unhandledRejection', unhandled);
+    await s.service.start(bank);
+    let finish;
+    s.adapters.bank.fetchResult.mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    await s.hook('plaid', TOKEN);
+    s.state.down = true;
+    finish(confirmed('bank'));
+    await new Promise(r => { setTimeout(r, 30); });
+    process.off('unhandledRejection', unhandled);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+  it('a slow assessment does not hold up the reply', async () => {
+    const s = setup({ webhookWaitMs: 50, onAnswered: () => new Promise(() => {}), tellLimitMs: 100 });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await s.service.start(bank);
+    expect(await s.hook('plaid', TOKEN)).toEqual({ http: 200, code: 'answered' });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    warn.mockRestore();
+  });
+});
+
+describe('refresh without the right key', () => {
+  it('a missing or malformed key is refused before any read or write', async () => {
+    const s = setup();
+    await s.service.start(bank); await s.service.start(identity);
+    const before = s.rows();
+    s.log.length = 0;
+    for (const key of [null, undefined, '', 'xyz']) {
+      const service = createVerificationService({ store: s.store, adapters: s.adapters, config: { identity: { status: 'on', provider: 'stripe' }, bank: { status: 'on', provider: 'plaid' }, dailyLimit: 20 }, readSeller: s.readSeller, key, now: () => NOW + 60 * HOUR });
+      await expect(service.refresh()).rejects.toMatchObject({ code: 'hash_key_missing' });
+    }
+    expect(s.log).toEqual([]);
+    expect(s.rows()).toEqual(before);
+    expect(s.adapters.bank.fetchResult.mock.calls.length + s.adapters.identity.fetchResult.mock.calls.length).toBe(0);
+  });
+  it('under another key an identity request waits unread, and the old key brings its answer back', async () => {
+    const s = setup();
+    await s.service.start(identity);
+    const renewed = (now) => createVerificationService({ store: s.store, adapters: s.adapters, config: { identity: { status: 'on', provider: 'stripe' }, bank: { status: 'off' }, dailyLimit: 20 }, readSeller: s.readSeller, key: 'cd'.repeat(32), now: () => now });
+    expect(await renewed(NOW).refresh()).toMatchObject({ retry: 1, answered: 0 });
+    expect(await renewed(NOW).handleWebhook({ provider: 'stripe', headers: {}, rawBody: 'vs_invented0' })).toEqual({ http: 503, code: 'key_changed' });
+    expect(s.adapters.identity.fetchResult).not.toHaveBeenCalled();
+    expect(s.rows()[0]).toMatchObject({ state: 'open', claim_id: null });
+    expect(await s.service.refresh()).toMatchObject({ answered: 1 });
+    expect(JSON.parse(s.rows()[0].result).outcome).toBe('confirmed');
+    // an answer of the old key cannot be compared: that is not "not run"
+    expect((await renewed(NOW).resultsFor(SELLER))[0]).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
+  });
+  it('when it is over it ends with that code', async () => {
+    const s = setup();
+    await s.service.start(identity);
+    const renewed = createVerificationService({ store: s.store, adapters: s.adapters, config: { identity: { status: 'on', provider: 'stripe' }, bank: { status: 'off' }, dailyLimit: 20 }, readSeller: s.readSeller, key: 'cd'.repeat(32), now: () => NOW + 49 * HOUR });
+    expect(await renewed.refresh()).toMatchObject({ answered: 1 });
+    expect(s.rows()[0]).toMatchObject({ state: 'finished', code: 'key_changed' });
+    expect(JSON.parse(s.rows()[0].result)).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
+  });
+});
+
+describe('telling', () => {
+  it('what could not be told is told by the next refresh, once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = setup();
+    await s.service.start(bank);
+    s.onAnswered.mockRejectedValueOnce(new Error('Ann Invented')).mockRejectedValueOnce(new Error('Ann Invented'));
+    await s.hook('plaid', TOKEN);
+    expect(await s.service.refresh()).toEqual({ ...NO_COUNTS, untold: 1 });
+    expect(s.rows()[0].told_at).toBeNull();
+    expect(await s.service.refresh()).toEqual({ ...NO_COUNTS, told: 1 });
+    expect(s.rows()[0].told_at).toBe('2026-12-26T12:00:00.000Z');
+    expect(await s.service.refresh()).toEqual(NO_COUNTS);
+    expect(s.onAnswered).toHaveBeenCalledTimes(3);
+    warn.mockRestore();
+  });
+  it('an answer whose save reply was lost is told', async () => {
+    for (const lost of [1, 3]) {
+      const s = setup();
+      await s.service.start(bank);
+      const saveAnswer = s.store.saveAnswer;
+      let n = 0;
+      s.store.saveAnswer = async (...args) => { const saved = await saveAnswer(...args); if (n++ < lost) throw Object.assign(new Error('x'), { code: 'query_failed' }); return saved; };
+      expect((await s.hook('plaid', TOKEN)).http).toBe(lost === 1 ? 200 : 503);
+      await s.service.refresh();
+      expect(s.onAnswered).toHaveBeenCalledWith('SLR-1');
+      expect(s.rows()[0]).toMatchObject({ state: 'finished', told_at: expect.any(String) });
+      expect(await s.hook('plaid', TOKEN)).toEqual({ http: 200, code: 'already_answered' });
+    }
+  });
+});
+
 describe('refresh', () => {
   it('asks for each open request', async () => {
     const s = setup();
     await s.service.start(bank); await s.service.start(identity);
     s.adapters.identity.fetchResult.mockResolvedValueOnce(pending({ live: true }));
-    expect(await s.service.refresh()).toEqual({ open: 2, answered: 1, pending: 1, retry: 0, busy: 0, off: 0, lost: 0, cleaned: 0, cleanupLeft: 0 });
+    expect(await s.service.refresh()).toEqual({ ...NO_COUNTS, open: 2, answered: 1, pending: 1 });
     expect(s.adapters.identity.close).not.toHaveBeenCalled();
   });
   it('with a new hash key every open bank request ends as unknown', async () => {
@@ -338,6 +515,24 @@ describe('refresh', () => {
     await s.service.start(bank);
     const off = createVerificationService({ store: s.store, adapters: {}, config: { identity: { status: 'off' }, bank: { status: 'off' }, dailyLimit: 20 }, readSeller: s.readSeller, key: KEY, now: () => NOW });
     expect(await off.refresh()).toMatchObject({ open: 1, off: 1, answered: 0 });
+    expect(s.rows()[0].state).toBe('open');
+  });
+  it('with a switched-off provider what is over ends, without asking', async () => {
+    const s = setup();
+    await s.service.start(bank);
+    s.adapters.bank.fetchResult.mockResolvedValueOnce(confirmed('bank', { cleanup: 'item_not_removed' }));
+    await s.hook('plaid', TOKEN);
+    s.clock.now += MIN;
+    await s.service.start(bank);
+    s.adapters.bank.fetchResult.mockClear();
+    const off = createVerificationService({ store: s.store, adapters: {}, config: { identity: { status: 'off' }, bank: { status: 'off' }, dailyLimit: 20 }, readSeller: s.readSeller, key: KEY, now: () => s.clock.now, onAnswered: s.onAnswered });
+    expect(await off.refresh()).toMatchObject({ off: 1, ended: 0, cleanupLeft: 1 });
+    expect(s.rows().every(r => r.link_box !== null)).toBe(true);
+    s.clock.now += 49 * HOUR;
+    expect(await off.refresh()).toMatchObject({ off: 0, ended: 1, cleanupLeft: 1 });
+    expect(s.rows()).toMatchObject([{ link_box: null, cleanup: 'item_not_removed' }, { link_box: null, state: 'finished', code: 'provider_off', live: 1 }]);
+    expect(JSON.parse(s.rows()[1].result)).toMatchObject({ outcome: 'unknown', reason: 'unavailable' });
+    expect(s.adapters.bank.fetchResult.mock.calls.length + s.adapters.bank.close.mock.calls.length + s.adapters.bank.forget.mock.calls.length).toBe(0);
   });
   it('says when the database fails', async () => {
     const s = setup(); s.state.down = true;
