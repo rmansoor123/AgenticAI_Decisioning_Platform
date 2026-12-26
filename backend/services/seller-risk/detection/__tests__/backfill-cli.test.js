@@ -57,6 +57,18 @@ describe('seller:priority-backfill', () => {
     expect(lines.at(-1)).toBe('done: recorded 2; failures: none');
     expect(['S0', 'S1'].map(id => t.row(id).reviewPriority.priority)).toEqual(['high', 'normal']);
   });
+  it('repairs a priority whose own time is damaged, once; an assessment without a readable time is unclear', async () => {
+    world(); await run(['--apply']);
+    t.put('S0', { ...t.row('S0'), reviewPriority: { ...t.row('S0').reviewPriority, at: 'x' } });
+    expect(await run(['--apply'])).toBe(0);
+    expect(lines.at(-1)).toBe('done: recorded 1; failures: none');
+    await run(['--apply']);
+    expect(lines.at(-1)).toBe('done: none; failures: none');
+    put('U1', honestOf(GOOD, { at: 'x' })); put('U2', honestOf(GOOD), linksOf({ at: 'x' }));
+    expect(await run()).toBe(1);
+    expect(lines[1]).toBe('unclear: time_unreadable 2');
+    expect(await run(['--apply'])).toBe(1);
+  });
   it('writes nothing at all while something is unclear, and says what', async () => {
     world();
     put('U1', honestOf(GOOD), null); put('U2', honestOf(GOOD), linksOf({ status: 'unavailable' }));

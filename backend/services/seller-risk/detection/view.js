@@ -7,7 +7,7 @@ import { CHECKS } from '../checks/result.js';
 import { FINDINGS } from './findings.js';
 import { pointsNow } from './points.js';
 import { priorityOf } from './priority.js';
-import { madeFromOf, reviewOf } from './review.js';
+import { hasTimes, madeFromOf, reviewOf } from './review.js';
 
 const UNREAD = 'unread_';
 const PARTS = [...CHECKS, 'checks', 'links', 'duplicates'];
@@ -15,10 +15,9 @@ function must(ok) { if (!ok) throw new Error('unreadable'); }
 
 const findingOf = ({ code }) => { must(Object.hasOwn(FINDINGS, code)); return { code, group: FINDINGS[code].group }; };
 const unreadOf = (note) => { const group = note.slice(UNREAD.length); must(PARTS.includes(group)); return { code: 'unread', group }; };
-const isMoment = (a) => isIsoTs(a.at) && (a.renewedAt === null || isIsoTs(a.renewedAt));
 
 function viewOf({ at, madeFrom, ...stored }, seller, points) {
-  must(isIsoTs(at) && isMoment(madeFrom.checks) && (madeFrom.links === null || isMoment(madeFrom.links)));
+  must(isIsoTs(at) && hasTimes(madeFrom));
   const made = priorityOf([...stored.items.map(findingOf), ...stored.notes.filter(n => n.startsWith(UNREAD)).map(unreadOf)], points);
   must(isDeepStrictEqual(stored, JSON.parse(JSON.stringify(made))));
   const today = madeFromOf(seller);

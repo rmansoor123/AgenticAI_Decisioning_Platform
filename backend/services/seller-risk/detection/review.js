@@ -1,5 +1,6 @@
 // backend/services/seller-risk/detection/review.js — the review priority that follows from the assessments stored with a seller (plan S3 Task 3). Pure. The same
 // assessments always give the same answer, so whether a stored priority is still the right one can be found out by making it again.
+import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { findingsOf } from './findings.js';
 import { priorityOf } from './priority.js';
 
@@ -12,6 +13,10 @@ const nameOf = (a) => (isRecord(a) ? { version: a.version ?? null, at: a.at ?? n
 
 /** @param {object} seller the stored data of one seller */
 export const madeFromOf = (seller) => plain({ checks: nameOf(seller?.honestAssessment), links: nameOf(seller?.linkAssessment) });
+
+const isMoment = (a) => isIsoTs(a.at) && (a.renewedAt === null || isIsoTs(a.renewedAt));
+/** Whether the assessments named there have real times. Without them nobody can tell a newer one, and no page can show the priority. */
+export const hasTimes = ({ checks, links }) => isMoment(checks) && (links === null || isMoment(links));
 
 /**
  * @param {object} points of points.js

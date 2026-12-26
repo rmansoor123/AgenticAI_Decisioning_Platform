@@ -4,12 +4,13 @@
 // One statement sets this one field, and only while the row still holds the assessments and the priority that were read. So parallel writers do not lose
 // each other's fields, an older computation never replaces a newer one, and whoever comes too late reads again. `updated_at` stays: the seller did not change.
 import { isDeepStrictEqual } from 'node:util';
+import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { onPostgres, withLimit, LIMIT_MS } from '../assess.js';
 import { codeOf } from '../links/assess.js';
 import { guarded } from '../links/record.js';
 import { pointsNow } from './points.js';
 import { VERSION } from './priority.js';
-import { reviewOf } from './review.js';
+import { hasTimes, reviewOf } from './review.js';
 
 const STATEMENT = `UPDATE sellers SET data = jsonb_set(data, '{reviewPriority}', ?::jsonb, true)
   WHERE seller_id = ? AND data->'honestAssessment' = ?::jsonb
@@ -32,10 +33,11 @@ export async function renewReviewPriority({ db, sellerId, now = Date.now, isPost
     if (!seller) return 'seller_missing';
     const made = reviewOf(seller, used);
     if (made === null) return 'no_assessment';
+    if (!hasTimes(made.madeFrom)) throw fault('time_unreadable');
     const { at, ...held } = seller.reviewPriority ?? {};
     // made by other rules, perhaps newer ones
     if (typeof held.version === 'string' && held.version !== VERSION) throw fault('other_version');
-    if (typeof at === 'string' && isDeepStrictEqual(held, made)) return 'unchanged';
+    if (isIsoTs(at) && isDeepStrictEqual(held, made)) return 'unchanged';
     const said = await db.run(STATEMENT, [json({ ...made, at: new Date(now()).toISOString() }), sellerId, json(seller.honestAssessment), json(seller.linkAssessment), json(seller.reviewPriority)]);
     if (said?.changes === 1) return 'recorded';
   }

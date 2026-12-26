@@ -5,6 +5,7 @@
 // writes nothing. Before the first change every seller is looked at. While one of them is unclear nothing is written:
 //   links_not_done      the links were not assessed or could not be read; npm run seller:link-backfill does that
 //   checks_unreadable   a stored check cannot be read
+//   time_unreadable     the time of an assessment is none, so nobody can tell which one is newer
 //   other_version       a priority of other rules is stored, perhaps of newer ones
 // Sellers without an honest assessment get none and are counted.
 import 'dotenv/config';
@@ -18,7 +19,7 @@ import { guarded } from '../links/record.js';
 import { pointsNow } from './points.js';
 import { VERSION } from './priority.js';
 import { renewReviewPriority } from './record.js';
-import { reviewOf } from './review.js';
+import { hasTimes, reviewOf } from './review.js';
 import { reviewPriorityView } from './view.js';
 
 export const USAGE = `Usage: npm run seller:priority-backfill [-- --apply]
@@ -51,6 +52,7 @@ async function* pagesOf(db, batch) {
 function unclearOf(seller, made) {
   const stored = seller.reviewPriority?.version;
   if (typeof stored === 'string' && stored !== VERSION) return 'other_version';
+  if (!hasTimes(made.madeFrom)) return 'time_unreadable';
   if (made.notes.includes('unread_links')) return 'links_not_done';
   if (['checks', ...CHECKS].some(part => made.notes.includes(`unread_${part}`))) return 'checks_unreadable';
   return null;

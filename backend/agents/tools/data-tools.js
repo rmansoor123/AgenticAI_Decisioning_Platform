@@ -43,8 +43,16 @@ export async function getTableSchemas() {
 
 const MAX_ROWS = 500;
 
-/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and the three fields. */
-const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment|reviewpriority/;
+/** What the platform records beside the decisions of the agents and must not enter them (seller-risk): the table and two of the three fields. */
+const NOT_FOR_AGENTS = /sellerfingerprints|linkassessment|honestassessment/;
+/** The third, reviewPriority, is made of two everyday words, and `needs_review, priority` are two columns: between its letters may stand comments and
+ *  anything but a letter or a comma. Each lookahead keeps what it took, so the time does not explode. */
+const BETWEEN = String.raw`(?:\/\*(?:(?!\*\/)[\s\S])*\*\/|--[^\n]*(?:\n|$)|[^a-z,])*`;
+const REVIEW_PRIORITY = new RegExp([...'reviewpriority'].map((letter, i) => (i === 0 ? letter : `(?=(${BETWEEN}))\\${i}${letter}`)).join(''), 'i');
+/** Functions that put a name together from texts with commas between them. */
+const JOINS = /\b(?:concat|concat_ws|textcat|format|array_to_string|string_agg)\b/i;
+const namesPriority = (text) => REVIEW_PRIORITY.test(text)
+  || (JOINS.test(text) && lettersOf((text.match(/'(?:[^']|'')*'/g) ?? []).join('')).includes('reviewpriority'));
 const lettersOf = (text) => text.toLowerCase().replace(/[^a-z]/g, '');
 const COMMENT = /\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|--[^\n]*/g;
 /** Ways to write a name without its letters: \u0041, \x41, \101, U&"..", chr(65). */
@@ -52,7 +60,7 @@ const HIDDEN_LETTERS = /\\u[0-9a-f]|\\x[0-9a-f]|\\[0-7]{3}|\bu&['"]|\bchr\s*\(/i
 /** Only the letters are compared, so quotes, upper case and 'link' || 'Assessment' change nothing; with and without comments. */
 function isForbiddenFor(sql, params) {
   const values = Array.isArray(params) ? params.filter(p => typeof p === 'string') : [];
-  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)));
+  return HIDDEN_LETTERS.test(sql) || [sql, sql.replace(COMMENT, ''), ...values, values.join('')].some(t => NOT_FOR_AGENTS.test(lettersOf(t)) || namesPriority(t));
 }
 /** A row can still carry them inside another form (the seller as text, the pairs of a seller): by name or by their versions and values. */
 const IN_ROW = /seller_fingerprints|linkAssessment|honestAssessment|reviewPriority|seller-links-v|seller-honest-v|seller-priority-v|slk_[a-p]{32}/i;

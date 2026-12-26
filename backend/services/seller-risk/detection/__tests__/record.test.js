@@ -60,6 +60,34 @@ describe('renewReviewPriority', () => {
     expect(row()).toMatchObject({ status: 'BLOCKED', linkAssessment: { at: LATER }, reviewPriority: { priority: 'high', madeFrom: { links: { at: LATER } } } });
     expect(turn).toBe(2);
   });
+  it('also an honest assessment that changes in between', async () => {
+    t.put('S', { honestAssessment: honestOf(GOOD), linkAssessment: linksOf() });
+    let turn = 0;
+    const db = { ...t.db, run: async (...a) => { if (turn++ === 0) t.put('S', { ...row(), honestAssessment: honestOf(BAD, { renewedAt: LATER }) }); return t.db.run(...a); } };
+    expect(await renew({ db })).toBe('recorded');
+    expect([turn, row().reviewPriority.priority, row().reviewPriority.madeFrom.checks.renewedAt]).toEqual([2, 'high', LATER]);
+  });
+  it('a priority that was stored in between is not overwritten unseen', async () => {
+    t.put('S', { honestAssessment: honestOf(GOOD), linkAssessment: linksOf() });
+    const other = { version: 'seller-priority-v2', priority: 'low' };
+    const db = { ...t.db, run: async (...a) => { t.put('S', { ...row(), reviewPriority: other }); return t.db.run(...a); } };
+    await expect(renew({ db })).rejects.toMatchObject({ code: 'other_version' });
+    expect(row().reviewPriority).toEqual(other);
+  });
+  it('a stored time that is none is repaired; with an assessment whose time is none nothing is stored', async () => {
+    t.put('S', { honestAssessment: honestOf(GOOD), linkAssessment: linksOf() });
+    await renew();
+    const good = row().reviewPriority;
+    for (const at of ['x', '', '2026-13-45T00:00:00.000Z', null, 7]) {
+      t.put('S', { ...row(), reviewPriority: { ...good, at } });
+      expect([at, await renew(), row().reviewPriority]).toEqual([at, 'recorded', good]);
+    }
+    for (const change of [{ honestAssessment: honestOf(GOOD, { at: 'x' }) }, { honestAssessment: honestOf(GOOD, { renewedAt: 'x' }) }, { linkAssessment: linksOf({ at: 'x' }) }]) {
+      t.put('S', { honestAssessment: honestOf(GOOD), linkAssessment: linksOf(), ...change });
+      await expect(renew()).rejects.toMatchObject({ code: 'time_unreadable' });
+      expect(row()).not.toHaveProperty('reviewPriority');
+    }
+  });
   it('an older computation never replaces a newer one, whichever writes first', async () => {
     t.put('S', { honestAssessment: honestOf(GOOD), linkAssessment: linksOf() });
     let release;
