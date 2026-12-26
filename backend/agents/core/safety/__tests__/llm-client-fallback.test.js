@@ -9,11 +9,12 @@ const noCredit = () => Object.assign(new Error('sk-SECRET no credit'), { status:
 const remoteOk = (content = 'remote answer') => ({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
 const localOk = { ok: true, status: 200, json: async () => ({ message: { content: 'local answer' }, done: true, done_reason: 'stop', prompt_eval_count: 7, eval_count: 3 }) };
 
+const psOk = { ok: true, status: 200, json: async () => ({ models: [{ name: 'qwen2.5:7b', context_length: 32768 }] }) };
 let now;
 let fetchFn;
 let costTracker;
 let warn;
-const enable = () => enableLocalFallback({ env: {}, clock: () => now, fetchFn, log: () => {} });
+const enable = () => enableLocalFallback({ env: {}, clock: () => now, fetchFn: (url, init) => (String(url).endsWith('/api/ps') ? psOk : fetchFn(url, init)), log: () => {} });
 function client(create, extra = {}) {
   const c = new LLMClient({ provider: 'openai', model: 'gpt-4o-mini', agentId: 'A', useLlm: false });
   return Object.assign(c, { enabled: true, client: { chat: { completions: { create } } }, costTracker, promptTracking: false }, extra);

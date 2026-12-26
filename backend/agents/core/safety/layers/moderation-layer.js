@@ -8,7 +8,7 @@
  * its own, apart from the one of the chat calls: the moderation endpoint is free and can answer while those are refused.
  */
 import { toText, headTail } from '../constants.js';
-import { errorCode, isOutOfCredit, localFallback, openAiKey, reportOutOfCredit } from '../../llm-fallback.js';
+import { errorCode, isOutOfCredit, limitedRecheck, localFallback, openAiKey, reportOutOfCredit } from '../../llm-fallback.js';
 import { parseLlamaGuard } from './llama-guard-layer.js';
 import { createOpenAI } from '../llm-clients.js';
 
@@ -24,7 +24,7 @@ export const LLAMA_GUARD_FOR = Object.freeze({
   'illicit': ['S2'], 'illicit/violent': ['S1', 'S9']
 });
 const STAND_IN_MAX_CHARS = 8000;   // what the Llama Guard layer reads too
-const RECHECK = Object.freeze({ timeout: 10000, maxRetries: 0 });
+const RECHECK_MS = 10000;
 
 export class ModerationLayer {
   /** `standIn`: { client, model, keepAlive } of Llama Guard, or null. Without `client` only the stand-in is asked. */
@@ -76,7 +76,7 @@ export class ModerationLayer {
     const ticket = state.begin();
     if (ticket.local) return null;
     try {
-      const response = ticket.recheck ? await this.client.moderations.create(params, RECHECK) : await this.client.moderations.create(params);
+      const response = ticket.recheck ? await limitedRecheck((options) => this.client.moderations.create(params, options), RECHECK_MS) : await this.client.moderations.create(params);
       state.succeeded(ticket);
       return response;
     } catch (err) {
@@ -129,7 +129,7 @@ export class ModerationLayer {
       certain[policy.policyId] = hits.length > 0;
       evidence[policy.policyId] = hits.map(h => ({ reason: `moderation by ${this.standIn.model}: ${h}` }));
     }
-    return { scores, certain, evidence, model: this.standIn.model, ...(open ? { unavailable: open } : {}) };
+    return { scores, certain, evidence, model: this.standIn.model, uncalibrated: true, ...(open ? { unavailable: open } : {}) };
   }
 }
 

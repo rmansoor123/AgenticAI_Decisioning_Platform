@@ -97,7 +97,7 @@ export class LLMGateway {
       }
 
       // All others use OpenAI-compatible API
-      const remote = () => this._post(config, body, apiKey, providerName);
+      const remote = (options) => this._post(config, body, apiKey, providerName, options?.signal);
       const platform = localFallback();
       let data;
       if (platform && providerName === 'openai') data = await platform.run({ remote, params: body });
@@ -122,7 +122,7 @@ export class LLMGateway {
     }
   }
 
-  async _post(config, body, apiKey, providerName) {
+  async _post(config, body, apiKey, providerName, signal = null) {
     const response = await fetch(`${config.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -130,7 +130,7 @@ export class LLMGateway {
         'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30000)
+      signal: signal ?? AbortSignal.timeout(30000)
     });
     if (response.ok) return response.json();
     const text = await response.text();

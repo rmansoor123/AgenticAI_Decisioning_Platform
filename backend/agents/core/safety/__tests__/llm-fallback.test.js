@@ -23,7 +23,7 @@ afterEach(() => resetLocalFallback());
 
 describe('isOutOfCredit', () => {
   it('goes by code, type or 402, never by 429 alone and never by the text', () => {
-    for (const e of [noCredit(), { status: 429, code: 'insufficient_quota' }, { status: 429, type: 'insufficient_quota' }, { status: 400, code: 'billing_hard_limit_reached' }, { status: 402 }, { status: 429, error: { code: 'insufficient_quota' } }]) expect(isOutOfCredit(e)).toBe(true);
+    for (const e of [noCredit(), { status: 429, code: 'insufficient_quota' }, { status: 429, code: 'billing_not_active' }, { status: 429, type: 'insufficient_quota' }, { status: 400, code: 'billing_hard_limit_reached' }, { status: 402 }, { status: 429, error: { code: 'insufficient_quota' } }]) expect(isOutOfCredit(e)).toBe(true);
     for (const e of [rateLimit(), { status: 429 }, { status: 429, message: 'insufficient_quota' }, { status: 401, code: 'invalid_api_key' }, { status: 403 }, { status: 500 }, new Error('x'), null, undefined, new LocalModelError('local_timeout')]) expect(isOutOfCredit(e)).toBe(false);
   });
 });
@@ -133,6 +133,48 @@ describe('the fallback of the running platform', () => {
     s.succeeded(r);
     s.outOfCredit(late);
     expect(s.snapshot().state).toBe('openai');
+  });
+
+  it('a recheck whose body never ends: its caller gets a local answer in time, and the next recheck is free again', async () => {
+    vi.useFakeTimers();
+    try {
+      start();
+      let mode = 'none';
+      let signal;
+      const create = vi.fn(async (_p, options) => {
+        if (mode === 'none') throw noCredit();
+        signal = options.signal;
+        return new Promise(() => {});   // status 200, and a body that never ends
+      });
+      const c = wrap(create);
+      await c.chat.completions.create(PARAMS);
+      now += 15 * MIN;
+      mode = 'hang';
+      const answer = c.chat.completions.create(PARAMS);
+      await vi.advanceTimersByTimeAsync(30001);
+      expect(await answer).toMatchObject({ localModel: 'qwen2.5:7b', remoteUnsettled: true });
+      expect(signal.aborted).toBe(true);
+      expect(localFallback().state.snapshot()).toMatchObject({ state: 'local', lastRecheck: { result: 'recheck_timeout' } });
+      now += 15 * MIN;
+      expect(c.plan('gpt-4o-mini').recheckDue).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+  it('an old claim expires, and its late end changes nothing', () => {
+    const s = new CreditState({ recheckMs: 1000, clock: () => now, log });
+    s.outOfCredit(s.begin());
+    now += 1000;
+    const lost = s.begin();
+    expect(s.peek().recheckDue).toBe(false);
+    now += 60000;
+    expect(s.peek().recheckDue).toBe(true);
+    const next = s.begin();
+    expect(next.recheck).toBe(true);
+    s.inconclusive(lost, 'late');
+    expect(s.snapshot().lastRecheck).toBeNull();
+    s.succeeded(next);
+    s.succeeded(lost);
+    expect(s.snapshot().state).toBe('openai');
+    expect(log).toHaveBeenCalledTimes(2);
   });
 
   it('localOnly stays local although a recheck is due, and tells the caller through onLocal', async () => {

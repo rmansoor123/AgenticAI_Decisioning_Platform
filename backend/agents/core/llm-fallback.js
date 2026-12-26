@@ -10,8 +10,10 @@
  */
 import { isHostedModelName, localClientFromEnv } from './local-model-client.js';
 
-const NO_CREDIT = new Set(['insufficient_quota', 'credit_balance_exhausted', 'billing_hard_limit_reached']);
+const NO_CREDIT = new Set(['insufficient_quota', 'credit_balance_exhausted', 'billing_hard_limit_reached',
+  'billing_not_active']);   // the last one is from memory of the API: not seen in a real answer
 const RECHECK_TIMEOUT_MS = 30000;
+const CLAIM_MS = 2 * RECHECK_TIMEOUT_MS;   // after this a recheck that never came back is given up
 export const OUT_OF_CREDIT_TEXT = 'OpenAI has no credit. This process does not fall back to a local model (figures of two models must not mix); it stops asking OpenAI. Add credit and start it again.';
 
 export function isOutOfCredit(err) {
@@ -48,26 +50,27 @@ export class CreditState {
     this.epoch = 0;
     this.since = null;
     this.nextCheckAt = null;
-    this.rechecking = false;
+    this.claim = null;   // { at } of the running recheck
     this.lastRecheck = null;
   }
 
   /** What a call made now would meet; claims nothing. */
   peek() {
     if (this.state === 'openai') return { local: false, recheckDue: false };
-    const due = !this.rechecking && this.clock() >= this.nextCheckAt;
+    const claimed = this.claim !== null && this.clock() - this.claim.at < CLAIM_MS;
+    const due = !claimed && this.clock() >= this.nextCheckAt;
     return { local: !due, recheckDue: due };
   }
 
   /** Every ticket with `recheck` must come back through succeeded, outOfCredit or inconclusive. */
   begin() {
     const { local, recheckDue } = this.peek();
-    if (recheckDue) this.rechecking = true;
-    return { local, recheck: recheckDue, epoch: this.epoch };
+    if (recheckDue) this.claim = { at: this.clock() };
+    return { local, recheck: recheckDue, claim: recheckDue ? this.claim : null, epoch: this.epoch };
   }
 
   outOfCredit(ticket) {
-    if (ticket.recheck) return this._stayLocal('no_credit');
+    if (ticket.recheck) return this._stayLocal(ticket, 'no_credit');
     if (this.state === 'local' || ticket.epoch !== this.epoch) return;
     this._turn('local');
     this.nextCheckAt = this.clock() + this.recheckMs;
@@ -75,18 +78,19 @@ export class CreditState {
   }
 
   succeeded(ticket) {
-    if (!ticket.recheck) return;
-    this.rechecking = false;
+    if (!ticket.recheck || ticket.claim !== this.claim) return;
+    this.claim = null;
     this.lastRecheck = { at: new Date(this.clock()).toISOString(), result: 'ok' };
     this.nextCheckAt = null;
     this._turn('openai');
     this.log(`[llm] ${this.service} answers again: the local model is no longer used in its place`);
   }
 
-  inconclusive(ticket, code) { if (ticket.recheck) this._stayLocal(code); }
+  inconclusive(ticket, code) { if (ticket.recheck) this._stayLocal(ticket, code); }
 
-  _stayLocal(code) {
-    this.rechecking = false;
+  _stayLocal(ticket, code) {
+    if (ticket.claim !== this.claim) return;
+    this.claim = null;
     this.nextCheckAt = this.clock() + this.recheckMs;
     this.lastRecheck = { at: new Date(this.clock()).toISOString(), result: code };
   }
@@ -136,7 +140,21 @@ export function enableLocalFallback({ env = process.env, clock = Date.now, fetch
 /** Tests only. */
 export function resetLocalFallback() { platform = null; listeners.clear(); }
 
-/** `remote(options)` asks OpenAI; `options` is undefined, or limits the call to a short try without retries. */
+/** One short try: `call(options)` gets a time limit, no retries and a signal. The limit covers the body of the answer too, which the one
+ *  of the SDK does not. */
+export async function limitedRecheck(call, timeoutMs = RECHECK_TIMEOUT_MS) {
+  const abort = new AbortController();
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => { reject(Object.assign(new Error('recheck_timeout'), { code: 'recheck_timeout' })); abort.abort(); }, timeoutMs);
+  });
+  const answer = Promise.resolve().then(() => call({ timeout: timeoutMs, maxRetries: 0, signal: abort.signal }));
+  answer.catch(() => {});
+  try { return await Promise.race([answer, expired]); } finally { clearTimeout(timer); }
+}
+
+/** `remote(options)` asks OpenAI; `options` is undefined, or those of limitedRecheck.
+ *  `remoteUnsettled` on the answer or the error: OpenAI was asked too and failed for another reason than credit, so it may have billed. */
 async function runWithFallback({ local, state, remote, params, priority, localOnly = false, onLocal = null }) {
   const answerLocally = () => { onLocal?.(); return local.chat.completions.create(params, { priority }); };
   if (localOnly) return answerLocally();
@@ -144,27 +162,31 @@ async function runWithFallback({ local, state, remote, params, priority, localOn
   if (ticket.local) return answerLocally();
   let resp;
   try {
-    resp = await remote(ticket.recheck ? { timeout: RECHECK_TIMEOUT_MS, maxRetries: 0 } : undefined);
+    resp = await (ticket.recheck ? limitedRecheck(remote) : remote());
   } catch (err) {
-    if (isOutOfCredit(err)) state.outOfCredit(ticket);
-    else if (ticket.recheck) state.inconclusive(ticket, errorCode(err));
-    else throw err;
-    return answerLocally();
+    if (isOutOfCredit(err)) {
+      state.outOfCredit(ticket);
+      return answerLocally();
+    }
+    if (!ticket.recheck) throw err;
+    state.inconclusive(ticket, errorCode(err));
+    try { return { ...await answerLocally(), remoteUnsettled: true }; } catch (localErr) { throw Object.assign(localErr, { remoteUnsettled: true }); }
   }
   state.succeeded(ticket);
   return resp;
 }
 
 /** Wraps an OpenAI client; callers keep calling chat.completions.create. Without `remote`, `local` always answers.
- *  plan(model) says who would answer now. Extra call options: localOnly, onLocal (told when the local model takes over). */
-export function createFallbackClient({ remote = null, local = null, priority = 'safety' }) {
+ *  plan(model) says who would answer now. Extra call options: localOnly, onLocal (told when the local model takes over), priority (class
+ *  in the line of the local model). */
+export function createFallbackClient({ remote = null, local = null }) {
   const own = () => local ?? platform?.local;
   const plan = (model) => {
     if (!remote) return { local: true, model: own().modelFor(model), recheckDue: false };
     const now = platform ? platform.state.peek() : { local: false, recheckDue: false };
     return { local: now.local, model: now.local ? own().modelFor(model) : model, recheckDue: now.recheckDue };
   };
-  const create = async (params, { localOnly = false, onLocal = null, ...options } = {}) => {
+  const create = async (params, { localOnly = false, onLocal = null, priority = 'waited', ...options } = {}) => {
     if (!remote) { onLocal?.(); return own().chat.completions.create(params, { priority }); }
     const ask = (extra) => {
       const all = { ...options, ...extra };
@@ -175,6 +197,9 @@ export function createFallbackClient({ remote = null, local = null, priority = '
   };
   return { plan, remote, chat: { completions: { create } } };
 }
+
+/** A chat call through such a client with its extra options; a plain client gets the parameters only. */
+export const ask = (client, params, options) => (client.plan ? client.chat.completions.create(params, options) : client.chat.completions.create(params));
 
 /** The model that gave an answer. */
 export const answeredBy = (response, asked) => response?.localModel ?? asked;

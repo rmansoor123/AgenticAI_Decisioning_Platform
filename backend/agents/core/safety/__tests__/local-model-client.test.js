@@ -1,11 +1,15 @@
 // The client of the local Ollama model: address check, waiting line, native request, and answers that are refused.
 import { describe, it, expect, vi } from 'vitest';
 import {
-  LocalLine, LocalModelError, createLocalModelClient, isHostedModelName, isLocalAddress, localModelName, matchesSchema
+  localClientFromEnv, LocalLine, LocalModelError, createLocalModelClient, isHostedModelName, isLocalAddress, localModelName, matchesSchema
 } from '../../local-model-client.js';
 import { getCostTracker, modelPricing } from '../../cost-tracker.js';
 
 const reply = (content, extra = {}) => ({ ok: true, status: 200, json: async () => ({ message: { content }, done: true, done_reason: 'stop', prompt_eval_count: 12, eval_count: 5, ...extra }) });
+/** Answers GET /api/ps with the loaded context (null: not loaded) and gives every other request to `chat`. */
+const server = (chat, context = 32768, name = 'qwen2.5:7b') => vi.fn(async (url, init) => (String(url).endsWith('/api/ps')
+  ? { ok: true, status: 200, json: async () => ({ models: context === null ? [] : [{ name, model: name, ...(context ? { context_length: context } : {}) }] }) } : chat(url, init)));
+const chats = (fetchFn) => fetchFn.mock.calls.filter(([url]) => String(url).endsWith('/api/chat'));
 const client = (fetchFn, opts = {}) => createLocalModelClient({ baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:7b', fetchFn, line: new LocalLine(), ...opts });
 const ask = (c, params = {}, opts) => c.chat.completions.create({ model: 'gpt-4o-mini', temperature: 0, max_tokens: 50, messages: [{ role: 'user', content: 'hi' }], ...params }, opts);
 const SCHEMA = { type: 'json_schema', json_schema: { name: 'x', schema: { type: 'object', required: ['verdict', 'score'], properties: { verdict: { type: 'string', enum: ['a', 'b'] }, score: { type: 'number' } } } } };
@@ -30,27 +34,83 @@ describe('names and addresses', () => {
 });
 
 describe('a local call', () => {
-  it('maps the hosted name, asks the native endpoint with a fixed context, and carries its real name', async () => {
-    const fetchFn = vi.fn(async () => reply('hello'));
-    const r = await ask(client(fetchFn, { contextTokens: 16384 }));
-    const [url, init] = fetchFn.mock.calls[0];
+  it('maps the hosted name, sends no option that makes Ollama load the model again, and carries its real name', async () => {
+    const fetchFn = server(async () => reply('hello'));
+    const r = await ask(client(fetchFn));
+    const [url, init] = chats(fetchFn)[0];
     expect(url).toBe('http://localhost:11434/api/chat');
     expect(init.redirect).toBe('error');
-    expect(JSON.parse(init.body)).toMatchObject({ model: 'qwen2.5:7b', stream: false, truncate: false, options: { temperature: 0, num_predict: 50, num_ctx: 16384 } });
+    const body = JSON.parse(init.body);
+    expect(body).toMatchObject({ model: 'qwen2.5:7b', stream: false, truncate: false });
+    expect(body.options).toEqual({ temperature: 0, num_predict: 50 });
+    expect(body).not.toHaveProperty('keep_alive');
     expect(r).toMatchObject({ model: 'qwen2.5:7b', localModel: 'qwen2.5:7b', usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 }, choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] });
   });
+  it('sends num_ctx only when the user set it, and then needs no /api/ps', async () => {
+    const fetchFn = server(async () => reply('hello'));
+    await ask(client(fetchFn, { contextTokens: 16384 }));
+    expect(JSON.parse(fetchFn.mock.calls[0][1].body).options.num_ctx).toBe(16384);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const init = async (env) => { const f = server(async () => reply('x')); await ask(localClientFromEnv(env, { fetchFn: f })); return JSON.parse(chats(f)[0][1].body).options.num_ctx; };
+    expect(await init({})).toBeUndefined();
+    expect(await init({ LLM_LOCAL_CONTEXT_TOKENS: '' })).toBeUndefined();
+    expect(await init({ LLM_LOCAL_CONTEXT_TOKENS: '8192' })).toBe(8192);
+  });
+  describe('a prompt that did not fit is never answered', () => {
+    const run = (context, counts) => codeOf(ask(client(server(async () => reply('{"verdict":"a","score":0}', counts), context)), { response_format: SCHEMA }));
+    it('counts at the context of the loaded model', async () => {
+      expect(await run(32768, { prompt_eval_count: 32760, eval_count: 8 })).toBe('local_cut_off');
+      expect(await run(32768, { prompt_eval_count: 20000, eval_count: 8 })).toBeNull();
+      expect(await run(4096, { prompt_eval_count: 4096, eval_count: 8 })).toBe('local_cut_off');
+    });
+    it('context not known (old Ollama, or unloaded again): only small counts are believed', async () => {
+      for (const unknown of [null, 0]) {
+        expect(await run(unknown, { prompt_eval_count: 1500, eval_count: 8 })).toBeNull();
+        expect(await run(unknown, { prompt_eval_count: 4096, eval_count: 8 })).toBe('local_context_unknown');
+      }
+    });
+    it('no counts at all: not believed', async () => {
+      expect(await run(32768, { prompt_eval_count: undefined })).toBe('local_context_unknown');
+    });
+    it('Ollama itself refuses it', async () => {
+      const f = server(async () => ({ ok: false, status: 400, json: async () => ({ error: 'the input length exceeds the context length SECRET' }) }));
+      const err = await ask(client(f)).catch(e => e);
+      expect(err.code).toBe('local_too_long');
+      expect(err.message).not.toContain('SECRET');
+    });
+  });
+  it('when the model hangs, the waiting calls end with it and the next ones do not wait; then one tries again', async () => {
+    vi.useFakeTimers();
+    try {
+      let hang = true;
+      const f = server((_u, init) => (hang ? new Promise((_, no) => { init.signal.addEventListener('abort', () => no(Object.assign(new Error('x'), { name: 'TimeoutError' }))); }) : reply('ok')));
+      const c = client(f, { timeoutMs: 120000, line: new LocalLine({ concurrency: 1 }) });
+      const running = codeOf(ask(c));
+      await vi.advanceTimersByTimeAsync(5000);
+      const waiting = codeOf(ask(c));
+      await vi.advanceTimersByTimeAsync(115001);
+      expect(await running).toBe('local_timeout');
+      expect(await waiting).toBe('local_paused');
+      expect(await codeOf(ask(c))).toBe('local_paused');
+      expect(chats(f)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(30000);
+      hang = false;
+      expect(await codeOf(ask(c))).toBeNull();
+      expect(await codeOf(ask(c))).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
   it('keeps a local name given by the caller', async () => {
-    expect((await ask(client(async () => reply('x')), { model: 'llama3:8b' })).model).toBe('llama3:8b');
+    expect((await ask(client(server(async () => reply('x'))), { model: 'llama3:8b' })).model).toBe('llama3:8b');
   });
   it('costs nothing, while the published price list stays without the local model', async () => {
-    await ask(client(async () => reply('x')));
+    await ask(client(server(async () => reply('x'))));
     expect(getCostTracker().recordCost('T', 'qwen2.5:7b', 1e6, 1e6).costUsd).toBe(0);
     expect(modelPricing('qwen2.5:7b')).toBeNull();
   });
   it('passes the schema on and accepts a fitting answer', async () => {
-    const fetchFn = vi.fn(async () => reply('{"verdict":"a","score":0.4}'));
+    const fetchFn = server(async () => reply('{"verdict":"a","score":0.4}'));
     await ask(client(fetchFn), { response_format: SCHEMA });
-    expect(JSON.parse(fetchFn.mock.calls[0][1].body).format).toEqual(SCHEMA.json_schema.schema);
+    expect(JSON.parse(chats(fetchFn)[0][1].body).format).toEqual(SCHEMA.json_schema.schema);
   });
   it.each([
     ['not JSON', 'safe', {}, 'local_malformed'],
@@ -58,23 +118,22 @@ describe('a local call', () => {
     ['a missing field', '{"verdict":"a"}', {}, 'local_malformed'],
     ['a value outside the enum', '{"verdict":"fine","score":0}', {}, 'local_malformed'],
     ['cut off, though it parses', '{"verdict":"a","score":0}', { done_reason: 'length' }, 'local_cut_off'],
-    ['a full context', '{"verdict":"a","score":0}', { prompt_eval_count: 16380, eval_count: 10 }, 'local_cut_off'],
+    ['a full context', '{"verdict":"a","score":0}', { prompt_eval_count: 32760, eval_count: 10 }, 'local_cut_off'],
     ['empty', '  ', {}, 'local_empty']
   ])('refuses an answer that is %s', async (_n, content, extra, code) => {
-    expect(await codeOf(ask(client(async () => reply(content, extra)), { response_format: SCHEMA }))).toBe(code);
+    expect(await codeOf(ask(client(server(async () => reply(content, extra))), { response_format: SCHEMA }))).toBe(code);
   });
   it('emulates n: one answer per sample, unusable samples left out', async () => {
     let i = 0;
-    const fetchFn = vi.fn(async () => reply(i++ === 1 ? 'nonsense' : '{"verdict":"a","score":1}'));
+    const fetchFn = server(async () => reply(i++ === 1 ? 'nonsense' : '{"verdict":"a","score":1}'));
     const r = await ask(client(fetchFn), { n: 3, response_format: SCHEMA });
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(chats(fetchFn)).toHaveLength(3);
     expect(r.choices).toHaveLength(2);
     expect(r.usage.completion_tokens).toBe(10);
   });
-  it('refuses pictures and prompts that do not fit, without a request', async () => {
+  it('refuses pictures without a request', async () => {
     const fetchFn = vi.fn();
     expect(await codeOf(ask(client(fetchFn), { messages: [{ role: 'user', content: [{ type: 'text', text: 'read' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }] }))).toBe('local_no_vision');
-    expect(await codeOf(ask(client(fetchFn, { contextTokens: 2048 }), { messages: [{ role: 'user', content: 'x'.repeat(9000) }] }))).toBe('local_too_long');
     expect(fetchFn).not.toHaveBeenCalled();
   });
   it('never sends anything to an address that is not local', async () => {
@@ -92,7 +151,7 @@ describe('a local call', () => {
       [async () => ({ ok: false, status: 500, json: async () => ({ error: 'SECRET' }) }), 'local_http_500']
     ];
     for (const [f, code] of cases) {
-      const err = await ask(client(f)).catch(e => e);
+      const err = await ask(client(server(f))).catch(e => e);
       expect(err).toBeInstanceOf(LocalModelError);
       expect(err).toMatchObject({ code, reason: code, local: true });
       expect(err.status).toBeUndefined();
@@ -112,47 +171,91 @@ describe('matchesSchema', () => {
 
 describe('LocalLine', () => {
   const gate = () => { let open; const p = new Promise(r => { open = r; }); return { p, open }; };
-  it('runs at most two at once and lets safety calls go first', async () => {
-    const line = new LocalLine({ concurrency: 2 });
+  const fake = async (fn) => { vi.useFakeTimers(); try { await fn(); } finally { vi.useRealTimers(); } };
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  it('runs at most two at once; a safety call somebody waits for goes first, then agents, then the background', async () => {
+    const line = new LocalLine({ concurrency: 1 });
     const order = [];
-    const gates = [gate(), gate()];
-    const first = gates.map((g, i) => line.run(async () => { order.push(`a${i}`); await g.p; }));
-    const rest = [line.run(async () => order.push('agent')), line.run(async () => order.push('safety'), { priority: 'safety' })];
-    await Promise.resolve();
-    expect(order).toEqual(['a0', 'a1']);
-    expect(line.stats()).toMatchObject({ running: 2, waiting: 2 });
-    gates[0].open();
-    await Promise.all([first[0], ...rest]);
-    expect(order).toEqual(['a0', 'a1', 'safety', 'agent']);
-    gates[1].open();
-    await first[1];
+    const g = gate();
+    const first = line.run(() => g.p);
+    const rest = ['background', 'agent', 'waited'].map(priority => line.run(async () => order.push(priority), { priority }));
+    expect(line.stats()).toMatchObject({ running: 1, waiting: 3 });
+    g.open();
+    await Promise.all([first, ...rest]);
+    expect(order).toEqual(['waited', 'agent', 'background']);
     expect(line.stats()).toMatchObject({ running: 0, waiting: 0 });
   });
-  it('refuses when full; a safety call takes the place of the last other call', async () => {
-    const line = new LocalLine({ concurrency: 1, limit: 1 });
+  it('the background never takes the last free place', async () => {
+    const line = new LocalLine({ concurrency: 2 });
+    const g = gate();
+    const slow = [1, 2, 3].map(() => line.run(() => g.p, { priority: 'background' }));
+    expect(line.stats().running).toBe(1);
+    expect(await line.run(async () => 'agent')).toBe('agent');
+    g.open();
+    await Promise.all(slow);
+  });
+  it('background calls every 2 s leave the agents their answers, and get some themselves', () => fake(async () => {
+    const line = new LocalLine({ concurrency: 2 });
+    const done = { agent: 0, background: 0 };
+    const call = (priority) => line.run(() => sleep(6000), { priority }).then(() => { done[priority]++; }, () => {});
+    for (let t = 0; t < 360; t += 2) {
+      void call('background');
+      if (t % 8 === 0) void call('agent');
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+    await vi.advanceTimersByTimeAsync(200000);
+    expect(done.agent).toBe(45);
+    expect(done.background).toBeGreaterThan(10);
+  }));
+  it('no class starves while the two others flood the line', () => fake(async () => {
+    const line = new LocalLine({ concurrency: 2 });
+    const done = { waited: 0, agent: 0, background: 0 };
+    for (let t = 0; t < 600; t += 1) {
+      for (const priority of Object.keys(done)) void line.run(() => sleep(2000), { priority }).then(() => { done[priority]++; }, () => {});
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    const total = done.waited + done.agent + done.background;
+    expect(done.waited / total).toBeGreaterThan(0.4);
+    expect(done.agent / total).toBeGreaterThan(0.3);
+    expect(done.background / total).toBeGreaterThan(0.05);
+  }));
+  it('a call whose verdict nobody waits for any more moves to the background', async () => {
+    const line = new LocalLine({ concurrency: 1 });
+    const order = [];
+    const g = gate();
+    const first = line.run(() => g.p);
+    let late = false;
+    const rest = [line.run(async () => order.push('late'), { priority: () => (late ? 'background' : 'waited') }), line.run(async () => order.push('agent'), { priority: 'agent' })];
+    late = true;
+    g.open();
+    await Promise.all([first, ...rest]);
+    expect(order).toEqual(['agent', 'late']);
+  });
+  it('each class has its own room; the background a quarter of it', async () => {
+    const line = new LocalLine({ concurrency: 1, limit: 4 });
     const g = gate();
     const running = line.run(() => g.p);
-    const waiting = line.run(async () => 'agent').catch(e => e.code);
-    expect(await line.run(async () => 1).catch(e => e.code)).toBe('local_busy');
-    const safety = line.run(async () => 'safety', { priority: 'safety' });
-    expect(await waiting).toBe('local_busy');
+    const put = (priority) => line.run(async () => 1, { priority }).catch(e => e.code);
+    const kept = [put('background')];
+    expect(await put('background')).toBe('local_busy');
+    for (let i = 0; i < 4; i++) kept.push(put('agent'));
+    expect(await put('agent')).toBe('local_busy');
+    kept.push(put('waited'));
     g.open();
     await running;
-    expect(await safety).toBe('safety');
+    expect(await Promise.all(kept)).toEqual([1, 1, 1, 1, 1, 1]);
   });
-  it('gives up waiting after the limit', async () => {
-    vi.useFakeTimers();
-    try {
-      const line = new LocalLine({ concurrency: 1, maxWaitMs: 1000 });
-      const g = gate();
-      const running = line.run(() => g.p);
-      const late = line.run(async () => 1).catch(e => e.code);
-      await vi.advanceTimersByTimeAsync(1001);
-      expect(await late).toBe('local_busy');
-      g.open();
-      await running;
-    } finally { vi.useRealTimers(); }
-  });
+  it('gives up waiting after the limit', () => fake(async () => {
+    const line = new LocalLine({ concurrency: 1, maxWaitMs: 1000 });
+    const g = gate();
+    const running = line.run(() => g.p);
+    const late = line.run(async () => 1).catch(e => e.code);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await late).toBe('local_busy');
+    g.open();
+    await running;
+  }));
   it('goes on after a call that failed', async () => {
     const line = new LocalLine({ concurrency: 1 });
     await expect(line.run(async () => { throw new Error('x'); })).rejects.toThrow('x');

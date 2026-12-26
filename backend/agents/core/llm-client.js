@@ -336,7 +336,7 @@ export class LLMClient {
     if (this.provider === 'ollama') registerFreeModel(params.model);
     const remote = (extra) => (extra ? this.client.chat.completions.create(params, extra) : this.client.chat.completions.create(params));
     const platform = this._fallback();
-    const priority = String(options.agentId || this.agentId).startsWith('SAFETY_') ? 'safety' : 'normal';
+    const priority = String(options.agentId || this.agentId).startsWith('SAFETY_') ? 'waited' : 'agent';
     let response;
     if (!platform) response = await remote();
     else if (this.provider === 'ollama') response = await platform.local.chat.completions.create(params, { priority });
@@ -355,7 +355,7 @@ export class LLMClient {
       input: JSON.parse(toolCalls[0].function?.arguments || '{}')
     } : null;
 
-    return { content, inputTokens, outputTokens, toolUse, model: answeredBy(response, params.model), local: Boolean(response.localModel) };
+    return { content, inputTokens, outputTokens, toolUse, model: answeredBy(response, params.model), local: Boolean(response.localModel), remoteUnsettled: response.remoteUnsettled === true };
   }
 
   async _callAnthropic(model, temperature, systemPrompt, userPrompt, options) {

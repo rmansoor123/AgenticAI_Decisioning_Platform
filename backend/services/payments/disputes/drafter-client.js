@@ -41,7 +41,7 @@ export function createDraftClient({ agentId, capUsd, maxAttempts, LLMClientClass
         out = await original.call(llm, model, temperature, system, user, options);
       } catch (err) {
         cap.failed++;
-        if (err?.local) cap.spentUsd -= worst;   // the local model failed; OpenAI had refused for missing credit or was not asked
+        if (err?.local && !err.remoteUnsettled) cap.spentUsd -= worst;   // the local model failed; OpenAI had refused for missing credit or was not asked
         const e = new Error('provider call failed');
         e.name = 'ProviderCallError';
         if (err?.status !== undefined) e.status = err.status;
@@ -52,7 +52,7 @@ export function createDraftClient({ agentId, capUsd, maxAttempts, LLMClientClass
       const inTok = Number(out?.inputTokens) || 0;
       const outTok = Number(out?.outputTokens) || 0;
       const real = out?.local ? null : (pricing.input > 0 ? pricing : modelPricing(model) ?? pricing);   // a recheck may have reached OpenAI after all
-      if (!real) cap.spentUsd -= worst;
+      if (!real) { if (!out.remoteUnsettled) cap.spentUsd -= worst; }
       else if (inTok > 0 || outTok > 0) cap.spentUsd += (inTok * real.input + outTok * real.output) / 1e6 - worst;
       return out;
     };
