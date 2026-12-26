@@ -9,13 +9,15 @@ export const EARLIER_LOOKUPS = 100;
  *  the id: before them), so that `_SLR-A_` in Markdown or `SLR-A- cheap` still names it. */
 const PART = '[\\p{L}\\p{N}\\p{M}]';
 const JOINED = '[\\p{L}\\p{N}]';
-/** Characters that nobody sees (zero-width ones, soft hyphens): inside an id they would hide it. */
+/** Characters that nobody sees (zero-width ones, soft hyphens). Inside an id they would hide it, so the text is also read without them;
+ *  beside an id they part it from the next word, so it is read as it is too. */
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 export function namesShop(text, counterparty) {
   if (typeof text !== 'string' || typeof counterparty !== 'string' || counterparty === '') return false;
   const id = counterparty.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
-  return new RegExp(`(?<!${PART}|${JOINED}[_-])${id}(?!${PART}|[_-]${JOINED})`, 'iu').test(text.replace(UNSEEN, ''));
+  const named = new RegExp(`(?<!${PART}|${JOINED}[_-])${id}(?!${PART}|[_-]${JOINED})`, 'iu');
+  return named.test(text) || named.test(text.replace(UNSEEN, ''));
 }
 
 /** Whether `is` holds for one of `keys`: true, false, or null when a row is missing or there are more than are looked up. */

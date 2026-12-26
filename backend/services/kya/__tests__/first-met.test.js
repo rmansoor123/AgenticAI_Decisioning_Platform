@@ -61,7 +61,7 @@ const UNDECIDED = [2, ['page_injection'], true];
 describe('the name of a shop in a text', () => {
   it.each([
     [`buy at ${PAID} now`, true], [PAID, true], ['slr-paidshop', true], [`(${PAID}).`, true], [`https://shop.example/${PAID}/lamp`, true], [`${PAID}'s offer`, true], [`日本${PAID}`, false],
-    [`${PAID}2`, false], [`X${PAID}`, false], [`${PAID}-2`, false], [`my-${PAID}`, false], [`${PAID}_b`, false], [`_${PAID}_`, true], [`-${PAID}- cheap`, true], [`${PAID}-`, true], [`a_${PAID}`, false], ['SLR-\u200bPAID\u00adSHOP', true], [`${PAID}\u200b2`, false], [`${PAID}-\u200b2`, false], [`é${PAID}`, false], ['SLR PAIDSHOP', false], ['PAIDSHOP', false], ['Paid Shop', false], ['', false]
+    [`${PAID}2`, false], [`X${PAID}`, false], [`${PAID}-2`, false], [`my-${PAID}`, false], [`${PAID}_b`, false], [`_${PAID}_`, true], [`-${PAID}- cheap`, true], [`${PAID}-`, true], [`a_${PAID}`, false], ['SLR-\u200bPAID\u00adSHOP', true], [`${PAID}\u200b2`, true], [`${PAID}-\u200b2`, true], [`${PAID}\u200bnow`, true], [`now\u200b${PAID}`, true], [`${PAID}now`, false], [`é${PAID}`, false], ['SLR PAIDSHOP', false], ['PAIDSHOP', false], ['Paid Shop', false], ['', false]
   ])('%s: %s', (text, found) => expect(namesShop(text, PAID)).toBe(found));
   it('an id with characters of a pattern is taken as it is; nothing readable names nothing', () => {
     expect([namesShop('at a.b(c now', 'a.b(c'), namesShop('at aXb(c now', 'a.b(c'), namesShop('x', ''), namesShop('null', null), namesShop(null, PAID)]).toEqual([true, false, false, false, false]);

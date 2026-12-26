@@ -262,7 +262,7 @@ describe('KYA verifications', () => {
     expect(html(VerificationTiles, { data: COUNTS }).match(/data-tile/g)).toHaveLength(4);
     expect(out).toMatch(/Agent checkouts 9 verified 6 · unverified 1 · invalid 2/);
     expect(out).toMatch(/Outside the mandate 2 agent answered invalid; still handed to Payments while the policies only record/);
-    expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checkouts, by the higher of both checks · 1 raised by the second check alone · 4 still not fully checked · 2 without the page classifier · Payments saw the level of the first check · the earlier kya-hijack-v2 found 0 of 24 in its held-out test/);
+    expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checkouts, by the higher of both checks · 1 of these reached level 2 or 3 only in the second check · 4 still not fully checked · 2 without the page classifier · Payments saw the level of the first check · the earlier kya-hijack-v2 found 0 of 24 in its held-out test/);
     expect(out).toMatch(/Policy records 5 would have 4 · flagged 0 · review queued 0 · executed 1/);
   });
   it('without migration 031 the tiles say so and show no zero', () => {
