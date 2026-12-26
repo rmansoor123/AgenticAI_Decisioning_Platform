@@ -1,6 +1,7 @@
 // backend/evaluation/seller-risk/detection/later-changes.js — the frozen files that were changed after the held-out run (later-changes.json), and the proof that
-// the changes make no difference for simulated sellers without answers of outside checks. The points, both reports and measure.js stay as they are: they
-// describe the commit of the held-out run. A change that is not in the list, or another digest, is not covered: it needs a v2 with new seeds.
+// the changes make no difference to the findings, points and priorities of simulated sellers without answers of outside checks. The points, both reports and
+// measure.js stay as they are: they describe the commit of the held-out run. A frozen file changed outside the list, or other findings, points or priorities,
+// need a v2 with new seeds. A change of the present score alone, which is only a comparison, is listed with its cause (presentScoreChanges).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -21,14 +22,18 @@ export function unlisted(now, frozen, { list = LATER, hash = hashOf } = {}) {
 }
 
 /** Everything that the figures are made of, one line for each seller of the development seeds: truth, present score, and in each setting the findings and what
- *  priorityOf makes of them (priority, sum, notes, points, answered). Offline, some seconds. */
+ *  priorityOf makes of them (priority, sum, notes, points, answered). `withoutPresentScore`: the same lines without that score. Offline, some seconds. */
 export async function digestOf() {
-  const points = JSON.parse(readFileSync(POINTS_FILE, 'utf8')), sha = createHash('sha256');
+  const points = JSON.parse(readFileSync(POINTS_FILE, 'utf8')), sha = createHash('sha256'), shaWithout = createHash('sha256');
   let rows = 0;
-  const add = (line) => { sha.update(`${rows++ === 0 ? '' : '\n'}${JSON.stringify(line)}`); };
+  const add = (before, present, after) => {
+    const start = rows++ === 0 ? '' : '\n';
+    sha.update(`${start}${JSON.stringify([...before, ...present, ...after])}`);
+    shaWithout.update(`${start}${JSON.stringify([...before, ...after])}`);
+  };
   for (const seed of DEVELOPMENT_SEEDS) {
-    for (const r of await sellersOf({ seed, count: COUNT })) add([seed, 's', r.sellerId, r.truth, r.present, SETTINGS.map(s => [r.findings[s], priorityOf(r.findings[s], points)])]);
-    for (const r of await linkSellersOf({ seed })) add([seed, 'l', r.sellerId, r.truth, r.findings, priorityOf(r.findings, points)]);
+    for (const r of await sellersOf({ seed, count: COUNT })) add([seed, 's', r.sellerId, r.truth], [r.present], [SETTINGS.map(s => [r.findings[s], priorityOf(r.findings[s], points)])]);
+    for (const r of await linkSellersOf({ seed })) add([seed, 'l', r.sellerId, r.truth], [], [r.findings, priorityOf(r.findings, points)]);
   }
-  return { rows, sha256: sha.digest('hex') };
+  return { rows, sha256: sha.digest('hex'), withoutPresentScore: shaWithout.digest('hex') };
 }
