@@ -183,16 +183,21 @@ describe('fraud and honest sellers look alike (seeds 1-99)', () => {
   const GROUPED = { returning_banned: 1.5, family_address: 1.7, shared_office: 1.7 };
 
   /** Fraud kinds other than shells are a little less often companies, on purpose, so that all fraud together is not (SHARES.company). */
-  const ON_PURPOSE = { company: SHARES.company.honest - SHARES.company.fraud, registeredIn: SHARES.company.honest - SHARES.company.fraud };
+  const FEWER = SHARES.company.honest - SHARES.company.fraud;
+  /** The extra room for one value: all of it for "no company", for a year only its part of the companies. */
+  const onPurpose = (name, value, share) => {
+    if (name === 'company' || (name === 'registeredIn' && value === '')) return FEWER;
+    return name === 'registeredIn' ? share * FEWER / SHARES.company.honest : 0;
+  };
 
   /** Every value whose share differs from that of the honest sellers by more than 5 standard errors, and by a fifth of the share. */
-  function differences(list, honest, spread, names, onPurpose = {}) {
+  function differences(list, honest, spread, names, extra = () => 0) {
     const found = [];
     for (const name of names) {
       const [some, base] = [list, honest].map(x => countBy(x, s => s.seen[name]));
       for (const v of new Set([...some.keys(), ...base.keys()])) {
         const share = Math.max((base.get(v) ?? 0) / honest.length, 1 / list.length);
-        const limit = Math.max(0.2 * share, 5 * spread * Math.sqrt(share * (1 - share) / list.length)) + (onPurpose[name] ?? 0);
+        const limit = Math.max(0.2 * share, 5 * spread * Math.sqrt(share * (1 - share) / list.length)) + extra(name, v, share);
         if (Math.abs((some.get(v) ?? 0) / list.length - share) > limit) found.push(`${name}:${v}`);
       }
     }
@@ -202,7 +207,7 @@ describe('fraud and honest sellers look alike (seeds 1-99)', () => {
     const honest = sellers.filter(s => !isFraud(s));
     const found = differences(sellers.filter(isFraud), honest, 1, names).map(x => `fraud ${x}`);
     for (const kind of [...FRAUD_KINDS, ...LOOKALIKE_KINDS]) {
-      const own = differences(sellers.filter(s => s.truth.kind === kind), honest, GROUPED[kind] ?? 1, names, ON_PURPOSE);
+      const own = differences(sellers.filter(s => s.truth.kind === kind), honest, GROUPED[kind] ?? 1, names, onPurpose);
       found.push(...own.filter(x => !(ABOUT[kind] ?? []).includes(x.split(':')[0])).map(x => `${kind} ${x}`));
     }
     return found;
@@ -224,6 +229,12 @@ describe('fraud and honest sellers look alike (seeds 1-99)', () => {
       expect(unfair(moved(s => s.truth.kind === 'stolen_identity', 2, 5, code), ['country'])).toContain(`stolen_identity country:${code}`);
       expect(unfair(moved(isFraud, 1, 25, code), ['country'])).toContain(`fraud country:${code}`);
     }
+  });
+
+  it('would notice one kind that registered in one year more often', () => {
+    let i = 0;
+    const same = many.map(s => (s.truth.kind === 'stolen_identity' && s.truth.isCompany && i++ % 10 === 0 ? { ...s, seen: { ...s.seen, registeredIn: '2016' } } : s));
+    expect(unfair(same, ['registeredIn'])).toContain('stolen_identity registeredIn:2016');
   });
 
   it('gives nothing away by the length of a text or the place in the list', () => {

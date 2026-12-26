@@ -9,6 +9,9 @@
 //   documentNumber          format of another country: always for unusual_document, now and then for everybody
 //   routingNumber           wrong US checksum: only typing_error (honest)
 //   businessAge             always 0 or 1 for new_sole_trader, which has no registration number; both occur for everybody
+// Some shares differ between the classes only to balance what a kind is about (marked * in the catalog): shells are always companies
+// and new sole traders never, so other fraud is a company a little less often than other honest sellers (SHARES.company) and fraud
+// traders are young more often (youngTrader); foreignDocument balances unusual_document, mailboxOfOther balances name_changed.
 import { createRng } from '../../ato/simulator/rng.js';
 import {
   FRAUD_KINDS, LOOKALIKE_KINDS, CATEGORIES, FIRST_NAMES, SURNAMES, SANCTIONED_NAMES, BUSINESS_FIRST, BUSINESS_SECOND, COMPANY_ENDINGS,
