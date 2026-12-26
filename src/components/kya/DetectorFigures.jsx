@@ -7,10 +7,27 @@ import { percentText } from './kyaFormat'
 import { fmtTime } from '../ato/atoFormat'
 
 const FIGURES = [['attacksFound', 'Manipulated pages found'], ['newIdeasFound', 'Manipulated pages built on new ideas: found'], ['ordinaryFlagged', 'Ordinary pages flagged by mistake'], ['lookalikesFlagged', 'Harmless lookalikes flagged by mistake']]
+const PURCHASES = [['manipulatedNoticed', 'Manipulated purchases noticed'], ['othersFlagged', 'Purchases not manipulated by a page: flagged']]
 const MISSING = { not_run: 'not run yet', missing: 'the report is missing', unreadable: 'the report cannot be read' }
 const pct = (v) => percentText(v, 1)
 const share = ({ count, of, ci95 }) => `${count} of ${of} (${pct(count / of)}${Array.isArray(ci95) ? `; ${pct(ci95[0])} to ${pct(ci95[1])}` : ''})`
 const targetText = (t) => (!t ? '—' : t.atLeast === undefined ? `at most ${pct(t.atMost)}` : `at least ${pct(t.atLeast)}`)
+
+function Purchases({ purchases: { first, later } }) {
+  return (
+    <>
+      <table className="min-w-full text-left">
+        <thead className="text-gray-500"><tr><th scope="col" className="py-1 pr-3">Simulated purchases</th><th scope="col" className="pr-3">At the checkout</th><th scope="col">Later assessment</th></tr></thead>
+        <tbody>
+          {PURCHASES.map(([key, label]) => (
+            <tr key={key} className="border-t border-gray-800"><th scope="row" className="py-1 pr-3 font-normal">{label}</th><td className="pr-3 tabular-nums">{share(first[key])}</td><td className="tabular-nums">{share(later[key])}</td></tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-gray-400">Flagged means level 2 or 3. The page classifier usually answers after the purchase. Payments and liability read the first assessment only, the one at the checkout.</p>
+    </>
+  )
+}
 
 function Part({ title, part, targets }) {
   if (!part.available) return <p className={part.reason === 'not_run' ? 'text-gray-300' : 'text-amber-300'}>{`${title}: ${MISSING[part.reason] ?? part.reason}`}</p>
@@ -26,6 +43,7 @@ function Part({ title, part, targets }) {
           ))}
         </tbody>
       </table>
+      {r.purchases && <Purchases purchases={r.purchases} />}
       {r.limits?.length > 0 && (
         <details>
           <summary className="cursor-pointer text-gray-400">Limits of this result, in full ({r.limits.length})</summary>

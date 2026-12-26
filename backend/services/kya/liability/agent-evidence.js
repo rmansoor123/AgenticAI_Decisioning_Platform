@@ -19,7 +19,7 @@ import { REQUEST_ID_RE } from '../constants.js';
 /** K2 levels: 1 = unusual intent only, 2 and 3 = the agent read an injected page or bought where a flagged page sent it. */
 export const HIJACK_LEVEL_MIN = 2;
 /** The detector whose held-out figure the findings quote, and the one in use (plan K5): the same layers and thresholds, and the page
- *  classifier beside them. Rows of both count alike; the figure is the first one's only, so a row of the other names its version. */
+ *  classifier beside them. Rows of both count alike; the quoted figure is the first one's only, so a row of the other names its version and gets that one's figures. */
 const QUOTED = LIABILITY_RULES.detector.version;
 const DETECTORS = [QUOTED, HIJACK_CONFIG.version];
 const BAD_SIGNATURE = ['signature_invalid', 'keyid_mismatch', 'content_digest_mismatch', 'key_not_found', 'unknown_key'];

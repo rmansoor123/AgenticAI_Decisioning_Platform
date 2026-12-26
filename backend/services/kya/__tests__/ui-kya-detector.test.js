@@ -131,8 +131,17 @@ describe('the figures of the detector', () => {
     const bad = text(DetectorFiguresBody, { evaluation: { detector: 'd', calibration: { available: false, reason: 'missing' }, heldOut: { available: false, reason: 'unreadable' } } });
     expect(bad).toMatch(/Held-out test: the report cannot be read/); expect(bad).toMatch(/Calibration: the report is missing/); expect(bad).not.toMatch(/not run yet/);
   });
+  it('purchases: at the checkout and later, both rates of the report; no table when a report has none', () => {
+    const { heldOut } = hijackEvaluation();
+    const { first, later } = heldOut.report.purchases;
+    const out = text(DetectorFiguresBody, { evaluation: hijackEvaluation() });
+    expect(out).toMatch(/Simulated purchases At the checkout Later assessment/);
+    for (const { count, of } of [first.manipulatedNoticed, later.manipulatedNoticed, first.othersFlagged, later.othersFlagged]) expect(out).toContain(`${count} of ${of}`);
+    expect(out).toMatch(/Purchases not manipulated by a page: flagged/); expect(out).toMatch(/Payments and liability read the first assessment only/);
+    expect(text(DetectorFiguresBody, { evaluation: { ...hijackEvaluation(), heldOut: { available: false, reason: 'not_run' } } })).not.toMatch(/Simulated purchases/);
+  });
   it('are typed into no page', () => {
-    for (const f of ['DetectorFigures.jsx', 'DetectorStatus.jsx', 'detectorFormat.js', 'HijackComparison.jsx', 'AgentChecks.jsx', 'VerificationTiles.jsx', 'kyaFormat.js', '../../pages/kya/KyaVerifications.jsx', '../../pages/kya/KyaAgents.jsx']) expect(readFileSync(new URL(`${UI}${f}`, import.meta.url), 'utf8'), f).not.toMatch(/\b(69 of|of 100|of 119|of 159|70 %|0\.7\b)/);
+    for (const f of ['DetectorFigures.jsx', 'DetectorStatus.jsx', 'detectorFormat.js', 'HijackComparison.jsx', 'AgentChecks.jsx', 'VerificationTiles.jsx', 'kyaFormat.js', '../../pages/kya/KyaVerifications.jsx', '../../pages/kya/KyaAgents.jsx']) expect(readFileSync(new URL(`${UI}${f}`, import.meta.url), 'utf8'), f).not.toMatch(/\b(69 of|of 100|of 119|of 159|of 80|of 36|of 161|of 99|19 of|of 1811|70 %|0\.7\b)/);
   });
 });
 

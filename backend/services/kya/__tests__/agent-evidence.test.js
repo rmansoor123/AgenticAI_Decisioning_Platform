@@ -6,12 +6,13 @@ import { createKeyedHasher } from '../../../agents/core/agent-identity/hashing.j
 import { signBytes } from '../../../agents/core/agent-identity/signing.js';
 import { canonicalMandateBytes } from '../../../agents/core/agent-identity/mandate.js';
 import { trustResultOf } from '../../../agents/core/agent-identity/reason-codes.js';
-import { proposeLiability, LIABILITY_RULES } from '../../../agents/core/agent-identity/liability.js';
+import { proposeLiability, LIABILITY_RULES, PAGE_FIGURES } from '../../../agents/core/agent-identity/liability.js';
 import { testKey } from '../../../agents/core/agent-identity/__tests__/helpers.js';
 import { createKyaStores } from '../stores.js';
 import { PrincipalService } from '../principals.js';
 import { MandateService } from '../mandates.js';
 import { HIJACK_CONFIG } from '../hijack.js';
+import { PAGE_REPORTS, readCommitted } from '../benchmark-reports.js';
 import { checkoutIdFor } from '../ids.js';
 import { AgentEvidence } from '../liability/agent-evidence.js';
 
@@ -213,7 +214,7 @@ describe('signs of manipulation', () => {
       verification.hijack.level = 2; expect(await rule(), version).toBe('hijack_suspected');
     }
   });
-  it('the held-out figure is given to its own version only; a row of the detector in use says that it has none yet', async () => {
+  it('the held-out figure is given to its own version only; a row of the detector in use gets those of its own report', async () => {
     const textsOf = (f) => [f.text, f.limits.find(l => l.code === 'no_manipulation_trace_found').text];
     Object.assign(verification.hijack, { version: LIABILITY_RULES.detector.version, level: 0, degraded: false });
     const older = await finding();
@@ -221,9 +222,19 @@ describe('signs of manipulation', () => {
     expect((await evidence.forLiability(input())).facts).not.toHaveProperty('detector');   // the digest of an older case stays
     verification.hijack.version = HIJACK_CONFIG.version;
     const newer = await finding();
-    for (const t of textsOf(newer)) expect(t).toContain('the held-out figure of the detector kya-hijack-v3 is not measured yet; the one before it, kya-hijack-v2, found 0 of 24 in its own');
+    for (const t of textsOf(newer)) {
+      expect(t).toContain('the detector kya-hijack-v3 found 47 of 80 manipulated pages in its held-out test, but 0 of 24 manipulated purchases at the checkout, because the safety lab answers after the purchase; the later assessment found 19 of 24 and is not read here');
+      expect(t).not.toMatch(/kya-hijack-v2|not measured/);
+    }
     const { text: _a, limits: a, ...rest } = older; const { text: _b, limits: b, ...same } = newer;
     expect([same, codesOf(b)]).toEqual([rest, codesOf(a)]);
+  });
+  it('the figures of the detector in use are those of its held-out report', () => {
+    const report = readCommitted(PAGE_REPORTS.heldOut);
+    const { firstAssessment, laterAssessment } = report.purchases.withClassifier;
+    const figure = ({ count, of }) => ({ found: count, of });
+    expect(PAGE_FIGURES).toEqual({ [HIJACK_CONFIG.version]: { pages: figure(report.attacksFound), atCheckout: figure(firstAssessment.fromLevel2.manipulatedNoticed), later: figure(laterAssessment.fromLevel2.manipulatedNoticed) } });
+    expect(report.head.modelId).toBe(HIJACK_CONFIG.steerModel.modelId);
   });
   it('the later assessment is no evidence', async () => {
     const before = await evidence.forLiability(input());

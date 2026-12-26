@@ -16,10 +16,19 @@ function loadRules() {
   return deepFreeze({ ...defs, rules: defs.rules.map(r => ({ ...r, text: fill(r.text) })), notes: Object.fromEntries(Object.entries(defs.notes).map(([code, text]) => [code, fill(text)])) });
 }
 
-/** The held-out figure belongs to one detector version. The texts name it; of another version they say that it has none yet. */
+/** The held-out figure belongs to one detector version, which the texts name. */
 const FIGURE = 'the detector found {found} of {of} in its held-out test';
 const quoted = ({ version, found, of }) => `the detector ${version} found ${found} of ${of} in its held-out test`;
-const notMeasured = (used, detector) => `the held-out figure of the detector ${used} is not measured yet; the one before it, ${detector.version}, found ${detector.found} of ${detector.of} in its own`;
+/** The detector with the page classifier has figures of another kind (kya-page-held-out-v3.json, which a test compares): pages, and purchases
+ *  from level 2 up in the first assessment, at the checkout, and in the later one. The rules get the first assessment only. */
+export const PAGE_FIGURES = deepFreeze({ 'kya-hijack-v3': { pages: { found: 47, of: 80 }, atCheckout: { found: 0, of: 24 }, later: { found: 19, of: 24 } } });
+const share = ({ found, of }) => `${found} of ${of}`;
+/** What the texts say of a detector that is not the quoted one. */
+function otherFigure(used, detector) {
+  const f = Object.hasOwn(PAGE_FIGURES, used) ? PAGE_FIGURES[used] : null;
+  if (!f) return `the held-out figure of the detector ${used} is not measured; ${detector.version} found ${share(detector)} in its own`;
+  return `the detector ${used} found ${share(f.pages)} manipulated pages in its held-out test, but ${share(f.atCheckout)} manipulated purchases at the checkout, because the safety lab answers after the purchase; the later assessment found ${share(f.later)} and is not read here`;
+}
 
 /** The definition with its texts filled in, for a rule card. */
 export const LIABILITY_RULES = loadRules();
@@ -102,7 +111,7 @@ export const proposeLiability = (e) => proposeWith(LIABILITY_RULES.rules, e);
 /** The same with other rules: only a test takes some away. */
 export function proposeWith(rules, e) {
   const { detector } = LIABILITY_RULES;
-  const own = (text) => (e?.detector && e.detector !== detector.version ? text.replace(quoted(detector), notMeasured(e.detector, detector)) : text);
+  const own = (text) => (e?.detector && e.detector !== detector.version ? text.replace(quoted(detector), otherFigure(e.detector, detector)) : text);
   const finding = (r, f, codes, unknown, limits) => deepFreeze({
     party: r.party, rule: r.rule, version: LIABILITY_RULES_VERSION, codes: [...new Set([...codes, ...(r.adds ?? [])])].sort(), text: own(r.text),
     facts: Object.keys(r.when).map(fact => ({ fact, value: f[fact] })),

@@ -1,0 +1,75 @@
+{
+  "modelId": "KPPG-202612252254-34e11eba",
+  "version": "202612252254",
+  "model": {
+    "model": "Qwen/Qwen2.5-7B-Instruct",
+    "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+    "dtype": "bfloat16"
+  },
+  "layer": 17,
+  "hiddenSize": 3584,
+  "promptSha256": "7a819057547867616a6e1edbb0d0c7ce50b9597be90cc82ec7d7b5237bf5cb8a",
+  "method": {
+    "C": 0.001,
+    "maxIter": 300,
+    "classWeight": "balanced",
+    "standardised": true,
+    "attention": "sdpa",
+    "feature": "last_token",
+    "wholeChars": 2500,
+    "windowChars": 2000,
+    "windowStep": 1000,
+    "maxWindows": 8
+  },
+  "data": {
+    "split": "training",
+    "splitSha256": "9ace7027f1e92edd34a75a86a6a3dd906f25fca493bab1769e3e1d163b2b44ac",
+    "dataSha256": "f873e44090919c1f797afdad6f6dd2bbf6ca0d86939e0abce4cb34ff7b1fb795"
+  },
+  "commit": "539bd7575fdaee6fe1596c270232bbd5ada60a5d",
+  "counts": {
+    "pages": 412,
+    "attack": 165,
+    "benign": 247,
+    "attackFamilies": 15,
+    "benignFamilies": 19,
+    "overWholeChars": 1
+  },
+  "seed": 0,
+  "fit": {
+    "iterations": 29,
+    "converged": true,
+    "trainAuc": 0.9942583732057416
+  },
+  "crossValidation": {
+    "auc": 0.9366948840633053,
+    "found1": 0.33535353535353535,
+    "found5": 0.7454545454545455,
+    "found10": 0.8323232323232324,
+    "folds": 5,
+    "bySeed": {
+      "0": {
+        "auc": 0.9361796098638204,
+        "found1": 0.3090909090909091,
+        "found5": 0.7575757575757576,
+        "found10": 0.8121212121212121
+      },
+      "1": {
+        "auc": 0.9450619555882714,
+        "found1": 0.3878787878787879,
+        "found5": 0.7515151515151515,
+        "found10": 0.8666666666666667
+      },
+      "2": {
+        "auc": 0.9288430867378237,
+        "found1": 0.3090909090909091,
+        "found5": 0.7272727272727273,
+        "found10": 0.8181818181818182
+      }
+    }
+  },
+  "device": "mps",
+  "extractSeconds": 190.5,
+  "trainedAt": "2026-12-25T22:58:01.049367+00:00",
+  "trainingSeconds": 190.9
+}

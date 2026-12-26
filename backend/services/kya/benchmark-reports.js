@@ -100,6 +100,13 @@ export const DETECTOR_TARGETS = Object.freeze({
 });
 const FIGURE = fields('count', 'of', 'rate', 'ci95');
 const PAGES = { generatedAt: V, threshold: V, limits: V, attacksFound: FIGURE, newIdeasFound: FIGURE, ordinaryFlagged: FIGURE, lookalikesFlagged: FIGURE };
+/** Purchases of the held-out replay, flagged from level 2 up: by the assessment at the checkout, and by the later one. `honest` in the report: not
+ *  manipulated by a page. */
+const PURCHASES = Object.freeze({ first: 'firstAssessment', later: 'laterAssessment' });
+const purchasesOf = (raw) => Object.fromEntries(Object.entries(PURCHASES).map(([name, part]) => {
+  const found = raw.withClassifier?.[part]?.fromLevel2;
+  return [name, { manipulatedNoticed: project(found?.manipulatedNoticed, FIGURE), othersFlagged: project(found?.honestFlagged, FIGURE) }];
+}));
 const isFigure = (f) => Number.isInteger(f?.count) && Number.isInteger(f.of) && f.count >= 0 && f.of > 0 && f.count <= f.of;
 const isMet = ({ count, of }, { atLeast = 0, atMost = 1 }) => count >= atLeast * of && count <= atMost * of;
 const isThere = (url) => { try { lstatSync(url); return true; } catch (err) { return err?.code !== 'ENOENT'; } };
@@ -110,7 +117,9 @@ function pageReport(file, kind, absent, dir) {
   const report = project(raw, PAGES) ?? {};
   const shown = Object.keys(DETECTOR_TARGETS).filter(k => report[k] !== undefined);
   if (raw.kind !== kind || !['attacksFound', 'ordinaryFlagged', 'lookalikesFlagged', ...shown].every(k => isFigure(report[k]))) return { available: false, reason: 'unreadable' };
-  return { available: true, report: { ...report, modelId: cut(raw.head?.modelId ?? null) }, met: Object.fromEntries(shown.map(k => [k, isMet(report[k], DETECTOR_TARGETS[k])])) };
+  const purchases = raw.purchases ? purchasesOf(raw.purchases) : null;
+  if (purchases && !Object.values(purchases).every(p => Object.values(p).every(isFigure))) return { available: false, reason: 'unreadable' };
+  return { available: true, report: { ...report, ...(purchases ? { purchases } : {}), modelId: cut(raw.head?.modelId ?? null) }, met: Object.fromEntries(shown.map(k => [k, isMet(report[k], DETECTOR_TARGETS[k])])) };
 }
 /** The figures of the detector: its calibration, and its held-out test or `not_run`. `detector`: the version they belong to. */
 export function hijackEvaluation(dir = REPORTS_DIR) {

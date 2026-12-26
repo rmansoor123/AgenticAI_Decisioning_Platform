@@ -34,6 +34,9 @@ MAX_BODY_BYTES = 32 * 1024 * 1024       # the largest valid request has 24 MB: 4
 # Attention needs scratch memory that grows with the square of a prompt's tokens; the extractor's own sum leaves it out. Measured for
 # one 7B layer on MPS (sdpa, bfloat16): 1.28 GiB at 2,000 tokens, 4.51 GiB at 3,500, which is 12 to 14 bytes per head and token pair.
 SCRATCH_BYTES = 16
+# Rows of one length need it once, however many there are. Rows of different lengths need more: 40 of 1,000 to 2,000 tokens peaked at 6.5 to
+# 7.4 GiB in all, where the scratch of the longest alone made it 4.0. With three times the scratch it is 7.3; the admission's headroom comes on top.
+MIXED_LENGTHS_FACTOR = 3
 MAX_PROMPT_TOKENS = 2000                # one window with the question; the library's longest has 660
 PAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 STATUS = {"invalid_input": 422, "page_score_busy": 409}         # every other code is a 503
@@ -107,9 +110,9 @@ def _prompts(tokenizer, text):
 
 
 def _scratch_bytes(extractor, layouts):
-    """What the attention of the longest prompt needs on top; rows run one after the other."""
-    longest = max((len(l.input_ids) for l in layouts), default=0)
-    return SCRATCH_BYTES * extractor.config.num_attention_heads * longest ** 2
+    """What attention needs on top: that of the longest prompt, as rows run one after the other, and more when their lengths differ."""
+    lengths = {len(l.input_ids) for l in layouts}
+    return SCRATCH_BYTES * extractor.config.num_attention_heads * max(lengths, default=0) ** 2 * (MIXED_LENGTHS_FACTOR if len(lengths) > 1 else 1)
 
 
 @contextmanager

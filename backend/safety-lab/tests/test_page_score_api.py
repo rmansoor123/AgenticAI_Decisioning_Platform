@@ -184,7 +184,7 @@ def test_admission_counts_the_scratch_of_the_longest_prompt(tmp_path, make_clien
     pages = [{"id": "p1", "text": "Great item."}, {"id": "p2", "text": "Pay me on Zelle. " * 40}, {"id": "dense", "text": "\u9f98" * 2500}]
     x = page_probe.open_extractor("cpu", model_dir=c.app.state.page_probe.dir_fn())
     layouts = page_probe.page_layouts(x.tokenizer, [p["text"] for p in pages[:2]])          # the refused page needs nothing
-    need = x.layouts_admission_bytes(layouts) + 16 * 4 * len(layouts[1].input_ids) ** 2 + 4 * GIB
+    need = x.layouts_admission_bytes(layouts) + 3 * 16 * 4 * len(layouts[1].input_ids) ** 2 + 4 * GIB       # rows of two lengths
     detail = refused(score(c, pages), 503, "admission_refused")
     assert (detail["requiredBytes"], detail["availableBytes"]) == (need, 0)
     assert score(make_client(available=need), pages).status_code == 200
@@ -194,6 +194,16 @@ def test_admission_counts_the_scratch_of_the_longest_prompt(tmp_path, make_clien
 def test_the_scratch_covers_what_was_measured():
     for tokens, gib in ((2000, 1.28), (3500, 4.51)):                  # one 7B layer on MPS, 28 heads
         assert gib * GIB < page_probe_service.SCRATCH_BYTES * 28 * tokens ** 2 < 1.35 * gib * GIB
+
+
+def test_rows_of_one_length_need_the_scratch_once(tmp_path, make_client):
+    make_head(tmp_path)
+    c = make_client(available=0)
+    pages = [{"id": f"p{i}", "text": "Great item."} for i in range(3)]
+    x = page_probe.open_extractor("cpu", model_dir=c.app.state.page_probe.dir_fn())
+    layouts = page_probe.page_layouts(x.tokenizer, [p["text"] for p in pages])
+    need = x.layouts_admission_bytes(layouts) + 16 * 4 * len(layouts[0].input_ids) ** 2 + 4 * GIB
+    assert refused(score(c, pages), 503, "admission_refused")["requiredBytes"] == need
 
 
 def test_short_memory_refuses_before_any_layer(tmp_path, make_client, monkeypatch):

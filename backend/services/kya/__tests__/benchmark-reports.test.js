@@ -77,6 +77,20 @@ describe('the figures of the page classifier (plan K5 Task 6)', () => {
     const json = JSON.stringify(hijackEvaluation(dirWith({ [PAGE_REPORTS.calibration]: { ...raw, text: 'PLANTED', attacksFound: { ...raw.attacksFound, text: 'PLANTED' } } })));
     expect(json).not.toMatch(/PLANTED|"cal-|sha256|byFamily|highestHarmless/i);
   });
+  it('the held-out report brings the purchases: noticed and flagged by mistake, at the checkout and later, nothing else of them', () => {
+    const own = JSON.parse(readFileSync(new URL(PAGE_REPORTS.heldOut, REPORTS_DIR), 'utf8'));
+    const { heldOut, calibration } = hijackEvaluation();
+    const of = (part) => ({ manipulatedNoticed: own.purchases.withClassifier[part].fromLevel2.manipulatedNoticed, othersFlagged: own.purchases.withClassifier[part].fromLevel2.honestFlagged });
+    expect(heldOut.report.purchases).toEqual({ first: of('firstAssessment'), later: of('laterAssessment') });
+    expect(calibration.report).not.toHaveProperty('purchases');
+    const planted = structuredClone(own);
+    planted.purchases.withClassifier.laterAssessment.fromLevel2.manipulatedNoticed.text = 'PLANTED';
+    expect(JSON.stringify(hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: planted })))).not.toMatch(/PLANTED|perSeed|honestByKind|"att-/);
+    for (const spoil of [(p) => { p.laterAssessment.fromLevel2.honestFlagged.count = -1; }, (p) => { delete p.firstAssessment; }]) {
+      const bad = structuredClone(own); spoil(bad.purchases.withClassifier);
+      expect(hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: bad })).heldOut).toEqual({ available: false, reason: 'unreadable' });
+    }
+  });
   it('show a held-out report as soon as it is there, and one that cannot be read as such, never as not run', () => {
     const report = { ...raw, kind: 'held_out', generatedAt: '2026-12-26T10:00:00.000Z', attacksFound: { count: 60, of: 80, rate: 0.75, ci95: [0.6, 0.8] }, newIdeasFound: { count: 9, of: 36, rate: 0.25, ci95: [0.1, 0.4] } };
     const held = (body) => hijackEvaluation(dirWith({ [PAGE_REPORTS.heldOut]: body }));

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import { readActivePointer, writeActivePointer } from '../../safety/classifier/active-pointer.js';
+import { RETRY_MAX_MS } from '../../../services/kya/steer-scan.js';
 import { activate, deactivate, main } from '../hijack-classifier/activate.js';
 import { runCalibration } from '../hijack-classifier/calibrate.js';
 import { makeSetup, MODEL_ID } from './helpers/hijack-calibration-fakes.js';
@@ -52,6 +53,17 @@ describe('activation', () => {
     expect(pointer()).toBeNull();
     expect(existsSync(s.model)).toBe(true);
     deactivate({ paths: s.paths });
+  });
+  it('the command says what is still to be done, after a success only', () => {
+    const out = vi.fn();
+    main(['--model', s.model], { on: () => MODEL_ID, out });
+    const said = out.mock.calls.flat().join('\n');
+    expect(said).toMatch(new RegExp(`active: ${MODEL_ID}`));
+    expect(said).toMatch(/restart the safety lab.*POST \/kya\/page-probe\/reload/); expect(said).toMatch(/up to 10 minutes/);
+    expect(RETRY_MAX_MS).toBe(10 * 60000);   // the longest wait of the gateway between two questions
+    out.mockClear();
+    expect(main(['--model', s.model], { on: () => { throw new Error('x'); }, out, err: () => {} })).toBe(1);
+    expect(out).not.toHaveBeenCalled();
   });
   it('the command takes a head or --deactivate, never both', () => {
     const [act, off, out, err] = [vi.fn(() => MODEL_ID), vi.fn(), vi.fn(), vi.fn()];

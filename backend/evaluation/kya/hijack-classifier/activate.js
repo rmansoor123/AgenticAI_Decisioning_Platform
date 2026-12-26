@@ -46,6 +46,9 @@ export function activate({ model, python = pythonRunner(), paths = DEFAULT_PATHS
 }
 export const deactivate = ({ paths = DEFAULT_PATHS } = {}) => clearActivePointer(paths.models);
 
+/** The pointer alone changes no running service. */
+const NEXT = 'still to do: restart the safety lab, or call its POST /kya/page-probe/reload (header X-Safety-Admin-Token when SAFETY_ADMIN_TOKEN is set);\n'
+  + 'check that pageProbe on its /health names this head; a running gateway may take up to 10 minutes to notice';
 const USAGE = 'Usage: npm run kya:hijack-activate -- --model <head folder> [--python <path>]\n       npm run kya:hijack-activate -- --deactivate';
 export function main(argv, { on = activate, off = deactivate, out = console.log, err = console.error } = {}) {
   try {
@@ -54,6 +57,7 @@ export function main(argv, { on = activate, off = deactivate, out = console.log,
     if ((v.model !== undefined) === (v.deactivate === true)) throw fault('model_or_deactivate');
     if (v.deactivate) { off(); out('no page classifier is active'); return 0; }
     out(`active: ${on({ model: path.resolve(v.model), python: pythonRunner(v.python) })}`);
+    out(NEXT);
     return 0;
   } catch (e) { err(`failed: ${e.code ? safeErrorCode(e) : e.message}`); return 1; }
 }
