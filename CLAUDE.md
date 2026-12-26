@@ -2586,3 +2586,28 @@ Spec amendment 2026-12-08 (public Qwen2.5, c split into c1/c2); task briefs in `
 - **Blocked sellers:** the mark `blockedBefore` survives a new sign-up with the same id; only `PATCH status ACTIVE` lifts it. `PLATFORM_ONLY` in `seller-onboarding/decision-to-store.js` lists the fields a caller cannot send. **PUT can no longer set `status`; use `PATCH /status`.**
 - **Expect many manual reviews:** the simulated ID scan always says "John Doe", a weak match on the real list, and companies without a named account holder are never approved automatically.
 - **Live run `S5071B_20261226`** (`SLR-S5071-31` to `-40`, marked `simulated`, four at a time, gpt-4o-mini): no aborted run, a stored decision for all 10, a person's name in every screening that had one (4 clear, 4 possible matches), and neither the empty nor the "N/A" account holder passed. All 10 went to review, so an automatic approval and the four policies were seen in tests only, not live.
+
+## Seller risk — links between sellers (S2)
+
+- **Spec / plan:** `docs/superpowers/specs/2026-12-25-seller-2-links-design.md` · `docs/superpowers/plans/2026-12-25-seller-2-links.md`; where the plan's interfaces differ, the code is the reference.
+- **Recorded only.** A link is no proof and changes no status, score, policy or prompt. Letting `linked_to_blocked` take effect needs the user's decision (S4).
+- **What it does:** normalised details of a seller become keyed fingerprints (`services/seller-risk/links/kinds.js`, `fingerprint.js`; HMAC with `PAYMENTS_HASH_KEY` under `seller-link:v1:<kind>:`) in the table `seller_fingerprints` (migration 034). No readable value and no fingerprint leaves the server or enters `data.linkAssessment`.
+- **Rules** (`rules.js`, `groups.js`): strong kinds are tax id, bank account, document and register number; medium are e-mail and phone; weak are address, website, internet address and business name. A value shared by more than 10 sellers (weak kinds: 5) is a crowd and no link. `linked_to_blocked` needs a shared strong kind in one step; everything else about a blocked seller is `near_blocked`, a note.
+- **Never read "nothing found" out of something that was not read.** `status` (`off`, `unavailable`), `partial`, `groupPartial`, `missing`, `notCompared`, `notComparedMore` and `unreadableKinds` say what is missing; the page has a sentence for each. The answer about direct links rests on the seller's own details alone, so junk sellers cannot spoil it.
+- **When:** beside the process at the start and end of a sign-up and after `PUT`; the details before a change are saved too and stay as old ones. Limit 5 s, never waited for. Without migration 034 everything works and the assessment says `unavailable`.
+- **Honest decision `seller-honest-v2`:** v1 plus `linked_to_blocked` sends to a person. v1 stays for old rows. Stored decisions are not made again; they say when the links were read.
+- **Existing sellers:** `npm run seller:link-backfill -- --dry-run | --apply` (numbers only, may be repeated). Run it after migration 034 and whenever sellers were written past the routes (`seed.js`, `/test/connections`, by hand). Until then new assessments say how many sellers were not compared. A new `PAYMENTS_HASH_KEY` makes all fingerprints new. **Whoever deletes a seller calls `deleteFingerprints`;** no code deletes sellers today.
+- **Page:** "Linked sellers" on `/risk-profiles?seller=<id>` (`linked-view.js`, `LinkedSellers.jsx`), block status read live.
+- **Measurement** (`npm run seller:links-measure`; report `evaluation/seller-risk/links/reports/seller-links-v1-5301-5306.json`, run once on `2074c46`, 2,700 simulated sellers, 95 % intervals):
+
+  | | found or linked | target |
+  |---|---|---|
+  | returning blocked sellers who keep one strong detail | 84.2 % (76.4-89.8) | at least 70 %, met |
+  | all returning blocked sellers | 47.1 % (40.3-53.9), a note for 25.5 % more | - |
+  | ring members at their own sign-up / once the ring is complete | 55.0 % / 100 % | - |
+  | honest sellers `linked_to_blocked` | 0.5 % (0.1-0.9) | at most 1 %, met under the assumed share |
+  | honest sellers with a note | 5.8 % (3.4-8.4) | - |
+
+  **The honest figure follows from an assumption:** 1 in 6 joint-account families has a blocked member; above a share of 34.4 % (28.6-43.3) the target is missed. Every honest seller with a joint account of a blocked relative is linked (10 of 10). The rules cannot tell the two apart, a person has to.
+- **Known limits:** missed are the letter O for a zero, the same number stated under another country, and whoever changes everything; a US SSN and an EIN with the same digits count as equal; details behind a crowd give a note only.
+- **Seeds:** 5301–5306 are spent. Never run `--development` again; changed rules need new seeds. 5201–5206 stay held out for S3.
