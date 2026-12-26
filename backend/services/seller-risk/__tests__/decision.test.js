@@ -1,7 +1,7 @@
 // seller plan S1 Task 2: the honest decision. The table over the required checks is compared with an oracle that looks only at
 // the letters of each row, not at check results.
 import { describe, it, expect } from 'vitest';
-import { honestDecision, describeDecision, VERSION } from '../decision.js';
+import { honestDecision, describeDecision, REASON_TEXTS, VERSION } from '../decision.js';
 import { checkResult, unknownResult, CHECKS, REASONS } from '../checks/result.js';
 
 const AT = '2026-12-25T12:00:00.000Z';
@@ -104,6 +104,52 @@ describe('honestDecision rules', () => {
     expect(decide(replaced('bank', yes('bank', { simulated: true }), no('bank'))).simulated).toBe(false);
   });
 
+  it('asks a person when a fraud-list result cannot be read, however it got that way', () => {
+    for (const real of [no('fraud_lists', 'list_match'), yes('fraud_lists'), dunno('fraud_lists')]) {
+      const unreadable = [JSON.parse(JSON.stringify(real)), { ...real }, Object.freeze({ ...real, extra: 1 })];
+      for (const fake of unreadable) {
+        // beside every unknown too, also those whose reason sorts before invalid_result
+        for (const beside of [[], [yes('fraud_lists')], ...REASONS.unknown.map(r => [dunno('fraud_lists', r)])]) {
+          for (const checks of [replaced('fraud_lists', fake, ...beside), replaced('fraud_lists', ...beside, fake)]) {
+            expect(decide(checks)).toMatchObject({ action: 'REVIEW', reasons: ['required_check_missing'], missing: [{ check: 'fraud_lists', reason: 'invalid_result' }] });
+          }
+        }
+      }
+    }
+    for (const checks of [replaced('fraud_lists'), ...REASONS.unknown.map(r => replaced('fraud_lists', dunno('fraud_lists', r)))]) {
+      expect(decide(checks)).toMatchObject({ action: 'APPROVE', missing: [] });
+    }
+  });
+
+  it('keeps a stored simulated result marked as simulated', () => {
+    for (const check of CHECKS) {
+      for (const real of [yes(check, { simulated: true }), no(check, 'mismatch', { simulated: true }), dunno(check, 'simulated_source')]) {
+        expect(decide(replaced(check, JSON.parse(JSON.stringify(real)))).simulated).toBe(true);
+      }
+    }
+    expect(decide(replaced('bank', { ...yes('bank'), simulated: 'yes' })).simulated).toBe(false);
+  });
+
+  it('marks a tie as simulated in either order', () => {
+    for (const make2 of [yes, dunno, no]) {
+      const real = make2('bank');
+      const made = checkResult({ ...real, simulated: true, facts: { ...real.facts } });
+      for (const pair of [[made, real], [real, made]]) expect(decide(replaced('bank', ...pair)).simulated).toBe(true);
+    }
+  });
+
+  it('lists two notes in the same order whatever the order of the list', () => {
+    const [ip, email] = [no('ip', 'hosting_network'), no('email', 'disposable')];
+    for (const pair of [[ip, email], [email, ip]]) {
+      expect(decide(replaced('ip', ...pair).filter(r => r.check !== 'email' || r === email)).notes.map(e => e.check)).toEqual(['email', 'ip']);
+    }
+  });
+
+  it('reads the entries of the list only, not other keys', () => {
+    const list = Object.assign(allYes(), { extra: no('identity'), '-1': no('bank'), '01': no('sanctions') });
+    expect(decide(list)).toMatchObject({ action: 'APPROVE', contradicted: [] });
+  });
+
   it('does not depend on the order of the list', () => {
     const permutations = (list) => (list.length < 2 ? [list] : list.flatMap((x, i) => permutations(list.filter((_, j) => j !== i)).map(p => [x, ...p])));
     const mixed = [dunno('bank', 'unavailable'), dunno('bank', 'format_only'), no('email', 'undeliverable'), no('email', 'disposable'), yes('business', { facts: {} }), dunno('business', 'not_configured'), { check: 'identity' }];
@@ -156,6 +202,8 @@ describe('honestDecision with hostile input', () => {
       Object.freeze({ ...good, checkedAt: null }),
       Object.freeze({ check: 'identity', outcome: 'confirmed' }),
       inherited, getters,
+      // one accessor among plain fields, each field in turn
+      ...Object.keys(good).filter(k => k !== 'check').map(k => Object.freeze(Object.defineProperty({ ...good }, k, { get: () => good[k], enumerable: true }))),
       new Proxy(good, { getOwnPropertyDescriptor: boom }),
       new Proxy(good, { ownKeys: boom }),
     ];
@@ -188,8 +236,8 @@ describe('describeDecision', () => {
     const out = describeDecision(d);
     expect(out).toHaveLength(d.reasons.length + d.missing.length + d.notes.length);
     for (const s of out) {
-      expect(s).toMatch(/^[A-Z][^_{}]{5,120}\.$/);
-      expect(s).not.toMatch(/undefined|null|KYC|KYB|OFAC|AML|VPN|proxy|API/);
+      expect(s).toMatch(/^[A-Z][^_{}]{5,160}\.$/);
+      expect(s).not.toMatch(/undefined|null|KYC|KYB|OFAC|AML|VPN|proxy|API|sender|hold up|fraudster| mail /);
     }
     expect(new Set(out).size).toBe(out.length);
     return out;
@@ -204,6 +252,27 @@ describe('describeDecision', () => {
     sentences(decide(replaced('business', yes('business', { facts: {} }))));
     sentences(decide(replaced('identity', { check: 'identity' })));
     sentences(decide(replaced('identity', make('identity', 'contradicted', 'malformed', 'format'))));
+  });
+
+  it('has a text for every reason', () => {
+    const all = [...Object.values(REASONS).flat(), 'not_run', 'status_unknown', 'invalid_result'];
+    for (const reason of all) {
+      expect(Object.hasOwn(REASON_TEXTS, reason), reason).toBe(true);
+      expect(REASON_TEXTS[reason]).toMatch(/^[a-z][^_{}]{5,}[a-z]$/);
+    }
+    expect(Object.isFrozen(REASON_TEXTS)).toBe(true);
+  });
+
+  it('says what was really checked, without accusing', () => {
+    const first = (check, reason) => describeDecision(decide(replaced(check, no(check, reason))))[0];
+    expect(first('fraud_lists', 'list_match')).toBe("The seller's e-mail address is on a list of reported addresses; this is not proof, a person must check it.");
+    expect(first('business', 'register_inactive')).toBe('The business check found that the business is no longer active, so a person needs to look at it.');
+    expect(first('identity', 'mismatch')).toBe('The identity check found details that do not match, so a person needs to look at it.');
+    expect(first('bank', 'not_verified')).toBe('The bank account check could not verify the details, so a person needs to look at it.');
+    const note = (reason) => describeDecision(decide(replaced('ip', no('ip', reason))))[0];
+    expect(note('anonymous_network')).toContain('goes through a service that hides its origin');
+    expect(note('abuse_reports')).toContain('the internet address has been reported for misuse');
+    expect(describeDecision(decide(replaced('bank', dunno('bank', 'claim_only'))))).toContain('The bank account check rests only on what was stated by the seller.');
   });
 
   it('reads a stored copy, and does not call a list match proof', () => {
