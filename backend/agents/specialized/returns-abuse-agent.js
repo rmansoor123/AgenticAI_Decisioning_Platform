@@ -10,6 +10,37 @@
 
 import { AutonomousAgent } from '../core/autonomous-agent.js';
 import { db_ops } from '../../shared/common/database.js';
+import { idOf, isObject, isPaid, readRows, RETURN_CHECKS, returnFindings, returnHold, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+
+const NEAR_PAYOUT_MS = 48 * 3600000;
+const isAmount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+const firstAmount = (...values) => values.find(isAmount) ?? null;
+const GRANTED = ['APPROVED', 'RECEIVED', 'REFUNDED'];
+const REFUSED = ['REJECTED', 'DENIED'];
+const cents = (v) => Math.round(v * 100);
+const idOfReturn = (r) => idOf(r.returnId) ?? idOf(r.return_id) ?? idOf(r.id);
+const newest = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
+const returnsOf = async (sellerId) => (await readRows(db_ops, 'returns')).rows.filter(r => sameId(r.sellerId, sellerId));
+
+/** This return beside the order on record. What the caller says about the purchase is not used: it would be compared with itself. */
+async function compareWithOrder({ returnId, orderId, buyerId, sellerId, refundAmount }) {
+  const base = { returnId, order: 'unknown', amountPaid: null, refundedBefore: null, withinAmountPaid: null, sameBuyer: null, sameSeller: null };
+  if (idOf(orderId) === null) return base;
+  const orders = (await readRows(db_ops, 'transactions')).rows.filter(t => (sameId(t.transactionId, orderId) || sameId(t.orderId, orderId)) && isPaid(t));
+  // two different payments under one number cannot tell what was paid for this return
+  if (orders.length !== 1 || !isAmount(orders[0].amount)) return base;
+  const [order] = orders;
+  const { rows, complete } = await readRows(db_ops, 'returns');
+  const others = rows.filter(r => sameId(r.orderId, orderId) && !sameId(idOfReturn(r), returnId));
+  const total = (statuses) => others.filter(r => statuses(r.status)).reduce((sum, r) => sum + cents(firstAmount(r.refundAmount) ?? 0), 0);
+  const refunded = total(status => GRANTED.includes(status));
+  const undecided = total(status => !GRANTED.includes(status) && !REFUSED.includes(status));
+  const paid = cents(order.amount);
+  const same = (a, b) => (idOf(a) === null || idOf(b) === null ? null : sameId(a, b));
+  // with another open return on the order nobody knows yet what is left
+  const within = !isAmount(refundAmount) ? null : cents(refundAmount) + refunded > paid ? false : complete && cents(refundAmount) + refunded + undecided <= paid ? true : null;
+  return { ...base, order: 'known', amountPaid: order.amount, refundedBefore: refunded / 100, withinAmountPaid: within, sameBuyer: same(order.buyerId, buyerId), sameSeller: same(order.sellerId, sellerId) };
+}
 
 // Optional imports
 let getKnowledgeBase = null;
@@ -81,11 +112,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         if (!sellerId) return { success: false, error: 'sellerId is required' };
 
         try {
-          const allReturns = await db_ops.getAll('returns', 1000, 0);
-          const returns = allReturns
-            .map(e => e.data || e)
-            .filter(r => r.sellerId === sellerId)
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+          const returns = (await returnsOf(sellerId)).sort(newest);
 
           return {
             success: true,
@@ -106,15 +133,9 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         if (!sellerId) return { success: false, error: 'sellerId is required' };
 
         try {
-          const allReturns = await db_ops.getAll('returns', 1000, 0);
-          const returns = allReturns
-            .map(e => e.data || e)
-            .filter(r => r.sellerId === sellerId);
+          const returns = await returnsOf(sellerId);
 
-          const allTxns = await db_ops.getAll('transactions', 5000, 0);
-          const transactions = allTxns
-            .map(e => e.data || e)
-            .filter(t => t.sellerId === sellerId);
+          const transactions = (await readRows(db_ops, 'transactions')).rows.filter(t => sameId(t.sellerId, sellerId));
 
           const returnRate = transactions.length > 0 ? returns.length / transactions.length : 0;
 
@@ -146,28 +167,25 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
     // 3. check_refund_amount_validity
     this.tools.set('check_refund_amount_validity', {
       name: 'check_refund_amount_validity',
-      description: 'Compare refund amounts to original transaction amounts',
+      description: 'Compare refund amounts to the amounts paid, for this return with the order on record',
       handler: async (params) => {
         const { sellerId } = params;
         if (!sellerId) return { success: false, error: 'sellerId is required' };
 
         try {
-          const allReturns = await db_ops.getAll('returns', 1000, 0);
-          const returns = allReturns
-            .map(e => e.data || e)
-            .filter(r => r.sellerId === sellerId);
+          const returns = await returnsOf(sellerId);
 
           let anomalousRefunds = 0;
           const details = [];
 
           for (const ret of returns) {
-            const refundAmount = ret.refundAmount || ret.amount || 0;
-            const originalAmount = ret.originalAmount || ret.transactionAmount || 0;
+            const refundAmount = firstAmount(ret.refundAmount, ret.amount) ?? 0;
+            const originalAmount = firstAmount(ret.purchaseAmount, ret.originalAmount, ret.transactionAmount) ?? 0;
 
             if (originalAmount > 0 && refundAmount > originalAmount) {
               anomalousRefunds++;
               details.push({
-                returnId: ret.returnId || ret.id,
+                returnId: idOfReturn(ret),
                 refundAmount,
                 originalAmount,
                 overage: refundAmount - originalAmount
@@ -182,6 +200,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
               totalReturns: returns.length,
               anomalousRefunds,
               anomalyRate: returns.length > 0 ? anomalousRefunds / returns.length : 0,
+              ...(idOf(params.returnId) !== null && { thisReturn: await compareWithOrder(params) }),
               details: details.slice(0, 10)
             }
           };
@@ -200,15 +219,14 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         if (!sellerId) return { success: false, error: 'sellerId is required' };
 
         try {
-          const allReturns = await db_ops.getAll('returns', 1000, 0);
-          const sellerReturns = allReturns
-            .map(e => e.data || e)
-            .filter(r => r.sellerId === sellerId);
+          const { rows: allReturns, complete } = await readRows(db_ops, 'returns');
+          const sellerReturns = allReturns.filter(r => sameId(r.sellerId, sellerId));
 
           // Group by buyerId
           const buyerMap = {};
           for (const r of sellerReturns) {
-            const buyerId = r.buyerId || r.customerId || 'unknown';
+            const buyerId = idOf(r.buyerId) ?? idOf(r.customerId);
+            if (buyerId === null) continue;
             if (!buyerMap[buyerId]) buyerMap[buyerId] = [];
             buyerMap[buyerId].push(r);
           }
@@ -226,6 +244,8 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
             success: true,
             data: {
               sellerId,
+              ...(idOf(params.buyerId) !== null && { thisBuyer: { buyerId: params.buyerId, complete, returns: allReturns.filter(r => sameId(r.buyerId, params.buyerId) && !sameId(idOfReturn(r), params.returnId)).length } }),
+              note: 'A number of returns proves nothing without the number of purchases',
               uniqueBuyers: Object.keys(buyerMap).length,
               serialReturners,
               serialReturnerCount: serialReturners.length
@@ -246,28 +266,12 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         if (!sellerId) return { success: false, error: 'sellerId is required' };
 
         try {
-          const allPayouts = await db_ops.getAll('payouts', 1000, 0);
-          const payouts = allPayouts
-            .map(e => e.data || e)
-            .filter(p => p.sellerId === sellerId)
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+          const payouts = (await readRows(db_ops, 'payouts')).rows.filter(p => sameId(p.sellerId, sellerId)).map(p => new Date(p.createdAt).getTime());
+          const returns = await returnsOf(sellerId);
 
-          const allReturns = await db_ops.getAll('returns', 1000, 0);
-          const returns = allReturns
-            .map(e => e.data || e)
-            .filter(r => r.sellerId === sellerId);
-
-          // Check returns filed within 48h of payouts
-          let returnsNearPayouts = 0;
-          for (const payout of payouts) {
-            const payoutTime = new Date(payout.createdAt).getTime();
-            for (const ret of returns) {
-              const retTime = new Date(ret.createdAt).getTime();
-              if (retTime >= payoutTime && retTime - payoutTime < 48 * 3600000) {
-                returnsNearPayouts++;
-              }
-            }
-          }
+          // each return counts once, however many payouts it follows
+          const near = returns.filter(r => { const at = new Date(r.createdAt).getTime(); return payouts.some(p => at >= p && at - p < NEAR_PAYOUT_MS); });
+          const returnsNearPayouts = near.length;
 
           return {
             success: true,
@@ -276,6 +280,7 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
               totalPayouts: payouts.length,
               totalReturns: returns.length,
               returnsNearPayouts,
+              thisReturnNearPayout: near.some(r => sameId(idOfReturn(r), params.returnId)),
               collusionIndicator: returnsNearPayouts >= 3
             }
           };
@@ -284,6 +289,63 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
         }
       }
     });
+  }
+
+  // ============================================================================
+  // ONE RETURN: plan, checks and decision
+  // ============================================================================
+
+  async plan(analysis, context) {
+    const input = this._runInput ?? context?.input ?? {};
+    const isReturn = idOf(input.returnId) !== null;
+    const plan = await super.plan(analysis, context);
+    if (plan.llmEnhanced) return isReturn ? { ...plan, actions: withChecks(plan.actions, RETURN_CHECKS) } : plan;
+    if (isReturn) return { goal: 'Check one return', actions: [...this.tools.keys()].map(type => ({ type, params: {} })), fallback: null };
+    const sellers = (Array.isArray(input.sellers) ? input.sellers : []).map(s => idOf(s.sellerId)).filter(Boolean).slice(0, 5);
+    return { goal: 'Check the returns of the sellers with new events', fallback: null,
+      actions: sellers.flatMap(sellerId => ['check_refund_amount_validity', 'check_payout_return_timing'].map(type => ({ type, params: { sellerId } }))) };
+  }
+
+  /** A check is about this return, whatever a model wrote into its plan. */
+  async act(action) {
+    const input = this._runInput;
+    if (idOf(input?.returnId) === null) return super.act(action);
+    const { returnId, orderId, buyerId, sellerId, refundAmount } = input;
+    return super.act({ ...action, params: { returnId, orderId, buyerId, sellerId, refundAmount } });
+  }
+
+  async observe(actions, context) {
+    const result = await super.observe(actions, context);
+    if (idOf(this._runInput?.returnId) !== null) return { ...result, riskFactors: returnFindings(actions, this._runInput.returnId) };
+    const answers = (type) => actions.filter(a => a.action?.type === type && a.result?.success === true).map(a => a.result.data);
+    return { ...result, findings: [
+      ...answers('check_payout_return_timing').filter(d => d.collusionIndicator).map(d => ({ sellerId: d.sellerId, type: 'RETURNS_AFTER_PAYOUT', severity: 'MEDIUM', reason: `${d.returnsNearPayouts} returns within 48 hours after a payout` })),
+      ...answers('check_refund_amount_validity').filter(d => d.anomalousRefunds > 0).map(d => ({ sellerId: d.sellerId, type: 'REFUND_ABOVE_PURCHASE', severity: 'MEDIUM', reason: `${d.anomalousRefunds} refunds above the stated purchase amount` })),
+    ] };
+  }
+
+  /** The last step that can change a decision: no approval without the checks, no refusal without a finding from the records. */
+  async _applyFinalDecisionSafety(thought, input) {
+    await super._applyFinalDecisionSafety(thought, input);
+    const { result } = thought;
+    if (!result || idOf(input?.returnId) === null) return;
+    const answer = result.recommendation ?? result.decision;
+    const word = wordOf(answer);
+    const hold = returnHold(thought.actions, input);
+    let action = threeWay(answer, { refuse: 'DENY', review: 'INVESTIGATE' });
+    let reason = (isObject(answer) && (answer.reason || answer.reasoning)) || (word ? '' : 'The agent gave no decision: a person has to look at it');
+    if (action === 'DENY' && returnFindings(thought.actions, input.returnId).length === 0) {
+      action = 'INVESTIGATE';
+      reason = `Nothing on record speaks against this return, so it cannot be refused: a person has to look at it. The agent said: ${reason || word}`;
+    }
+    if (hold && action === 'APPROVE') { action = 'INVESTIGATE'; reason = hold.reason; } else if (hold && !reason.includes(hold.reason)) reason = [reason, hold.reason].filter(Boolean).join('. ');
+    result.decision = action;
+    result.recommendation = { ...(isObject(answer) ? answer : {}), action, reason, ...(word !== action && { originalAction: answer?.originalAction ?? word }) };
+    result.reasoning = reason;
+    result.approvalHold = hold;
+    // about the seller, not about the buyer: the only finding that the service may record for the seller
+    const timing = thought.actions.map(a => (a.action?.type === 'check_payout_return_timing' && a.result?.success === true ? a.result.data : null)).find(d => d?.collusionIndicator && d.thisReturnNearPayout && sameId(d.sellerId, input.sellerId));
+    result.sellerFinding = timing ? { factor: 'RETURNS_AFTER_PAYOUT', returnsNearPayouts: timing.returnsNearPayouts } : null;
   }
 
   // ============================================================================
@@ -320,11 +382,12 @@ export class ReturnsAbuseAgent extends AutonomousAgent {
   async _postCycle(result) {
     if (!Array.isArray(this.detections)) this.detections = [];
 
-    const detections = result?.actions || result?.findings
-      || result?.result?.actions || result?.result?.findings
-      || result?.detections || [];
+    // `actions` of a run are its tool calls, which are no detections
+    const found = [result?.actions, result?.findings, result?.result?.actions, result?.result?.findings, result?.detections]
+      .find(list => Array.isArray(list) && list.some(d => !isObject(d?.action))) ?? [];
+    const detections = found.filter(d => !isObject(d?.action));
 
-    if (!Array.isArray(detections) || detections.length === 0) {
+    if (detections.length === 0) {
       return { detectionsEmitted: 0, timestamp: new Date().toISOString() };
     }
 

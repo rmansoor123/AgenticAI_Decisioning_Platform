@@ -3,14 +3,22 @@ id: buyer-trust-signals
 agent: buyer-trust
 phases: [think, observe, reflect]
 priority: medium
-version: 1
+version: 2
 ---
 
 # Buyer Trust Signals
 
+## What Counts as Evidence
+
+- Only answers of the tools count. They come from the records of the platform.
+- `buyerData.stated` is what the caller says. It is not checked and never speaks for the buyer.
+- "unknown" is neither verified nor a gap. A buyer without a paid purchase on record is unknown: answer FLAG.
+- A new account, a first purchase, a shared device, address or connection, and a number of returns prove nothing, alone or together. Never answer RESTRICT because of them.
+- RESTRICT is a proposal. A person decides.
+
 ## First-Purchase Risk Assessment
 
-### High-Risk Indicators
+### Worth a Look, No Proof
 - **New account + high value:** First purchase > $500 on account < 7 days old
 - **No browsing history:** Direct purchase without prior browsing/search activity
 - **Mismatched shipping:** Shipping address differs from billing and account address
@@ -37,6 +45,7 @@ version: 1
 - **Email pattern:** Sequential email addresses (user1@, user2@, user3@)
 - **Device sharing:** Same device fingerprint across multiple buyer accounts
 - **Address overlap:** Different accounts with same shipping address
+- People of one home share device, connection and address, so these alone are no sign of fraud
 - **Behavioral similarity:** Identical browsing and purchasing patterns
 
 ## Purchase Velocity Tracking
@@ -52,4 +61,4 @@ version: 1
 - Chargeback history is the strongest predictor of future fraud behavior
 - Multi-account detection should trigger investigation, not immediate blocking
 - Purchase velocity thresholds should scale with buyer trust score (established buyers get more latitude)
-- RESTRICT is preferred over outright blocking — limit purchase amounts until trust is established
+- RESTRICT needs records of chargebacks, disputes or very fast purchases. Otherwise answer FLAG

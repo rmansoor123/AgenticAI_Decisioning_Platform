@@ -15,6 +15,23 @@ import { CONFIDENCE } from '../core/chain-of-thought.js';
 import { getKnowledgeBase } from '../core/knowledge-base.js';
 import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
+import { changeDecision } from '../core/decision-shape.js';
+import { answering, BUYER_CHECKS, buyerHold, idOf, isPaid, isPurchase, readRows, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+
+/** The recorded purchases of one buyer. A missing id matches nothing. */
+async function purchasesOf(buyerId) {
+  if (idOf(buyerId) === null) throw new Error('No buyer id was given');
+  const { rows, complete } = await readRows(db_ops, 'transactions');
+  const purchases = rows.filter(t => sameId(t.buyerId, buyerId) && isPurchase(t));
+  return { purchases, complete, paidPurchases: purchases.filter(isPaid).length };
+}
+const isChargeback = (t) => t.status === 'CHARGEBACK' || t.type === 'CHARGEBACK' || Boolean(t.chargedBack);
+const isDisputed = (t) => t.status === 'DISPUTED' || Boolean(t.disputed);
+
+/** Things that honest buyers have too: alone or together they give few points and never a restriction. */
+const PROVES_NOTHING = ['HIGH_RISK_FIRST_PURCHASE', 'HIGH_VALUE_FIRST_PURCHASE', 'NEW_ACCOUNT', 'INCOMPLETE_PROFILE', 'SHARED_DETAILS'];
+const MAX_WEAK_SCORE = 25;
+const supportsRestriction = (f) => !PROVES_NOTHING.includes(f.factor) && f.source !== 'decision-engine' && ['HIGH', 'CRITICAL'].includes(f.severity);
 
 export class BuyerTrustAgent extends BaseAgent {
   constructor() {
@@ -43,19 +60,20 @@ export class BuyerTrustAgent extends BaseAgent {
     this._thresholdManager = getThresholdManager();
   }
 
+  // business/buyer-trust reads the decision as an object, also after a change
+  get decisionActions() { return ['APPROVE', 'FLAG', 'RESTRICT']; }
+
   get autonomyThresholds() {
     return this._thresholdManager.getThresholds(this.agentId);
   }
 
   async registerTools() {
     // Tool 1: Check first purchase risk — new buyer with high value first purchase
-    this.registerTool('check_first_purchase_risk', 'Analyze new buyer + high value first purchase risk', async (params) => {
+    this.registerTool('check_first_purchase_risk', 'Analyze new buyer + high value first purchase risk', answering(async (params) => {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.buyerId === buyerId);
+      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
 
       const isFirstPurchase = allTransactions.length <= 1;
       const currentAmount = buyerData?.amount || 0;
@@ -69,20 +87,20 @@ export class BuyerTrustAgent extends BaseAgent {
       const isHighValue = currentAmount > 500;
       const isVeryHighValue = currentAmount > 2000;
 
-      // Check if buyer has completed profile
-      const hasVerifiedEmail = buyerData?.emailVerified !== false;
-      const hasVerifiedPhone = buyerData?.phoneVerified !== false;
-      const hasShippingAddress = !!buyerData?.shippingAddress;
-      const profileCompleteness = [hasVerifiedEmail, hasVerifiedPhone, hasShippingAddress].filter(Boolean).length / 3;
+      // What nobody recorded is unknown: neither verified nor a gap
+      const verification = (v) => (v === true ? 'verified' : v === false ? 'not_verified' : 'unknown');
+      const email = verification(buyerData?.emailVerified);
+      const phone = verification(buyerData?.phoneVerified);
+      const known = [email, phone].filter(v => v !== 'unknown');
+      const profileCompleteness = known.length === 0 ? null : known.filter(v => v === 'verified').length / known.length;
 
       const highRiskFirstPurchase = isFirstPurchase && isHighValue && isNewAccount;
 
       let riskScore = 0;
-      if (isFirstPurchase && isHighValue) riskScore += 25;
-      if (isFirstPurchase && isVeryHighValue) riskScore += 20;
-      if (isNewAccount) riskScore += 15;
-      if (profileCompleteness < 0.5) riskScore += 15;
-      if (highRiskFirstPurchase) riskScore += 10;
+      if (isFirstPurchase && isHighValue) riskScore += 10;
+      if (isNewAccount) riskScore += 5;
+      if (profileCompleteness !== null && profileCompleteness < 0.5) riskScore += 5;
+      if (highRiskFirstPurchase) riskScore += 5;
 
       return {
         success: true,
@@ -94,25 +112,29 @@ export class BuyerTrustAgent extends BaseAgent {
           isNewAccount,
           isHighValue,
           isVeryHighValue,
-          profileCompleteness: Math.round(profileCompleteness * 100) / 100,
+          purchasesOnRecord: allTransactions.length,
+          complete,
+          paidPurchases,
+          email,
+          phone,
+          profileCompleteness,
           highRiskFirstPurchase,
-          riskScore: Math.min(riskScore, 85),
-          riskLevel: riskScore >= 50 ? 'CRITICAL' : riskScore >= 30 ? 'HIGH' : riskScore >= 15 ? 'MEDIUM' : 'LOW'
+          note: 'A new account or a first purchase is no sign of fraud by itself',
+          riskScore,
+          riskLevel: riskScore >= 15 ? 'MEDIUM' : 'LOW'
         }
       };
-    });
+    }));
 
     // Tool 2: Check chargeback history — buyer chargeback/dispute rate
-    this.registerTool('check_chargeback_history', 'Analyze buyer chargeback and dispute rate', async (params) => {
+    this.registerTool('check_chargeback_history', 'Analyze buyer chargeback and dispute rate', answering(async (params) => {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.buyerId === buyerId);
+      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
 
-      const chargebacks = allTransactions.filter(t => t.status === 'CHARGEBACK' || t.chargedBack);
-      const disputes = allTransactions.filter(t => t.status === 'DISPUTED' || t.disputed);
+      const chargebacks = allTransactions.filter(isChargeback);
+      const disputes = allTransactions.filter(isDisputed);
 
       const chargebackRate = allTransactions.length > 0 ? chargebacks.length / allTransactions.length : 0;
       const disputeRate = allTransactions.length > 0 ? disputes.length / allTransactions.length : 0;
@@ -143,6 +165,8 @@ export class BuyerTrustAgent extends BaseAgent {
         success: true,
         data: {
           buyerId,
+          complete,
+          paidPurchases,
           totalTransactions: allTransactions.length,
           chargebacks: chargebacks.length,
           disputes: disputes.length,
@@ -158,85 +182,51 @@ export class BuyerTrustAgent extends BaseAgent {
           riskLevel: riskScore >= 50 ? 'CRITICAL' : riskScore >= 30 ? 'HIGH' : riskScore >= 15 ? 'MEDIUM' : 'LOW'
         }
       };
-    });
+    }));
 
     // Tool 3: Detect multi-account buyer — shared device/IP/address across buyer accounts
-    this.registerTool('detect_multi_account_buyer', 'Detect shared device/IP/address across buyer accounts', async (params) => {
+    this.registerTool('detect_multi_account_buyer', 'Detect shared device/IP/address across buyer accounts', answering(async (params) => {
       const {  buyerData } = params;
 
-      const buyerId = buyerData?.buyerId;
-      const buyerIP = buyerData?.ipAddress;
-      const buyerDevice = buyerData?.deviceFingerprint;
-      const buyerAddress = buyerData?.shippingAddress;
+      const buyerId = idOf(buyerData?.buyerId);
+      if (buyerId === null) throw new Error('No buyer id was given');
+      const { rows, complete } = await readRows(db_ops, 'transactions');
+      const othersWith = (field, value) => (idOf(value) === null ? 0
+        : new Set(rows.filter(t => sameId(t[field], value) && idOf(t.buyerId) !== null && !sameId(t.buyerId, buyerId)).map(t => idOf(t.buyerId))).size);
 
-      // Find other buyers sharing same IP
-      const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data);
-
-      const sameIPBuyers = buyerIP
-        ? [...new Set(allTransactions.filter(t => t.buyerIP === buyerIP && t.buyerId !== buyerId).map(t => t.buyerId).filter(Boolean))]
-        : [];
-
-      // Find other buyers sharing same device fingerprint
-      const atoEvents = (await db_ops.getAll('ato_events', 10000, 0) || [])
-        .map(e => e.data);
-
-      const sameDeviceBuyers = buyerDevice
-        ? [...new Set(atoEvents.filter(e => e.deviceInfo?.fingerprint === buyerDevice && e.sellerId !== buyerId).map(e => e.sellerId).filter(Boolean))]
-        : [];
-
-      // Find other buyers sharing same shipping address
-      const sameAddressBuyers = buyerAddress
-        ? [...new Set(allTransactions.filter(t => t.shippingAddress === buyerAddress && t.buyerId !== buyerId).map(t => t.buyerId).filter(Boolean))]
-        : [];
-
-      const sharedIP = sameIPBuyers.length > 0;
-      const sharedDevice = sameDeviceBuyers.length > 0;
-      const sharedAddress = sameAddressBuyers.length > 0;
-
-      // Multi-account confirmed when 2+ signals overlap
-      const overlapSignals = [sharedIP, sharedDevice, sharedAddress].filter(Boolean).length;
-      const multiAccountLikely = overlapSignals >= 2;
-      const multiAccountConfirmed = overlapSignals >= 3;
-
-      let riskScore = 0;
-      if (sharedIP) riskScore += 15;
-      if (sharedDevice) riskScore += 25;
-      if (sharedAddress) riskScore += 20;
-      if (multiAccountLikely) riskScore += 15;
-      if (multiAccountConfirmed) riskScore += 10;
+      const sameIPBuyers = othersWith('buyerIP', buyerData?.ipAddress);
+      const sameDeviceBuyers = othersWith('deviceFingerprint', buyerData?.deviceFingerprint);
+      const sameAddressBuyers = othersWith('shippingAddress', buyerData?.shippingAddress);
+      const overlapSignals = [sameIPBuyers, sameDeviceBuyers, sameAddressBuyers].filter(n => n > 0).length;
+      const riskScore = overlapSignals * 5;
 
       return {
         success: true,
         data: {
           buyerId,
-          sameIPBuyers: sameIPBuyers.length,
-          sameDeviceBuyers: sameDeviceBuyers.length,
-          sameAddressBuyers: sameAddressBuyers.length,
-          sharedIP,
-          sharedDevice,
-          sharedAddress,
+          complete,
+          sameIPBuyers,
+          sameDeviceBuyers,
+          sameAddressBuyers,
+          sharedIP: sameIPBuyers > 0,
+          sharedDevice: sameDeviceBuyers > 0,
+          sharedAddress: sameAddressBuyers > 0,
           overlapSignals,
-          multiAccountLikely,
-          multiAccountConfirmed,
-          riskScore: Math.min(riskScore, 85),
-          riskLevel: riskScore >= 50 ? 'CRITICAL' : riskScore >= 30 ? 'HIGH' : riskScore >= 15 ? 'MEDIUM' : 'LOW'
+          note: 'People of one home share all three, so this is no sign of fraud by itself',
+          riskScore,
+          riskLevel: overlapSignals >= 2 ? 'MEDIUM' : 'LOW'
         }
       };
-    });
+    }));
 
     // Tool 4: Check dispute ratio — dispute-to-purchase ratio above threshold
-    this.registerTool('check_dispute_ratio', 'Analyze dispute-to-purchase ratio above threshold', async (params) => {
+    this.registerTool('check_dispute_ratio', 'Analyze dispute-to-purchase ratio above threshold', answering(async (params) => {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.buyerId === buyerId);
+      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
 
-      const disputes = allTransactions.filter(t =>
-        t.status === 'DISPUTED' || t.disputed || t.status === 'CHARGEBACK' || t.chargedBack
-      );
+      const disputes = allTransactions.filter(t => isDisputed(t) || isChargeback(t));
 
       const totalPurchases = allTransactions.length;
       const totalDisputes = disputes.length;
@@ -274,6 +264,8 @@ export class BuyerTrustAgent extends BaseAgent {
         success: true,
         data: {
           buyerId,
+          complete,
+          paidPurchases,
           totalPurchases,
           totalDisputes,
           disputeRatio: Math.round(disputeRatio * 1000) / 1000,
@@ -287,16 +279,14 @@ export class BuyerTrustAgent extends BaseAgent {
           riskLevel: riskScore >= 50 ? 'CRITICAL' : riskScore >= 30 ? 'HIGH' : riskScore >= 15 ? 'MEDIUM' : 'LOW'
         }
       };
-    });
+    }));
 
     // Tool 5: Check buyer velocity — purchase velocity anomaly, too many orders in short time
-    this.registerTool('check_buyer_velocity', 'Detect purchase velocity anomaly — too many orders in short time', async (params) => {
+    this.registerTool('check_buyer_velocity', 'Detect purchase velocity anomaly — too many orders in short time', answering(async (params) => {
       const {  buyerData } = params;
 
       const buyerId = buyerData?.buyerId;
-      const allTransactions = (await db_ops.getAll('transactions', 10000, 0) || [])
-        .map(e => e.data)
-        .filter(e => e.buyerId === buyerId);
+      const { purchases: allTransactions, complete, paidPurchases } = await purchasesOf(buyerId);
 
       const now = Date.now();
       const windows = {
@@ -337,6 +327,8 @@ export class BuyerTrustAgent extends BaseAgent {
         success: true,
         data: {
           buyerId,
+          complete,
+          paidPurchases,
           purchases1h: windows['1h'].length,
           purchases24h: windows['24h'].length,
           purchases7d: windows['7d'].length,
@@ -352,7 +344,7 @@ export class BuyerTrustAgent extends BaseAgent {
           riskLevel: riskScore >= 50 ? 'CRITICAL' : riskScore >= 30 ? 'HIGH' : riskScore >= 15 ? 'MEDIUM' : 'LOW'
         }
       };
-    });
+    }));
 
     // Agentic tools
     this.registerTool('search_knowledge_base', 'Search knowledge base for similar buyer fraud cases', async (params) => {
@@ -393,9 +385,10 @@ export class BuyerTrustAgent extends BaseAgent {
 
   async plan(analysis, context) {
     const llmPlan = await super.plan(analysis, context);
-    if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) return llmPlan;
+    // the model may leave out what an approval needs; act() fills in the buyer
+    if (llmPlan.llmEnhanced && llmPlan.actions.length > 0) return { ...llmPlan, actions: withChecks(llmPlan.actions, BUYER_CHECKS) };
 
-    const input = context.input || {};
+    const input = this._runInput ?? context.input ?? {};
     const actions = [
       { type: 'check_first_purchase_risk', params: { sellerId: input.sellerId, buyerData: input.buyerData } },
       { type: 'check_chargeback_history', params: { sellerId: input.sellerId, buyerData: input.buyerData } },
@@ -413,30 +406,38 @@ export class BuyerTrustAgent extends BaseAgent {
     };
   }
 
+  /** A check is about this buyer, whatever a model wrote into its plan. */
+  async act(action) {
+    const input = this._runInput;
+    if (!input || !/^(check|detect)_/.test(action.type)) return super.act(action);
+    return super.act({ ...action, params: { sellerId: input.sellerId, buyerData: input.buyerData ?? {} } });
+  }
+
   async observe(actions, context) {
     const safeActions = Array.isArray(actions) ? actions : [];
     const evidence = safeActions.map(a => ({
       source: a.action.type,
       data: a.result?.data,
-      success: a.result?.success !== false,
+      success: a.result?.success === true,
       timestamp: new Date().toISOString()
     }));
 
     const riskFactors = this.analyzeEvidence(evidence);
     const overallRisk = this.calculateRisk(riskFactors);
-    const decision = await this.generateDecision(overallRisk, riskFactors);
+    const input = this._runInput ?? context.input;
+    const decision = this._settled(await this.generateDecision(overallRisk, riskFactors), riskFactors, buyerHold(safeActions, input?.buyerData?.buyerId));
 
     for (const factor of riskFactors) {
       this.addEvidence(`Risk factor: ${factor.factor} (${factor.severity})`);
     }
 
     const isAutonomous = overallRisk.score < this.autonomyThresholds.ESCALATE_MIN_RISK;
-    const needsHumanReview = !isAutonomous || decision.action === 'FLAG';
+    const needsHumanReview = !isAutonomous || decision.action !== 'APPROVE';
 
-    if (context.input?.sellerId) {
+    if (input?.sellerId) {
       this.selfCorrection.logPrediction(
         `BYR-${Date.now().toString(36).toUpperCase()}`,
-        context.input.sellerId,
+        input.sellerId,
         decision.action,
         decision.confidence,
         this.generateReasoning(riskFactors, decision)
@@ -445,9 +446,9 @@ export class BuyerTrustAgent extends BaseAgent {
 
     this.knowledgeBase.addKnowledge('buyer_trust', [{
       _id: `BYR-${Date.now()}`,
-      text: `Buyer trust evaluation for seller ${context.input?.sellerId || 'unknown'}, buyer ${context.input?.buyerData?.buyerId || 'unknown'}. Decision: ${decision.action}. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
-      category: 'buyer_trust', sellerId: context.input?.sellerId, domain: 'buyer_trust',
-      outcome: decision.action === 'APPROVE' ? 'legitimate' : decision.action === 'RESTRICT' ? 'fraud' : 'pending',
+      text: `Buyer trust evaluation for seller ${input?.sellerId || 'unknown'}, buyer ${input?.buyerData?.buyerId || 'unknown'}. No person has confirmed anything. Risk: ${overallRisk.score}. Factors: ${riskFactors.map(f => f.factor).join(', ')}`,
+      category: 'buyer_trust', sellerId: input?.sellerId, domain: 'buyer_trust',
+      outcome: 'pending',
       riskScore: overallRisk.score, source: this.agentId
     }]);
 
@@ -457,11 +458,42 @@ export class BuyerTrustAgent extends BaseAgent {
       summary: `Buyer trust evaluation complete. ${riskFactors.length} risk factors. ${isAutonomous ? 'Autonomous.' : 'Needs review.'}`,
       evidence, riskFactors, overallRisk, decision,
       confidence: decision.confidence, isAutonomous, needsHumanReview,
-      escalationReason: needsHumanReview ? `Risk score ${overallRisk.score} requires review` : null,
+      escalationReason: needsHumanReview ? decision.reason : null,
       selfCorrectionStats: this.selfCorrection.getAccuracy(),
       reasoning: this.generateReasoning(riskFactors, decision)
     };
   }
+
+  /** The decision within its limits: no approval while a check is missing, no restriction on what proves nothing. */
+  _settled(decision, factors, hold) {
+    const word = wordOf(decision);
+    const action = threeWay(decision, { refuse: 'RESTRICT', review: 'FLAG' });
+    const { confidence } = decision;
+    const now = { ...decision, action, ...(word !== action && { originalAction: decision.originalAction ?? word }) };
+    if (action === 'APPROVE') return hold ? changeDecision(now, 'FLAG', { ...hold, confidence }) : now;
+    const settled = action === 'FLAG' || factors.some(supportsRestriction) ? now
+      : changeDecision(now, 'FLAG', { by: 'weak_evidence', confidence, reason: 'Nothing that was found is a sign of fraud by itself (such as a new account or a shared home): a person has to look at it' });
+    return !hold || String(settled.reason).includes(hold.reason) ? settled : { ...settled, reason: [settled.reason, hold.reason].filter(Boolean).join('. ') };
+  }
+
+  /** The last step that can change a decision, so nothing before it lifts the limits. */
+  async _applyFinalDecisionSafety(thought, input) {
+    await super._applyFinalDecisionSafety(thought, input);
+    const { result } = thought;
+    if (!result || !result.decision) return;
+    const hold = buyerHold(thought.actions, input?.buyerData?.buyerId);
+    const factors = Array.isArray(result.riskFactors) ? result.riskFactors : [];
+    const decision = this._settled(typeof result.decision === 'object' ? result.decision : { action: result.decision }, factors, hold);
+    result.decision = decision;
+    if (result.recommendation) result.recommendation = { ...result.recommendation, action: decision.action, reason: decision.reason };
+    result.approvalHold = hold;
+    result.needsHumanReview = result.needsHumanReview || decision.action !== 'APPROVE';
+    result.reasoning = this.generateReasoning(factors, decision);
+  }
+
+  /** The own decision is no knowledge: only a person can say what was fraud and what was not. */
+  async writeBackKnowledge() {}
+  determineOutcome() { return null; }
 
   identifyInitialRiskIndicators(input) {
     const indicators = [];
@@ -482,10 +514,10 @@ export class BuyerTrustAgent extends BaseAgent {
       if (!e.success || !e.data) return;
 
       if (e.source === 'check_first_purchase_risk') {
-        if (e.data.highRiskFirstPurchase) factors.push({ factor: 'HIGH_RISK_FIRST_PURCHASE', severity: 'CRITICAL', score: 35 });
-        else if (e.data.isFirstPurchase && e.data.isHighValue) factors.push({ factor: 'HIGH_VALUE_FIRST_PURCHASE', severity: 'HIGH', score: 25 });
-        if (e.data.isNewAccount) factors.push({ factor: 'NEW_ACCOUNT', severity: 'MEDIUM', score: 15 });
-        if (e.data.profileCompleteness < 0.5) factors.push({ factor: 'INCOMPLETE_PROFILE', severity: 'MEDIUM', score: 10 });
+        if (e.data.highRiskFirstPurchase) factors.push({ factor: 'HIGH_RISK_FIRST_PURCHASE', severity: 'MEDIUM', score: 15 });
+        else if (e.data.isFirstPurchase && e.data.isHighValue) factors.push({ factor: 'HIGH_VALUE_FIRST_PURCHASE', severity: 'MEDIUM', score: 10 });
+        if (e.data.isNewAccount) factors.push({ factor: 'NEW_ACCOUNT', severity: 'LOW', score: 5 });
+        if (e.data.profileCompleteness !== null && e.data.profileCompleteness < 0.5) factors.push({ factor: 'INCOMPLETE_PROFILE', severity: 'LOW', score: 5 });
       }
 
       if (e.source === 'check_chargeback_history') {
@@ -495,9 +527,7 @@ export class BuyerTrustAgent extends BaseAgent {
       }
 
       if (e.source === 'detect_multi_account_buyer') {
-        if (e.data.multiAccountConfirmed) factors.push({ factor: 'MULTI_ACCOUNT_CONFIRMED', severity: 'CRITICAL', score: 40 });
-        else if (e.data.multiAccountLikely) factors.push({ factor: 'MULTI_ACCOUNT_SUSPECTED', severity: 'HIGH', score: 25 });
-        if (e.data.sharedDevice) factors.push({ factor: 'SHARED_DEVICE', severity: 'MEDIUM', score: 15 });
+        if (e.data.overlapSignals > 0) factors.push({ factor: 'SHARED_DETAILS', severity: 'LOW', score: 5 * e.data.overlapSignals });
       }
 
       if (e.source === 'check_dispute_ratio') {
@@ -518,7 +548,9 @@ export class BuyerTrustAgent extends BaseAgent {
   }
 
   calculateRisk(factors) {
-    const totalScore = factors.reduce((sum, f) => sum + (f.score || 0), 0);
+    const sum = (list) => list.reduce((total, f) => total + (f.score || 0), 0);
+    const weak = factors.filter(f => PROVES_NOTHING.includes(f.factor));
+    const totalScore = Math.min(sum(weak), MAX_WEAK_SCORE) + sum(factors.filter(f => !weak.includes(f)));
     const normalizedScore = Math.max(0, Math.min(100, totalScore));
 
     return {
@@ -557,16 +589,16 @@ export class BuyerTrustAgent extends BaseAgent {
 
     const thresholds = this.autonomyThresholds;
     if (risk.score >= (thresholds.AUTO_REJECT_MIN_RISK || 66) || risk.criticalFactors > 0) {
-      return { action: 'RESTRICT', confidence: 0.90, reason: 'High risk buyer indicators — restricting account activity' };
+      return { action: 'RESTRICT', confidence: 0.90, reason: 'The records show a high risk: a restriction is proposed' };
     } else if (risk.score >= (thresholds.AUTO_APPROVE_MAX_RISK || 31)) {
       return { action: 'FLAG', confidence: 0.75, reason: 'Moderate buyer risk — flagging for additional verification' };
     }
-    return { action: 'APPROVE', confidence: 0.85, reason: 'Low buyer risk — transaction approved' };
+    return { action: 'APPROVE', confidence: 0.85, reason: 'The records of this buyer show no sign of fraud' };
   }
 
   generateReasoning(factors, decision) {
     const desc = factors.map(f => `- ${f.factor.replace(/_/g, ' ')}: ${f.severity} (score: ${f.score})`).join('\n');
-    return `## Buyer Trust Summary\n\n### Risk Factors:\n${desc || '- No significant risk factors'}\n\n### Decision: ${decision.action}\n${decision.reason}\n\n### Confidence: ${(decision.confidence * 100).toFixed(0)}%`.trim();
+    return `## Buyer Trust Summary\n\n### Risk Factors:\n${desc || '- No significant risk factors'}\n\n### Decision: ${decision.action}\n${decision.reason}${Number.isFinite(decision.confidence) ? `\n\n### Confidence: ${(decision.confidence * 100).toFixed(0)}%` : ''}`.trim();
   }
 
   async evaluateBuyer(sellerId, buyerData, extraContext = {}) {
