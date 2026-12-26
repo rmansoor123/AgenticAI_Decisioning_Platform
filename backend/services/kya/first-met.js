@@ -5,13 +5,17 @@
 /** Rows read at once, and most pages and most mandates looked up for one checkout. */
 const PARALLEL = 10;
 export const EARLIER_LOOKUPS = 100;
-/** Characters that continue an id: SLR-A is not named by SLR-A2 or SLR-A-B. */
-const PART = '[\\p{L}\\p{N}\\p{M}_-]';
+/** What continues an id: SLR-A is not named by SLR-A2 or SLR-A-B. `_` and `-` do so only with a letter or digit behind them (in front of
+ *  the id: before them), so that `_SLR-A_` in Markdown or `SLR-A- cheap` still names it. */
+const PART = '[\\p{L}\\p{N}\\p{M}]';
+const JOINED = '[\\p{L}\\p{N}]';
+/** Characters that nobody sees (zero-width ones, soft hyphens): inside an id they would hide it. */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 export function namesShop(text, counterparty) {
   if (typeof text !== 'string' || typeof counterparty !== 'string' || counterparty === '') return false;
   const id = counterparty.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
-  return new RegExp(`(?<!${PART})${id}(?!${PART})`, 'iu').test(text);
+  return new RegExp(`(?<!${PART}|${JOINED}[_-])${id}(?!${PART}|[_-]${JOINED})`, 'iu').test(text.replace(UNSEEN, ''));
 }
 
 /** Whether `is` holds for one of `keys`: true, false, or null when a row is missing or there are more than are looked up. */
@@ -27,9 +31,10 @@ async function some(keys, get, is) {
 }
 
 /** Whether the agent had read a page of this shop, or made a verified purchase there, before the time `ts`; null: cannot be decided.
+ *  A page id that is not known says nothing about a shop and is passed over: an agent could report a made-up one to suppress the signal.
  *  `pages` ({ pageId, firstRead }) and `checkouts` (request rows): what is known of the window; `truncated`: that is not all. A failed read is thrown. */
 export async function dealtBefore({ stores, pages, checkouts, truncated, counterparty, ts }) {
-  const read = await some(pages.filter(p => p.firstRead < ts).map(p => p.pageId), id => stores.pages.get(id), row => row.counterparty === counterparty);
+  const read = await some(pages.filter(p => p.firstRead < ts).map(p => p.pageId), async id => (await stores.pages.get(id)) ?? {}, row => row.counterparty === counterparty);
   if (read) return true;
   const earlier = new Map();   // mandate -> its reservations
   for (const c of checkouts) if (c.ts < ts) earlier.set(c.mandateId ?? '', [...(earlier.get(c.mandateId ?? '') ?? []), c.reservationId ?? '']);

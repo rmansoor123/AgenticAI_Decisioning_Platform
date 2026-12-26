@@ -38,7 +38,7 @@ function purchaseOf({ row, mandate, reservation, event }) {
 export const hijackOf = (h) => ({
   version: h.version, level: h.level, signals: [...h.signals], pagesRead: h.pagesRead, pagesFlagged: h.pagesFlagged, maxScore: h.maxScore,
   layers: [...h.layers], degraded: h.degraded, judged: h.judged,
-  ...(h.pagesPending === undefined ? {} : { pagesPending: h.pagesPending, steerFlagged: h.steerFlagged })   // only with the page classifier
+  ...(h.pagesPending === undefined ? {} : { pagesPending: h.pagesPending, pagesUnscored: h.pagesUnscored, steerFlagged: h.steerFlagged })   // only with the page classifier
 });
 
 export class VerificationService {

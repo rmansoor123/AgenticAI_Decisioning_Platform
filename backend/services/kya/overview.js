@@ -5,7 +5,7 @@ import { percentiles } from '../../agents/core/account-security/stats.js';
 import { OPERATOR_STATUSES, AGENT_STATUSES, CREDENTIAL_STATUSES, MANDATE_STATUSES } from './constants.js';
 import { KEY_STATUSES } from '../../agents/core/agent-identity/key-status.js';
 import { TRUST_RESULTS, REASON_CODE_RE, isKnownCode } from '../../agents/core/agent-identity/reason-codes.js';
-import { MANDATE_VIEW_STATUSES, mandateStatus } from './views.js';
+import { MANDATE_VIEW_STATUSES, highestLevel, mandateStatus } from './views.js';
 import { openApproval } from './approvals.js';
 import { isMissingKyaK2Table } from './tables.js';
 import { KYA_POLICY_IDS } from './policies/kya-pack.js';
@@ -70,6 +70,20 @@ function staleHolds({ mandates, verified, sinceMs, nowMs }) {
   return out;
 }
 
+/** From this level on a checkout counts as one with a hijack signal on the page. */
+const HIGH_LEVEL = 2;
+/** The checks for hijacking: levels by the higher assessment, whether everything was checked by the latest one. `raisedLater`: only the later
+ *  one reached HIGH_LEVEL (Payments saw the first). `withoutClassifier`: nothing was missed, but the page classifier took no part. */
+function hijackCounts(assessed) {
+  const latest = assessed.map(v => v.hijackLater ?? v.hijack).filter(Boolean);
+  const missed = (h) => h.degraded === true || h.pagesUnscored > 0;
+  return {
+    hijackLevels: countOf(assessed.map(highestLevel), HIJACK_LEVELS), hijackDegraded: latest.filter(h => h.degraded === true).length,
+    raisedLater: assessed.filter(v => highestLevel(v) >= HIGH_LEVEL && v.hijack.level < HIGH_LEVEL).length,
+    notFullyChecked: latest.filter(missed).length, withoutClassifier: latest.filter(h => !missed(h) && h.pagesUnscored === undefined).length
+  };
+}
+
 /** The agent checkouts of the window. Only a verified one is assessed for hijacking, so only those have a level; of those with a
  *  reservation and no outcome, a retry of an earlier purchase is a `duplicate` (the first request has the outcome), one whose
  *  reservation is final lacks only the entry on its row (`outcomeMissing`), and the rest, also when the mandate was not read, is `open`. */
@@ -77,10 +91,9 @@ function verificationCounts({ rows, truncated }, mandates, stale) {
   const reservationsOf = new Map(mandates.map(m => [m.mandateId, m.reservations ?? {}]));
   const pending = rows.filter(v => v.reservationId && (v.outcome ?? null) === null && v.decision !== 'duplicate');
   const outcomeMissing = pending.filter(v => isFinal(reservationsOf.get(v.mandateId)?.[v.reservationId])).length;
-  const assessed = rows.filter(v => v.result === 'verified');
   return {
     total: rows.length, truncated, results: countOf(rows.map(v => v.result), TRUST_RESULTS), mandateChecks: countOf(rows.map(v => v.mandateCheck), MANDATE_CHECKS),
-    hijackLevels: countOf(assessed.map(v => v.hijack?.level), HIJACK_LEVELS), hijackDegraded: assessed.filter(v => v.hijack?.degraded === true).length,
+    ...hijackCounts(rows.filter(v => v.result === 'verified')),
     outcomes: { ...countOf(rows.map(v => v.outcome), OUTCOMES), open: pending.length - outcomeMissing, outcomeMissing, duplicate: rows.filter(v => v.decision === 'duplicate').length, staleHolds: stale }
   };
 }

@@ -19,7 +19,7 @@ export default function DetectorStatus({ hijack: h }) {
       <Stat label="Pages scored / flagged">{s?.scored ?? '—'} / {s?.flagged ?? '—'}</Stat>
       <Stat label="Pages failed / dropped">{s?.failed ?? '—'} / {s?.dropped ?? '—'}</Stat>
       <Stat label="Last batch">{s?.lastBatch ? <span className="text-xs">{fmtTime(s.lastBatch.at)}: {s.lastBatch.pages} pages, {s.lastBatch.windows} windows, {(s.lastBatch.ms / 1000).toFixed(1)} s</span> : '—'}</Stat>
-      <Stat label="Checkouts not fully checked">{h?.degraded ?? '—'} of {h?.assessed ?? '—'}</Stat>
+      <Stat label="Checkouts not fully checked">{h?.notFullyChecked ?? '—'} of {h?.assessed ?? '—'}</Stat>
       <Stat label="Second checks">
         <span className="text-xs">{l ? `waiting ${l.waiting ?? '—'} · complete ${l.scored ?? '—'} · with pages missing ${l.waited ?? '—'} · raised to a review ${l.raised ?? '—'} · never made ${sum(l.expired, l.dropped)} · failed attempts ${l.failed ?? '—'}` : '—'}</span>
       </Stat>

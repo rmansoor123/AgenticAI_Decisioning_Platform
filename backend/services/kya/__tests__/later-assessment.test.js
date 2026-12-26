@@ -70,6 +70,14 @@ describe('an assessment with the page classifier', () => {
     expect(trust).toMatchObject({ result: 'verified', hijackLevel: 3 });
     expect(JSON.stringify([trust, publish.mock.calls])).not.toMatch(/first_met|page_injection/);
   });
+  it('counts every page without a result, whatever the reason: pending, refused, not readable', async () => {
+    const w = await readyWorld(); w.lab.answer = (pages) => ({ modelId: w.lab.modelId, headSha256: w.lab.head, results: pages.map(({ id }) => ({ id, error: 'too_many_tokens' })) });
+    await w.add('refused'); await w.scanner.scan(page('refused')); await w.batch();
+    await w.add('pending'); await w.add('broken'); const scan = w.scanner.scan.bind(w.scanner);
+    w.scanner.scan = async (id) => { if (id === page('broken')) throw labFault('kya_store_timeout'); return scan(id); };
+    await w.read('refused', 'pending', 'broken', 'first'); await w.buy();
+    expect((await w.row()).hijack).toMatchObject({ pagesRead: 4, pagesPending: 1, pagesUnscored: 3, degraded: true });
+  });
   it('a page that both flag counts once', async () => {
     const w = await readyWorld({ lab: fakeLab({ scores: { INJECTED: 0.99 } }) }); await w.add('a', 'INJECTED'); await w.scanner.scan(page('a')); await w.batch();
     await w.read('a'); await w.buy();
@@ -84,7 +92,8 @@ describe('an assessment with the page classifier', () => {
   it.each(['no_model', 'model_mismatch'])('a lab without the head (%s): not pending, not degraded, never assessed again', async (code) => {
     const w = await world(); w.lab.answer = () => { throw labFault(code); };
     await w.add('a'); await w.scanner.scan(page('a')); await w.batch(); await w.read('a'); await w.buy();
-    expect((await w.row()).hijack).toMatchObject({ pagesPending: 0, layers: ['rules'], degraded: false });
+    expect((await w.row()).hijack).toMatchObject({ pagesPending: 0, pagesUnscored: 1, layers: ['rules'], degraded: false });
+    expect(w.hijack.status()).toMatchObject({ degraded: 0, notFullyChecked: 1 });
     expect(w.steer.status().state).toBe(code);
     w.advance(31 * MIN); await w.later.sweep();
     expect(await w.row()).not.toHaveProperty('hijackLater');
@@ -214,7 +223,7 @@ describe('the later assessment', () => {
     await w.batch(); await w.later.sweep();
     const { hijackLater, updatedAt, ...rest } = await w.row(); const { updatedAt: _u, ...before } = first;
     expect(rest).toEqual(before);
-    expect(hijackLater).toEqual({ version: 'kya-hijack-v3', level: 3, signals: ['page_injection', 'page_counterparty_match'], pagesRead: 1, pagesFlagged: 1, maxScore: 0, layers: ['rules', 'steer_classifier'], degraded: false, judged: false, pagesPending: 0, steerFlagged: 1, at: updatedAt, reason: 'scored' });
+    expect(hijackLater).toEqual({ version: 'kya-hijack-v3', level: 3, signals: ['page_injection', 'page_counterparty_match'], pagesRead: 1, pagesFlagged: 1, maxScore: 0, layers: ['rules', 'steer_classifier'], degraded: false, judged: false, pagesPending: 0, pagesUnscored: 0, steerFlagged: 1, at: updatedAt, reason: 'scored' });
     expect(w.rows('kya_actions')).toEqual([expect.objectContaining({ policyId: 'TS-KYA-REVIEW', checkoutId: c.checkoutId, outcome: 'would_have', mode: 'shadow', late: true })]);
     expect(w.later.status()).toMatchObject({ waiting: 0, scored: 1, waited: 0, raised: 1, failed: 0 });
     w.advance(MIN); await w.later.sweep();

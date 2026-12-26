@@ -2,17 +2,18 @@
 // stands; the later one is made once, when pages had no result yet.
 import { hijackText } from './kyaFormat'
 import { SIGNAL_TEXT } from './kyaCodes'
-import { FIRST_REASON, LATER_REASON, flaggedBy, flaggedByText, levelClass, noLaterText } from './detectorFormat'
+import { FIRST_REASON, flaggedBy, flaggedByText, fullyChecked, laterReason, levelClass, noLaterText } from './detectorFormat'
 import { fmtTime } from '../ato/atoFormat'
 
 const ROWS = [
   ['Assessed', (h) => fmtTime(h.at)],
-  ['Reason', (h) => (h.reason ? LATER_REASON[h.reason] ?? h.reason : FIRST_REASON)],
+  ['Reason', (h) => (h.reason ? laterReason(h) : FIRST_REASON)],
   ['Level and signals', (h) => <span className={levelClass(h)}>{hijackText({ result: 'verified', hijack: h })}</span>],
-  ['Fully checked', (h) => (h.degraded ? <span className="text-amber-300">no</span> : 'yes')],
+  ['Fully checked', (h) => (fullyChecked(h) ? 'yes' : <span className="text-amber-300">no</span>)],
   ['Pages read / flagged', (h) => `${h.pagesRead ?? '—'} / ${h.pagesFlagged ?? '—'}`],
   ['Flagged by', (h) => flaggedByText(flaggedBy(h))],
-  ['Pages without a result yet', (h) => h.pagesPending],
+  ['Not checked by the page classifier', (h) => <span className={h.pagesUnscored > 0 ? 'text-amber-300' : ''}>{`${h.pagesUnscored ?? '—'} of ${h.pagesRead ?? '—'} pages`}</span>],
+  ['Of these, awaited', (h) => h.pagesPending ?? '—'],
   ['Highest score of the fast layers', (h) => h.maxScore ?? '—'],
   ['Layers that took part', (h) => h.layers.join(', ') || '—']
 ]
@@ -29,7 +30,7 @@ export default function HijackComparison({ v }) {
             <tr key={label} className="border-t border-gray-800 align-top">
               <th scope="row" className="py-1 pr-3 font-normal text-gray-500">{label}</th>
               <td className="py-1 pr-3">{show(first)}</td>
-              {later ? <td className="py-1">{show(later)}</td> : i === 0 && <td rowSpan={ROWS.length} className={`py-1 ${first.degraded ? 'text-amber-300' : 'text-gray-400'}`}>{noLaterText(v)}</td>}
+              {later ? <td className="py-1">{show(later)}</td> : i === 0 && <td rowSpan={ROWS.length} className={`py-1 ${fullyChecked(first) ? 'text-gray-400' : 'text-amber-300'}`}>{noLaterText(v)}</td>}
             </tr>
           ))}
         </tbody>

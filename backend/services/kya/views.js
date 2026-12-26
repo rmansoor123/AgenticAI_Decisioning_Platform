@@ -44,13 +44,15 @@ export const requestView = (r) => ({
 /** One assessment. The last fields exist with the page classifier only (plan K5); a row from before is shown without them. */
 const hijackView = (h, at) => ({
   level: h.level, signals: list(h.signals), pagesRead: h.pagesRead ?? null, pagesFlagged: h.pagesFlagged ?? null, maxScore: h.maxScore ?? null, layers: list(h.layers), degraded: h.degraded === true,
-  ...(h.pagesPending === undefined ? {} : { version: h.version, pagesPending: h.pagesPending, steerFlagged: h.steerFlagged ?? null, at: at ?? null })
+  ...(h.pagesPending === undefined ? {} : { version: h.version, pagesPending: h.pagesPending, pagesUnscored: h.pagesUnscored, steerFlagged: h.steerFlagged ?? null, at: at ?? null })
 });
+/** The higher level of both assessments, null without one: a list, count or filter by the first alone would hide what only the later one found. */
+export const highestLevel = (v) => (v.hijack ? Math.max(v.hijack.level, v.hijackLater?.level ?? 0) : null);
 /** An agent checkout's verification (plan K2). What the agent read is a count: never a page id, a text or a counterparty. */
 export const verificationView = (v) => ({
   verificationId: v.verificationId, requestId: v.requestId, checkoutId: v.checkoutId, ts: v.ts, result: v.result, codes: list(v.codes), mandateCheck: v.mandateCheck ?? null, headroom: v.headroom ?? null,
   operatorStanding: v.operatorStanding ?? null, operatorId: v.operatorId ?? null, agentId: v.agentId ?? null, mandateId: v.mandateId ?? null, reservationId: v.reservationId ?? null, amountCents: v.amountCents ?? null, currency: v.currency ?? null,
-  hijack: v.hijack ? hijackView(v.hijack, v.createdAt) : null, ...(v.hijackLater ? { hijackLater: { ...hijackView(v.hijackLater, v.hijackLater.at), reason: v.hijackLater.reason } } : {}),
+  hijack: v.hijack ? hijackView(v.hijack, v.createdAt) : null, ...(v.hijackLater ? { hijackLater: { ...hijackView(v.hijackLater, v.hijackLater.at), reason: v.hijackLater.reason } } : {}), highestLevel: highestLevel(v),
   decision: v.decision ?? null, outcome: v.outcome ?? null, outcomeAt: v.outcomeAt ?? null, simulated: v.simulated === true
 });
 export const actionView = (a) => ({

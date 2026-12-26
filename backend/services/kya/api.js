@@ -23,7 +23,7 @@ import { CAMPAIGN_STATUSES, FARM_ID_RE } from './k3-tables.js';
 import { LIABILITY_STATUSES, LIABILITY_ID_RE } from './k4-tables.js';
 import { CASES_PER_PAGE, liabilityOf, listCases, readCase, summarise } from './liability/views.js';
 import { liabilityEvaluation } from './liability/evaluation-report.js';
-import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView } from './views.js';
+import { operatorView, agentView, keyView, mandateView, mandateStatus, MANDATE_VIEW_STATUSES, requestView, keyDirectoryView, verificationView, actionView, highestLevel } from './views.js';
 import {
   componentStatus, whitelist, hijackStatus, CORE_STATUS_KEYS, INGRESS_STATUS_KEYS, VERIFIER_STATUS_KEYS, NONCE_STATUS_KEYS, RATE_STATUS_KEYS, PUBLISHER_STATUS_KEYS, MONITOR_STATUS_KEYS,
   VERIFICATION_STATUS_KEYS, SETTLEMENT_STATUS_KEYS, HIJACK_STATUS_KEYS, INTELLIGENCE_STATUS_KEYS, REPUTATION_STATUS_KEYS, FARM_STATUS_KEYS, MODEL_STATUS_KEYS, LIABILITY_STATUS_KEYS
@@ -164,7 +164,7 @@ export function createKyaRouter({ getRuntime, adminRead = requireSafetyAdminRead
     const limit = intQ(req.query, 'limit', 50, 1, PAGE_MAX);
     const byTime = newestFirst('ts', 'verificationId');
     const w = await storesOf().verifications.listSince(sinceIso(hours), REQUEST_SCAN);
-    const rows = w.rows.filter(v => (!result || v.result === result) && (minLevel === 0 || v.hijack?.level >= minLevel)).sort(byTime);
+    const rows = w.rows.filter(v => (!result || v.result === result) && (minLevel === 0 || highestLevel(v) >= minLevel)).sort(byTime);
     const rest = cursor ? rows.filter(v => byTime(cursor, v) < 0) : rows;
     const page = rest.slice(0, limit);
     return { hours, result, minLevel, truncated: w.truncated, total: rows.length, verifications: page.map(verificationView), nextCursor: rest.length > limit ? cursorOf(page.at(-1)) : null };

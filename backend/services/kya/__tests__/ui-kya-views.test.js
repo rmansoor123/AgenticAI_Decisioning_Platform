@@ -236,7 +236,7 @@ describe('KYA markup', () => {
 
 describe('KYA verifications', () => {
   const V = (over = {}) => ({ verificationId: 'KVR-A', requestId: 'KRQ-A', checkoutId: 'CHK-A', ts: '2026-12-24T10:00:00.000Z', result: 'verified', codes: ['reservation_ok'], mandateCheck: 'in_scope', headroom: 0.5, operatorStanding: 'active', operatorId: 'KOP-A', agentId: 'KAG-A', mandateId: 'KMD-A', reservationId: 'KRS-A', amountCents: 1250, currency: 'USD', hijack: { level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: false }, decision: 'submit', outcome: 'settled', outcomeAt: null, simulated: true, ...over });
-  const COUNTS = { verifications: { total: 9, truncated: false, results: { verified: 6, unverified: 1, invalid: 2 }, mandateChecks: { in_scope: 6, out_of_scope: 2, not_checked: 1 }, hijackLevels: { 0: 4, 1: 1, 2: 1, 3: 0 }, hijackDegraded: 3, outcomes: { settled: 4, released: 1, open: 1 } }, policyActions: { total: 5, truncated: false, byPolicy: { 'TS-KYA-REFUSE': { would_have: 4, flagged: 0, review_queued: 0, executed: 1 } } } };
+  const COUNTS = { verifications: { total: 9, truncated: false, results: { verified: 6, unverified: 1, invalid: 2 }, mandateChecks: { in_scope: 6, out_of_scope: 2, not_checked: 1 }, hijackLevels: { 0: 4, 1: 1, 2: 1, 3: 0 }, hijackDegraded: 3, raisedLater: 1, notFullyChecked: 4, withoutClassifier: 2, outcomes: { settled: 4, released: 1, open: 1 } }, policyActions: { total: 5, truncated: false, byPolicy: { 'TS-KYA-REFUSE': { would_have: 4, flagged: 0, review_queued: 0, executed: 1 } } } };
   it('the page always carries both notes, also without a token', () => {
     const out = text(KyaVerifications, {});
     expect(out).toContain(HIJACK_NOTE);
@@ -262,7 +262,7 @@ describe('KYA verifications', () => {
     expect(html(VerificationTiles, { data: COUNTS }).match(/data-tile/g)).toHaveLength(4);
     expect(out).toMatch(/Agent checkouts 9 verified 6 · unverified 1 · invalid 2/);
     expect(out).toMatch(/Outside the mandate 2 agent answered invalid; still handed to Payments while the policies only record/);
-    expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checked · 3 checks incomplete · the earlier kya-hijack-v2 found 0 of 24 in its held-out test/);
+    expect(out).toMatch(/Hijack level 2 or 3 1 of 6 checkouts, by the higher of both checks · 1 raised by the second check alone · 4 still not fully checked · 2 without the page classifier · Payments saw the level of the first check · the earlier kya-hijack-v2 found 0 of 24 in its held-out test/);
     expect(out).toMatch(/Policy records 5 would have 4 · flagged 0 · review queued 0 · executed 1/);
   });
   it('without migration 031 the tiles say so and show no zero', () => {

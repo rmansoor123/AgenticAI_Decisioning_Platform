@@ -14,7 +14,7 @@ const Fact = ({ label, children }) => <div><dt className="text-gray-500">{label}
 export function VerificationFacts({ d }) {
   const { verification: v, actions } = d
   const h = v.hijack
-  const compared = v.result === 'verified' && hasPageChecks(h)
+  const compared = v.result === 'verified' && (hasPageChecks(h) || Boolean(v.hijackLater))
   return (
     <div className="space-y-4 text-xs">
       <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -28,6 +28,7 @@ export function VerificationFacts({ d }) {
         {!compared && <Fact label="Highest page score">{h?.maxScore ?? '—'}{h?.layers?.length ? ` (${h.layers.join(', ')})` : ''}</Fact>}
       </dl>
       {compared && <HijackComparison v={v} />}
+      {!compared && v.result === 'verified' && h && <p className="text-gray-400">The page classifier did not take part in this check.</p>}
       <SignalNotes v={v} />
       <div>
         <h3 className="mb-1 font-semibold text-gray-400">Policy records</h3>

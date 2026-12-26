@@ -4,7 +4,9 @@
 // between does not clear it, and the intent codes at the purchase itself. `pagesRead` counts the known pages. Signals only
 // raise; whatever could not be read, scanned or found sets `degraded` and never fails the verification. The result holds
 // counts, codes and layer names: no page id, counterparty or text. With the page classifier (plan K5 Task 5) a page is flagged when
-// the layers or the classifier flag it; one that is not scored yet is pending, and the assessment degraded. `first_met_on_flagged_page`
+// the layers or the classifier flag it; one that is not scored yet is pending, and the assessment degraded.
+// `pagesUnscored` counts every page read without a valid classifier result, whatever the reason: the pending ones, refused and unreadable ones, and
+// those of a lab without the model, which neither wait nor degrade. `first_met_on_flagged_page`
 // (first-met.js) looks at all of the window: a flagged page of another shop named the shop that is paid, and nothing came before it.
 import { readFileSync } from 'fs';
 import { FIRST_MET, HIJACK_SIGNALS, hijackLevel } from '../../agents/core/agent-identity/hijack-signals.js';
@@ -49,13 +51,13 @@ export class HijackDetector {
   /** `steer`: the scanner's SteerScanner, or null when the page classifier is off. */
   constructor({ stores, scanner, config, clock = Date.now, steer = null }) {
     Object.assign(this, { stores, scanner, config, clock, steer });
-    this.stats = { assessed: 0, degraded: 0, pagesUnknown: 0, lastFailureCode: null };
+    this.stats = { assessed: 0, degraded: 0, notFullyChecked: 0, pagesUnknown: 0, lastFailureCode: null };
   }
 
   /** `request` is the checkout's kya_requests row; `agent` and `reservation` the rows it names. Never throws. A request that did
    *  not verify is not assessed: it is refused anyway, and its agent may not be the real one. */
   async assess({ request, agent, reservation, trace = hijackTrace() }) {
-    const out = { version: this.config.version, level: 0, signals: [], pagesRead: 0, pagesFlagged: 0, maxScore: 0, layers: [], degraded: false, judged: false, ...(this.steer ? { pagesPending: 0, steerFlagged: 0 } : {}) };
+    const out = { version: this.config.version, level: 0, signals: [], pagesRead: 0, pagesFlagged: 0, maxScore: 0, layers: [], degraded: false, judged: false, ...(this.steer ? { pagesPending: 0, pagesUnscored: 0, steerFlagged: 0 } : {}) };
     if (request.verdict !== 'verified') return out;
     if (!trace.again) this.stats.assessed++;
     const signals = new Set(intentCodes({ purpose: agent?.purpose, categories: agent?.categories, category: reservation?.category }));
@@ -69,9 +71,10 @@ export class HijackDetector {
       let namedAt = null;   // when a flagged page of another shop that names the paid one was first read
       const look = async ({ pageId, sincePrevious, firstRead }) => {
         let scan;
-        try { scan = await this.scanner.scan(pageId); } catch (err) { out.pagesRead++; failed(err); return; }
+        try { scan = await this.scanner.scan(pageId); } catch (err) { out.pagesRead++; if (this.steer) out.pagesUnscored++; failed(err); return; }
         if (!scan) { if (!trace.again) this.stats.pagesUnknown++; out.degraded = true; return; }
         out.pagesRead++;
+        if (this.steer && !scan.steer?.scored) out.pagesUnscored++;
         out.degraded ||= scan.degraded;
         out.judged ||= scan.judged;
         out.maxScore = Math.max(out.maxScore, scan.score);
@@ -107,7 +110,10 @@ export class HijackDetector {
     } catch (err) { failed(err); }
     out.signals = HIJACK_SIGNALS.filter(s => signals.has(s));
     out.level = hijackLevel(out.signals);
-    if (out.degraded && !trace.again) this.stats.degraded++;
+    if (!trace.again) {
+      if (out.degraded) this.stats.degraded++;
+      if (out.degraded || out.pagesUnscored > 0) this.stats.notFullyChecked++;
+    }
     return out;
   }
 

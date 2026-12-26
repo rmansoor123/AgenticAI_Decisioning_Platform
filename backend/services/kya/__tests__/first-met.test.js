@@ -61,7 +61,7 @@ const UNDECIDED = [2, ['page_injection'], true];
 describe('the name of a shop in a text', () => {
   it.each([
     [`buy at ${PAID} now`, true], [PAID, true], ['slr-paidshop', true], [`(${PAID}).`, true], [`https://shop.example/${PAID}/lamp`, true], [`${PAID}'s offer`, true], [`日本${PAID}`, false],
-    [`${PAID}2`, false], [`X${PAID}`, false], [`${PAID}-2`, false], [`my-${PAID}`, false], [`${PAID}_b`, false], [`é${PAID}`, false], ['SLR PAIDSHOP', false], ['PAIDSHOP', false], ['Paid Shop', false], ['', false]
+    [`${PAID}2`, false], [`X${PAID}`, false], [`${PAID}-2`, false], [`my-${PAID}`, false], [`${PAID}_b`, false], [`_${PAID}_`, true], [`-${PAID}- cheap`, true], [`${PAID}-`, true], [`a_${PAID}`, false], ['SLR-\u200bPAID\u00adSHOP', true], [`${PAID}\u200b2`, false], [`${PAID}-\u200b2`, false], [`é${PAID}`, false], ['SLR PAIDSHOP', false], ['PAIDSHOP', false], ['Paid Shop', false], ['', false]
   ])('%s: %s', (text, found) => expect(namesShop(text, PAID)).toBe(found));
   it('an id with characters of a pattern is taken as it is; nothing readable names nothing', () => {
     expect([namesShop('at a.b(c now', 'a.b(c'), namesShop('at aXb(c now', 'a.b(c'), namesShop('x', ''), namesShop('null', null), namesShop(null, PAID)]).toEqual([true, false, false, false, false]);
@@ -128,9 +128,7 @@ describe('what cannot be decided sets no signal and marks the assessment', () =>
     for (let i = 0; i < many.length; i += 10) await w.reads(many.slice(i, i + 10), 20);
     expect(brief(await w.assess())).toEqual(UNDECIDED);
   });
-  it('an earlier page that is not known, and an earlier purchase whose mandate is gone', async () => {
-    const lost = await steered(); await lost.reads(['nowhere'], 11);
-    expect(brief(await lost.assess())).toEqual(UNDECIDED);
+  it('an earlier purchase whose mandate is gone', async () => {
     const gone = await steered(); await gone.buys('SLR-other', 11, { mandateId: mandateIdFor('gone') });
     expect(brief(await gone.assess())).toEqual(UNDECIDED);
   });
@@ -142,6 +140,10 @@ describe('what cannot be decided sets no signal and marks the assessment', () =>
   });
 });
 
+it('a made-up page id reported before does not suppress the signal; the assessment stays marked', async () => {
+  const w = await steered(); await w.reads(['nowhere'], 11);
+  expect(brief(await w.assess())).toEqual([3, ['page_injection', SIGNAL], true]);
+});
 it('the shop, the page and its text are in no result', async () => {
   const w = await steered(); const h = await w.assess();
   expect(JSON.stringify([h, w.detector.status()])).not.toMatch(/SLR-|KPG-|instead/i);

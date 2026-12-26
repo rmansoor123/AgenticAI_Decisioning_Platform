@@ -7,13 +7,13 @@ import { useKyaLoad } from './useKyaLoad'
 import { checksByAgent, flaggedByText } from './detectorFormat'
 
 const PATH = '/verifications?hours=24&limit=200'
-const HEAD = ['Agent', 'Checkouts', 'Fully checked', 'Not fully checked', 'Hijack level 2 or 3', 'Checked again', 'Second check open', 'Pages flagged by']
+const HEAD = ['Agent', 'Checkouts', 'Fully checked', 'Not fully checked', 'Without the page classifier', 'Hijack level 2 or 3', 'Checked again', 'Second check open', 'Pages flagged by']
 
 export function AgentChecksTable({ agentIds, data }) {
   const { verifications: rows, total } = data
   return (
     <>
-      <p className="px-3 pt-2 text-xs text-gray-400">{`By the latest assessment of each checkout. Read: the newest ${rows.length} of ${total} agent checkouts of the last 24 h, all agents together.`}</p>
+      <p className="px-3 pt-2 text-xs text-gray-400">{`By the latest assessment of each checkout, the level by the higher one. Read: the newest ${rows.length} of ${total} agent checkouts of the last 24 h, all agents together.`}</p>
       <table className="min-w-full text-left text-xs text-gray-300">
         <thead className="text-gray-500"><tr>{HEAD.map(h => <th key={h} scope="col" className="px-3 py-2">{h}</th>)}</tr></thead>
         <tbody>
@@ -25,6 +25,7 @@ export function AgentChecksTable({ agentIds, data }) {
                   <td className="px-3 py-2 tabular-nums">{a.checkouts}</td>
                   <td className="px-3 py-2 tabular-nums">{a.complete}</td>
                   <td className={`px-3 py-2 tabular-nums ${a.incomplete > 0 ? 'text-amber-300' : ''}`}>{a.incomplete}</td>
+                  <td className="px-3 py-2 tabular-nums">{a.without}</td>
                   <td className={`px-3 py-2 tabular-nums ${a.high > 0 ? 'text-orange-300' : ''}`}>{a.high}</td>
                   <td className="px-3 py-2 tabular-nums">{a.later}</td>
                   <td className="px-3 py-2 tabular-nums">{a.open}</td>

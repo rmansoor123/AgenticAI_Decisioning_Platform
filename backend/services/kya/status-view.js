@@ -70,7 +70,7 @@ const LATER_KEYS = Object.freeze({ waiting: 'count', scored: 'count', waited: 'c
  *  find or scan everything; `unavailable`: scans that no layer answered; `incomplete`: pages whose last scan missed a layer, so
  *  its result was not stored. */
 export const HIJACK_STATUS_KEYS = Object.freeze({
-  enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', pagesUnknown: 'count',
+  enabled: 'bool', reason: 'reason', statusError: 'failure', assessed: 'count', degraded: 'count', notFullyChecked: 'count', pagesUnknown: 'count',
   scanned: 'count', reused: 'count', unavailable: 'count', incomplete: 'count', storeFailed: 'count', lastFailureCode: 'failure', steer: STEER_KEYS, later: LATER_KEYS
 });
 /** Plan K3. `available`: a checkout would get numbers now; if not, `unavailableReason`. `lateEvents`: events more than a minute old when they came; if it keeps

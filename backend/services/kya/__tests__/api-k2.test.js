@@ -60,14 +60,14 @@ describe('open routes', () => {
     expect(status).toBe(200);
     expect(body.data.verification).toMatchObject({ enabled: true, reason: null, written: 4, failed: 0, pending: 0, actionWritePending: 0, sweepTruncated: 0 });
     expect(body.data.settlement).toMatchObject({ settled: 1, released: 1, retryPending: 0, issuerReady: expect.any(Boolean), sweepTruncated: 0 });
-    expect(body.data.hijack).toEqual({ enabled: true, reason: null, assessed: 3, degraded: 0, pagesUnknown: 0, scanned: 3, reused: 1, unavailable: 2, incomplete: 1, storeFailed: 0, lastFailureCode: 'scan_unavailable' });
+    expect(body.data.hijack).toEqual({ enabled: true, reason: null, assessed: 3, degraded: 0, notFullyChecked: 0, pagesUnknown: 0, scanned: 3, reused: 1, unavailable: 2, incomplete: 1, storeFailed: 0, lastFailureCode: 'scan_unavailable' });
     expect(JSON.stringify(body)).not.toMatch(IDS);
   });
   it('/overview: counts by result, mandate check, hijack level, outcome and policy; no id, amount or text', async () => {
     const { body } = await s.get('/overview?hours=1', false);
     expect(body.data.verifications).toEqual({
       total: 4, truncated: false, results: { verified: 3, unverified: 0, invalid: 1 }, mandateChecks: { in_scope: 3, out_of_scope: 1, not_checked: 0 },
-      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, outcomeMissing: 0, duplicate: 0, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 } }
+      hijackLevels: { 0: 2, 1: 0, 2: 0, 3: 1 }, hijackDegraded: 0, raisedLater: 0, notFullyChecked: 0, withoutClassifier: 3, outcomes: { settled: 1, released: 1, conflict: 0, open: 1, outcomeMissing: 0, duplicate: 0, staleHolds: { total: 0, withVerification: 0, withoutVerification: 0, notChecked: 0, onEndedMandates: 0 } }
     });
     expect(body.data.policyActions).toEqual({
       total: 2, truncated: false,
@@ -77,6 +77,23 @@ describe('open routes', () => {
     const json = JSON.stringify(body);
     expect(json).not.toMatch(IDS);
     expect(json).not.toMatch(/PAGE TEXT|[cC]ents|currency/);
+  });
+  it('a level that only the later assessment reached counts, in the overview and in the filter, page by page', async () => {
+    const x = k2World({ slow: false }); const mandateId = await x.addMandate({ cap: 5000 }); const ids = [];
+    const set = { level: 0, signals: [], pagesPending: 1, pagesUnscored: 1, steerFlagged: 0, degraded: true };
+    const LATER = [{ level: 3, pagesUnscored: 0, degraded: false }, null, { level: 2, pagesUnscored: 1, degraded: true }, { level: 0, pagesUnscored: 1, degraded: false }, { level: 1, pagesUnscored: 0, degraded: false }];
+    const FIRST = [0, 0, 0, 0, 3];
+    for (const [i, later] of LATER.entries()) {
+      const c = await x.checkout({ mandateId }); await x.verification.ingest(c.requestId); x.advance(1000); ids.push(c.requestId);
+      const row = await x.stores.verifications.get(verificationIdFor(c.requestId));
+      await x.stores.verifications.update({ ...row, hijack: { ...row.hijack, ...set, level: FIRST[i] }, ...(later ? { hijackLater: { ...row.hijack, ...set, ...later, reason: 'scored' } } : {}) });
+    }
+    const t = await serve(runtimeOf(x), { now: () => x.clock() + 1000 });
+    expect((await t.get('/overview?hours=1', false)).body.data.verifications).toMatchObject({ hijackLevels: { 0: 2, 1: 0, 2: 1, 3: 2 }, raisedLater: 2, hijackDegraded: 2, notFullyChecked: 3, withoutClassifier: 0 });
+    const one = (await t.get('/verifications?minLevel=2&limit=1')).body.data; const two = (await t.get(`/verifications?minLevel=2&limit=2&cursor=${encodeURIComponent(one.nextCursor)}`)).body.data;
+    expect([one.total, two.nextCursor, [...one.verifications, ...two.verifications].map(v => v.requestId)]).toEqual([3, null, [ids[4], ids[2], ids[0]]]);
+    expect((await t.get('/verifications?minLevel=3')).body.data.verifications.map(v => [v.requestId, v.highestLevel])).toEqual([[ids[4], 3], [ids[0], 3]]);
+    await t.close();
   });
   it('a stored value outside the known lists is not shown', async () => {
     const rows = { verifications: [{ result: 'BYR-X', mandateCheck: 'SLR-X', hijack: { level: 'KPG-X' }, outcome: 'KRS-X' }, { result: 'verified', reservationId: 'KRS-Y' }], actions: [{ policyId: 'BYR-X', outcome: 'SLR-X' }] };
@@ -272,11 +289,12 @@ describe('views list their fields', () => {
     expect(v).not.toHaveProperty('hijackLater'); expect(a).not.toHaveProperty('late');
   });
   it('the page classifier\'s fields and the later assessment appear only on rows that have them', () => {
-    const hijack = { version: 'kya-hijack-v3', level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, pagesPending: 1, steerFlagged: 0, pageIds: [X] };
+    const hijack = { version: 'kya-hijack-v3', level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, pagesPending: 1, pagesUnscored: 2, steerFlagged: 0, pageIds: [X] };
     const v = verificationView({ verificationId: 'KVR-A', createdAt: '2026-12-25T10:00:01.000Z', hijack, hijackLater: { ...hijack, level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored', text: X } });
-    expect(v.hijack).toEqual({ level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, version: 'kya-hijack-v3', pagesPending: 1, steerFlagged: 0, at: '2026-12-25T10:00:01.000Z' });
+    expect(v.hijack).toEqual({ level: 0, signals: [], pagesRead: 2, pagesFlagged: 0, maxScore: 0, layers: ['rules'], degraded: true, version: 'kya-hijack-v3', pagesPending: 1, pagesUnscored: 2, steerFlagged: 0, at: '2026-12-25T10:00:01.000Z' });
     expect(v.hijackLater).toMatchObject({ level: 2, pagesPending: 0, steerFlagged: 1, at: '2026-12-25T10:05:00.000Z', reason: 'scored' });
     expect(actionView({ actionId: 'KAC-A', late: true }).late).toBe(true);
+    expect([v.highestLevel, verificationView({ verificationId: 'KVR-A' }).highestLevel]).toEqual([2, null]);
     expect(JSON.stringify(v)).not.toContain(X);
   });
 });
