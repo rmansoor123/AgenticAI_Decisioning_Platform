@@ -11,7 +11,7 @@ import { linkSellersOf, sellersOf } from '../population.js';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'seller-priority-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-const SEEDS = [21, 22];
+const SEEDS = [21, 22, 23];
 const git = (...states) => { let i = 0; return { state: () => states[Math.min(i++, states.length - 1)] }; };
 const clean = { commit: 'a'.repeat(40), changed: [] };
 const dirty = { commit: 'a'.repeat(40), changed: ['x.js'] };
@@ -35,6 +35,7 @@ describe('development', () => {
   });
   it('compares four orders in two settings, and leaves each seed out once', () => {
     for (const setting of ['simulatedProvider', 'noProvider']) expect(Object.keys(report.results[setting])).toEqual(['measured', 'handSet', 'presentScore', 'arrival']);
+    expect(report.points.honestHighLeftOut.ci95[1]).toBeLessThanOrEqual(0.15);
     expect(Object.keys(report.targets)).toEqual(['fraudstersInFirstQuarter', 'honestHigh', 'honestHighByCountry']);
     expect(report.leftOut.seeds.map(s => s.seed)).toEqual(SEEDS);
     expect(report.leftOut.results.firstQuarter.found.of).toBe(report.results.simulatedProvider.measured.firstQuarter.found.of);
@@ -50,12 +51,12 @@ describe('development', () => {
 
 describe('held out', () => {
   const NEVER = () => { throw new Error('was run'); };
-  const refused = (at, over, code) => expect(runHeldOut({ ...at, seeds: [23], git: git(clean), sellers: NEVER, ...over })).rejects.toThrow(code);
+  const refused = (at, over, code) => expect(runHeldOut({ ...at, seeds: [24], git: git(clean), sellers: NEVER, ...over })).rejects.toThrow(code);
   it('runs once, with the frozen points, and writes the report', async () => {
     const { at } = await freeze();
     const before = readFileSync(at.pointsFile, 'utf8');
-    const report = await runHeldOut({ ...at, seeds: [23], git: git(clean), sellers: load.sellers });
-    expect(report).toMatchObject({ kind: 'held_out', seeds: [23], commit: clean.commit });
+    const report = await runHeldOut({ ...at, seeds: [24], git: git(clean), sellers: load.sellers });
+    expect(report).toMatchObject({ kind: 'held_out', seeds: [24], commit: clean.commit });
     expect(report.leftOut).toBeUndefined();
     expect(readFileSync(at.pointsFile, 'utf8')).toBe(before);
     expect(existsSync(at.reportFile)).toBe(true);
@@ -89,6 +90,7 @@ describe('trial', () => {
     for (const seeds of [[], [100], [1, 1], [0], [1.5], ['1'], null]) expect(() => assertTrialSeeds(seeds)).toThrow('seed_refused');
     const report = await runTrial({ seeds: SEEDS, load });
     expect(report.kind).toBe('trial');
+    await expect(runTrial({ seeds: [21, 22], load })).rejects.toThrow('too_few_seeds');
   });
 });
 
@@ -114,7 +116,7 @@ describe('the command', () => {
   });
   it('prints the figures, or only a code', async () => {
     const report = await runTrial({ seeds: SEEDS, load });
-    const good = await run(['--seeds', '21,22'], { trial: async () => report });
+    const good = await run(['--seeds', '21,22,23'], { trial: async () => report });
     expect(good.code).toBe(0);
     expect(good.out).toMatch(/first quarter/);
     expect(await run(['--held-out'], { heldOut: async () => { throw Object.assign(new Error('x'), { code: 'working_tree_dirty' }); } })).toEqual({ code: 1, out: '', err: 'failed: working_tree_dirty' });

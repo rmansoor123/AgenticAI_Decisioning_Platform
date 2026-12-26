@@ -8,7 +8,7 @@
     "identity_confirmed": 0,
     "business_mismatch": 0,
     "business_not_verified": 8,
-    "business_register_inactive": 20,
+    "business_register_inactive": 8,
     "business_confirmed": -1,
     "address_mismatch": 3,
     "address_not_verified": 6,
@@ -19,7 +19,7 @@
     "fraud_lists_confirmed": 0,
     "bank_malformed": 2,
     "bank_mismatch": 10,
-    "bank_not_verified": 0,
+    "bank_not_verified": 5,
     "bank_confirmed": -1,
     "credit_mismatch": 5,
     "credit_not_verified": 3,
@@ -40,11 +40,11 @@
     "crowd": 0
   },
   "limits": {
-    "high": 2,
+    "high": 4,
     "low": null
   },
   "handSetLimits": {
-    "high": -6,
+    "high": -5,
     "low": -14
   },
   "rules": {
@@ -158,8 +158,8 @@
       "heldAt": null
     },
     "business_register_inactive": {
-      "points": 20,
-      "source": "measured",
+      "points": 8,
+      "source": "hand_set",
       "seenOn": "sellers",
       "fraud": {
         "count": 27,
@@ -170,8 +170,8 @@
         "of": 1957
       },
       "isOneClassOnly": true,
-      "likelihoodRatio": 242.55,
-      "heldAt": "limit"
+      "likelihoodRatio": null,
+      "heldAt": null
     },
     "business_confirmed": {
       "points": -1,
@@ -334,8 +334,8 @@
       "heldAt": null
     },
     "bank_not_verified": {
-      "points": 0,
-      "source": "measured",
+      "points": 5,
+      "source": "hand_set",
       "seenOn": "sellers",
       "fraud": {
         "count": 0,
@@ -346,8 +346,8 @@
         "of": 1957
       },
       "isOneClassOnly": true,
-      "likelihoodRatio": 0.07,
-      "heldAt": "side"
+      "likelihoodRatio": null,
+      "heldAt": null
     },
     "bank_confirmed": {
       "points": -1,
@@ -640,7 +640,7 @@
   },
   "code": {
     "services/seller-risk/detection/findings.js": "51a1d3b67754948984d935a14df2b2a744b4b8f43794f660fe3f53a1959cb96e",
-    "services/seller-risk/detection/priority.js": "780a5ff8ad60e0c3fe5100dfbd20d2ba5820abd6d1683a3c39af3c62a64be438",
+    "services/seller-risk/detection/priority.js": "ad2b6df8d2386e2575c3161c681a1ba8bb37347f419cd7e6deb78245dd73ea70",
     "services/seller-risk/simulator/catalog.js": "1d68666ad2472662b2b882d0add8713eb8488fd3ec0a191fa433a8d400fcde40",
     "services/seller-risk/simulator/plan.js": "56fa1dd8d3ead8def1387157ef3d4e2a23fa99df1075b81d7ed72d8c31ee2359",
     "services/seller-risk/simulator/links-plan.js": "6e4c267a9eb7a2ee86359cec483da45e62d606c1e4ddd66d764c9012ad835c1a",
@@ -652,9 +652,9 @@
     "services/seller-risk/links/groups.js": "e3d971513d45276b795c2d31ec3ecde9f07890ce063f7b86011376326d4d34e6",
     "services/seller-risk/links/kinds.js": "2ae915823f5c31f9872ac1d0ff85662d89274b6f0478815cd0d1dfc6659466a3",
     "services/seller-risk/links/rules.js": "61ec0a0068a61d59c56e6e28bd97e995bb93088afeec88afa7ccd997974cbca7",
-    "evaluation/seller-risk/detection/estimate.js": "cddc6758f7272c41ef90bbeabf75dd9be57528b531bc5c7858d297d618188a5d",
+    "evaluation/seller-risk/detection/estimate.js": "589e91c7f69d2366bbd3c933b9c401fdf565711c780511631bbae2c4a3d3bc59",
     "evaluation/seller-risk/detection/hand-points.js": "2056bd6eed727e4d10bda7747624a7a90539c71bc6622760026a36a92f005753",
-    "evaluation/seller-risk/detection/measure.js": "305331cc1b6d9aebb5551f15e81cb1418a95554a351a71f21c3b9c07ffb5c9b6",
+    "evaluation/seller-risk/detection/measure.js": "9ff9712f339b0bb965847cd64c3d55ca4efc4b7d9cc4adbea71dbef1be1ccea7",
     "evaluation/seller-risk/detection/population.js": "d0dac2311ca5185e83d3d210a48f0db1b524682d0d7a8ea2eabe110ae94c1ffc",
     "evaluation/seller-risk/detection/score.js": "28c3d05da46bdda5dfbb5dd0dc30ac50009ac6b4fc14898ca2b6b59de15012b5",
     "evaluation/seller-risk/links/memory-store.js": "09ee7313f1ac6964b51cbde2ddff73b74b3692963677c80afa6f2e86af9f108d",

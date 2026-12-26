@@ -36,7 +36,8 @@ export const LIMITS = Object.freeze([
   'Sellers, their fraud and the answers of the provider are simulated; the rates are assumptions. This shows that the method works, not how well it finds real fraud.',
   'The points have to be estimated again from decided real cases (S4).',
   'Points for links come from the simulator of S2, where honest sellers are linked to blocked ones too; the sellers scored here are those of S1, where only returning sellers are.',
-  'A finding marked isOneClassOnly was never seen among honest sellers, or never among fraudsters: its points show how the simulator is built. Real honest firms do have inactive register entries.',
+  'A finding marked isOneClassOnly was never seen among honest sellers, or never among fraudsters: that shows how the simulator is built, so it has its hand-set value.',
+  'The margin of high, hand-set points for such findings and the rule for sanctions matches were added after the first development figures were seen; the targets were not changed.',
   'Six seeds make few draws: the intervals are rough, and they hold for this simulator only.',
 ]);
 
@@ -66,9 +67,9 @@ function resultsOf(sellers, frozen) {
     arrival: scoreOf(looked(sellers, () => ({ sum: 0 }))),
   }]));
 }
-/** Each seed scored with points and limits of the others: how much of the figures is learned by heart. */
+/** Each seed scored with points and limits made by the whole rule from the others: how much of the figures is learned by heart. The limit
+    of the frozen file is not used here, because all seeds took part in choosing it. */
 function leftOutOf(seeds, sellers, linkSellers) {
-  if (seeds.length < 2) return null;
   const parts = seeds.map(seed => {
     const others = (list) => list.filter(s => s.seed !== seed);
     const { points, limits } = estimate({ sellers: others(sellers), linkSellers: others(linkSellers) });
@@ -91,13 +92,15 @@ async function gather(seeds, from) {
 }
 async function develop(kind, seeds, load) {
   const sellers = await gather(seeds, load.sellers), linkSellers = await gather(seeds, load.links);
-  const { points, limits, estimates } = estimate({ sellers, linkSellers });
+  // to leave one seed out and choose a limit from the others, which are left out in turn themselves
+  if (seeds.length < 3) throw fault('too_few_seeds');
+  const { points, limits, estimates, honestHighLeftOut } = estimate({ sellers, linkSellers });
   const frozen = {
     version: VERSION, note: 'Made by npm run seller:priority-measure -- --development. Never change it by hand. 10 points = ten times as likely among fraudsters.',
-    points, limits, handSetLimits: limitsOf(sellers, HAND_POINTS), rules: { minSeen: MIN_SEEN, maxHonestHigh: MAX_HONEST_HIGH, maxFraudLow: MAX_FRAUD_LOW }, seeds, estimates, code: codeHashes(),
+    points, limits, handSetLimits: limitsOf({ sellers, points: HAND_POINTS, leftOut: [{ sellers, points: HAND_POINTS }] }), rules: { minSeen: MIN_SEEN, maxHonestHigh: MAX_HONEST_HIGH, maxFraudLow: MAX_FRAUD_LOW }, seeds, estimates, code: codeHashes(),
   };
   const results = resultsOf(sellers, frozen);
-  return { frozen, report: { kind, version: VERSION, seeds, limits: LIMITS, targets: targetsOf(results.simulatedProvider.measured), leftOut: leftOutOf(seeds, sellers, linkSellers), points: { limits, handSetLimits: frozen.handSetLimits, estimates }, results } };
+  return { frozen, report: { kind, version: VERSION, seeds, limits: LIMITS, targets: targetsOf(results.simulatedProvider.measured), leftOut: leftOutOf(seeds, sellers, linkSellers), points: { limits, handSetLimits: frozen.handSetLimits, honestHighLeftOut, estimates }, results } };
 }
 
 export function assertTrialSeeds(seeds) {

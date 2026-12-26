@@ -10,6 +10,8 @@ export const MAX_POINTS = 20;
 /** With fewer answers, and nothing about links, nobody can say that a seller may wait. */
 const ENOUGH_ANSWERS = 2;
 const LINKS = 'links';
+/** Always looked at first, by this rule and not by its points: most matches are namesakes, but none may wait. */
+const FIRST = 'sanctions_list_match';
 
 const fault = (code) => Object.assign(new Error(code), { code });
 /** A finding against a seller never lowers the sum, a confirmation never raises it. */
@@ -28,7 +30,8 @@ const isFinding = (f) => typeof f?.code === 'string' && Object.hasOwn(FINDINGS, 
  * @param {{ code: string, group: string }[]} findings of findingsOf
  * @param {{ points: Object<string, number>, limits: { high: number, low: number|null } }} points of points-v1.json
  * @returns {{ version, priority: 'high'|'normal'|'low', sum: number, items: { code, points }[], basedOn: { answered, of }, notes: string[] }} items: what
- *   counted, the heaviest first, also with 0 points; basedOn: how many checks gave an answer; notes: 'too_little_known', 'unread_<part>'
+ *   counted, the heaviest first, also with 0 points; basedOn: how many checks gave an answer; notes: 'sanctions_match_first' (high by a
+ *   rule of its own, whatever the sum), 'too_little_known', 'unread_<part>'
  */
 export function priorityOf(findings, points) {
   assertPoints(points);
@@ -41,11 +44,12 @@ export function priorityOf(findings, points) {
 
   const answered = counted.filter(f => f.group !== LINKS).length;
   const isLittle = answered < ENOUGH_ANSWERS;
-  const tooLittle = isLittle && answered === counted.length;
-  const priority = tooLittle ? 'normal' : sum >= points.limits.high ? 'high' : points.limits.low !== null && sum <= points.limits.low && !isLittle ? 'low' : 'normal';
+  const isFirst = found.some(f => f.code === FIRST);
+  const tooLittle = !isFirst && isLittle && answered === counted.length;
+  const priority = isFirst ? 'high' : tooLittle ? 'normal' : sum >= points.limits.high ? 'high' : points.limits.low !== null && sum <= points.limits.low && !isLittle ? 'low' : 'normal';
   return Object.freeze({
     version: VERSION, priority, sum: sum + 0, items: Object.freeze(counted.map(f => Object.freeze({ code: f.code, points: weightOf(f) + 0 }))), basedOn: Object.freeze({ answered, of: CHECKS.length }),
-    notes: Object.freeze([...(tooLittle ? ['too_little_known'] : []), ...findings.filter(isUnread).map(f => `unread_${f.group}`).sort()]),
+    notes: Object.freeze([...(isFirst ? ['sanctions_match_first'] : []), ...(tooLittle ? ['too_little_known'] : []), ...findings.filter(isUnread).map(f => `unread_${f.group}`).sort()]),
   });
 }
 

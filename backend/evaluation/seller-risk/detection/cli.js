@@ -1,13 +1,13 @@
 // backend/evaluation/seller-risk/detection/cli.js — npm run seller:priority-measure (free, offline)
 //   -- --development      seeds 5401-5406, as often as needed: freezes points and limits, writes the report
 //   -- --held-out         seeds 5201-5206, ONCE, from a clean commit with frozen points
-//   -- --seeds 1[,2]      a trial with seeds under 100: prints, writes nothing
+//   -- --seeds 1,2,3[,4]  a trial with seeds under 100: prints, writes nothing
 // Exit code: 0 done (also when a target is missed), 1 refused or failed; then no number is printed.
 import { pathToFileURL } from 'url';
 import { parseFlags } from '../../safety/classifier/cli-args.js';
 import { runDevelopment, runHeldOut, runTrial } from './measure.js';
 
-const USAGE = 'Usage: npm run seller:priority-measure -- --development | --held-out | --seeds a[,b]   (held-out once; seeds under 100 write nothing)';
+const USAGE = 'Usage: npm run seller:priority-measure -- --development | --held-out | --seeds a,b,c   (held-out once; seeds under 100 write nothing)';
 const whole = (text) => { if (!/^\d{1,2}$/.test(text)) throw Object.assign(new Error('seed_refused'), { code: 'seed_refused' }); return Number(text); };
 const pc = (x) => (x * 100).toFixed(1);
 const percent = (r) => (r.of === 0 ? '-' : `${pc(r.rate)}% (${r.count}/${r.of}, ${r.ci95.map(pc).join('-')})`);
@@ -34,6 +34,7 @@ export function summary({ kind, seeds, targets, leftOut, points, results, limits
   return [`Priority of review (${kind}, seeds ${seeds.join(', ')}); in brackets the counts and the 95 % interval`, ...targetLines(targets),
     ...(leftOut ? ['', 'each seed scored with points of the others', ...targetLines(leftOut.targets), ...leftOut.seeds.map(s => `  ${s.seed}: found ${pc(s.found)}%, honest high ${pc(s.honestHigh)}%, limits ${s.limits.high}/${s.limits.low}`)] : []),
     '', `limits: high from ${points.limits.high}, low to ${points.limits.low}; hand-set ${points.handSetLimits.high}/${points.handSetLimits.low}`,
+    ...(points.honestHighLeftOut ? [`honest high at this limit, with points of the other seeds: ${percent(points.honestHighLeftOut)}`] : []),
     ...(points.estimates ? Object.entries(points.estimates).map(([c, e]) => row(`  ${c}`, `${e.points} ${e.source}${e.heldAt ? `, held at ${e.heldAt}` : ''}${e.isOneClassOnly ? ', one class' : ''}`, `fraud ${e.fraud.count}/${e.fraud.of}`, `honest ${e.honest.count}/${e.honest.of}`, leftOut ? leftOut.pointsBetween[c].join(' to ') : '')) : []),
     ...settingLines('with the simulated provider', results.simulatedProvider), ...settingLines('without a provider (today)', results.noProvider), '', ...limits].join('\n');
 }

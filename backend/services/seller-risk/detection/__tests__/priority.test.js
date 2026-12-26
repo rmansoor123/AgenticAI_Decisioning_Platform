@@ -32,6 +32,15 @@ describe('priorityOf', () => {
     // a link without weight, one answer: enough is known to say normal, not to say low
     expect(priorityOf([f('shared_contact'), f('email_confirmed')], { ...POINTS, limits: { high: 10, low: -2 } })).toMatchObject({ sum: -2, priority: 'normal', notes: [] });
   });
+  it('a sanctions list match is high by a rule of its own, whatever the sum and however little is known', () => {
+    const low = of('sanctions_list_match', 'email_confirmed', 'ip_confirmed', 'bank_confirmed', 'address_confirmed');
+    expect(low).toMatchObject({ priority: 'high', sum: -5, notes: ['sanctions_match_first'] });
+    expect(low.items).toContainEqual({ code: 'sanctions_list_match', points: 3 });
+    expect(of('sanctions_list_match')).toMatchObject({ priority: 'high', basedOn: { answered: 1 }, notes: ['sanctions_match_first'] });
+    expect(of('sanctions_list_match', unread('links')).notes).toEqual(['sanctions_match_first', 'unread_links']);
+    expect(priorityOf([f('sanctions_list_match')], { ...POINTS, points: { ...POINTS.points, sanctions_list_match: 0 } }).priority).toBe('high');
+    for (const other of [['sanctions_confirmed', 'ip_confirmed'], ['fraud_lists_list_match', 'ip_confirmed'], [unread('sanctions'), 'ip_confirmed', 'email_confirmed']]) expect(of(...other).notes).not.toContain('sanctions_match_first');
+  });
   it('what could not be read gives no points and is said', () => {
     expect(of(unread('links'), unread('ip'), 'bank_mismatch', 'email_confirmed')).toMatchObject({ sum: 10, basedOn: { answered: 2 }, notes: ['unread_ip', 'unread_links'] });
     expect(of(unread('links'))).toMatchObject({ priority: 'normal', notes: ['too_little_known', 'unread_links'] });
