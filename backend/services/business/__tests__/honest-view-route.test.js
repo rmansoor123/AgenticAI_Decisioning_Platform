@@ -19,13 +19,13 @@ const PRESENT = { decision: 'APPROVE', riskScore: 20, evaluatedAt: AT };
 
 describe('GET /sellers/:sellerId/honest-assessment', () => {
   it('answers with the view and nothing else of the seller', async () => {
-    db.rows['SLR 1'] = { data: { email: 'ann@example.com', onboardingRiskAssessment: { ...PRESENT, reasoning: 'r' } } };
-    expect(await read('SLR 1')).toEqual({ status: 200, body: { success: true, data: { present: PRESENT, honest: null } } });
+    db.rows['SLR 1'] = { data: { status: 'BLOCKED', email: 'ann@example.com', onboardingRiskAssessment: { ...PRESENT, reasoning: 'r' } } };
+    expect(await read('SLR 1')).toEqual({ status: 200, body: { success: true, data: { status: 'BLOCKED', present: PRESENT, honest: null } } });
     expect(db.asked.at(-1)).toEqual(['sellers', 'seller_id', 'SLR 1']);
   });
   it('a stored assessment that cannot be read is no error', async () => {
     db.rows.B = { data: { onboardingRiskAssessment: PRESENT, honestAssessment: { action: 'x' } } };
-    expect(await read('B')).toEqual({ status: 200, body: { success: true, data: { present: PRESENT, honest: null, unreadable: true } } });
+    expect(await read('B')).toEqual({ status: 200, body: { success: true, data: { status: 'unknown', present: PRESENT, honest: null, unreadable: true } } });
   });
   it('404 for an unknown seller', async () => {
     expect(await read('NONE')).toEqual({ status: 404, body: { success: false, error: 'Seller not found' } });

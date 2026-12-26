@@ -2,9 +2,10 @@
 // tested from backend/services/seller-risk/__tests__). A code without words here is shown as it is.
 const plain = (code) => (typeof code === 'string' && code ? code.replaceAll('_', ' ') : '—')
 
-export const EFFECT_NOTE = "Only today's decision has an effect. The honest decision is recorded beside it: it changes no status, no policy and no score."
-export const NO_ASSESSMENT = 'This seller was assessed before honest checks existed.'
-export const NO_DECISION = 'No onboarding decision is recorded for this seller, so there is no honest assessment either.'
+export const EFFECT_NOTE = 'The honest assessment is only recorded and has changed nothing. The onboarding decision set the status then; the status may have changed since.'
+export const NO_ASSESSMENT = 'No honest assessment is recorded. Either the seller was assessed before honest checks existed, or recording failed.'
+export const NO_DECISION = 'No onboarding decision is recorded for this seller, and no honest assessment either.'
+export const NOT_STORED = 'This seller is not stored, so there is no onboarding decision to show.'
 export const UNREADABLE = 'An honest assessment is stored for this seller, but it could not be read. That says nothing for or against the seller.'
 export const ALL_CONFIRMED = 'Every needed check could confirm the seller.'
 export const SIMULATED_NOTE = 'This assessment rests on simulated results. It says nothing about a real seller.'
@@ -16,6 +17,12 @@ const PRESENT = { APPROVE: 'Approved', REVIEW: 'Sent to a person', REJECT: 'Reje
 const HONEST = { APPROVE: 'Would be approved', REVIEW: 'Would go to a person' }
 export const presentText = (decision) => PRESENT[decision] ?? 'No decision recorded'
 export const honestText = (action) => HONEST[action] ?? plain(action)
+
+/** The statuses of the view; anything else is unknown there already. */
+export const STATUS_TEXT = Object.freeze({
+  PENDING: 'Pending', EVALUATING: 'Being evaluated', EVALUATION_FAILED: 'Evaluation failed', ACTIVE: 'Active', UNDER_REVIEW: 'Under review', SUSPENDED: 'Suspended', BLOCKED: 'Blocked', unknown: 'Unknown'
+})
+export const statusText = (status) => STATUS_TEXT[status] ?? STATUS_TEXT.unknown
 
 export const CHECK_TEXT = Object.freeze({
   identity: 'Identity', business: 'Business register', address: 'Address', sanctions: 'Sanctions lists', fraud_lists: 'Fraud lists', bank: 'Bank account',
@@ -70,7 +77,7 @@ export function whyText({ reason }) {
 }
 
 const CLAIM_TEXT = {
-  kycVerified: 'The identity was already verified.', bankVerified: 'The bank account was already verified.', preQualified: 'The seller was already qualified.', idVerification: 'The ID document passed a check.'
+  kycVerified: 'Stated: the identity was already verified.', bankVerified: 'Stated: the bank account was already verified.', preQualified: 'Stated: the seller was already qualified.', idVerification: 'Stated: the ID document passed a check.'
 }
 export const claimLines = (claims) => Object.keys(CLAIM_TEXT).filter(k => claims?.[k] === true).map(k => CLAIM_TEXT[k])
 export const companyText = (claims) => (claims?.isCompany === false

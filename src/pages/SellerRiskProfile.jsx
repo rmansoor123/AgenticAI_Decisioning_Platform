@@ -213,7 +213,8 @@ export default function SellerRiskProfile() {
   const [highRiskSellers, setHighRiskSellers] = useState([])
   const [params, setParams] = useSearchParams()   // ?seller=<id>: other sellers are linked to
   const selectedSeller = params.get('seller') || null
-  const onScreen = useRef(null)   // only answers about this seller are applied
+  const onScreen = useRef(null)   // an answer about another seller is dropped
+  const newest = useRef(0)   // and so is one that a later request replaced
   const heading = useRef(null)
   const [profile, setProfile] = useState(null)
   const [detailError, setDetailError] = useState(null)
@@ -223,6 +224,7 @@ export default function SellerRiskProfile() {
   const [overrideForm, setOverrideForm] = useState({ tier: '', reason: '', overriddenBy: '' })
   const [overrideStatus, setOverrideStatus] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [detailLoading, setDetailLoading] = useState(false)
 
   useEffect(() => {
     fetchOverviewData()
@@ -239,16 +241,18 @@ export default function SellerRiskProfile() {
   })
 
   useEffect(() => {
+    const before = onScreen.current
     onScreen.current = selectedSeller
-    if (selectedSeller) {
-      fetchSellerDetail(selectedSeller)
-    }
+    newest.current += 1
+    if (selectedSeller) fetchSellerDetail(selectedSeller)
+    else if (before) (document.getElementById(viewButtonId(before)) ?? heading.current)?.focus()   // back in the list
   }, [selectedSeller])
 
-  const shownSeller = profile?.sellerId ?? null
+  // the heading gets the focus once there is something to read, and again when a retry replaced the page
+  const settled = profile ? 'profile' : detailError
   useEffect(() => {
-    if (shownSeller) heading.current?.focus()
-  }, [shownSeller])
+    if (selectedSeller && settled) heading.current?.focus()
+  }, [selectedSeller, settled])
 
   const fetchOverviewData = async () => {
     setLoading(true)
@@ -274,7 +278,8 @@ export default function SellerRiskProfile() {
   }
 
   const fetchSellerDetail = async (sellerId) => {
-    setLoading(true)
+    const mine = ++newest.current
+    setDetailLoading(true)
     const base = `${API_BASE}/risk-profile/${encodeURIComponent(sellerId)}`
     try {
       const [profileRes, historyRes, eventsRes] = await Promise.all([
@@ -287,7 +292,7 @@ export default function SellerRiskProfile() {
         historyRes.json(),
         eventsRes.json()
       ])
-      if (onScreen.current !== sellerId) return
+      if (newest.current !== mine) return
       setDetailError(profileData.success ? null : profileRes.status === 404 ? 'none' : 'failed')
       if (profileData.success) {
         setProfile(profileData.data)
@@ -310,9 +315,9 @@ export default function SellerRiskProfile() {
       }
     } catch (error) {
       console.error('Error fetching seller detail:', error)
-      if (onScreen.current === sellerId) setDetailError('failed')
+      if (newest.current === mine) setDetailError('failed')
     } finally {
-      setLoading(false)
+      if (newest.current === mine) setDetailLoading(false)
     }
   }
 
@@ -326,7 +331,7 @@ export default function SellerRiskProfile() {
         body: JSON.stringify(overrideForm)
       })
       const data = await safeJson(res)
-      if (data.success) {
+      if (data.success && onScreen.current === selectedSeller) {
         setOverrideStatus({ ...overrideForm, timestamp: new Date().toISOString() })
         setOverrideForm({ tier: '', reason: '', overriddenBy: '' })
         fetchSellerDetail(selectedSeller)
@@ -428,7 +433,7 @@ export default function SellerRiskProfile() {
           </div>
         </div>
 
-        {/* What is really known about the seller, beside the decision that takes effect */}
+        {/* What is really known about the seller, beside the decision at onboarding */}
         <HonestAssessment sellerId={selectedSeller} />
 
         {/* Risk Timeline Chart */}
@@ -660,7 +665,7 @@ export default function SellerRiskProfile() {
           >
             <ArrowLeft className="w-5 h-5 text-gray-400" />
           </button>
-          <h1 className="font-mono text-lg text-white">{selectedSeller}</h1>
+          <h1 ref={heading} tabIndex={-1} className="font-mono text-lg text-white focus:outline-none">{selectedSeller}</h1>
         </div>
         {!detailError && (
           <div className="flex items-center justify-center h-64">
@@ -669,7 +674,7 @@ export default function SellerRiskProfile() {
           </div>
         )}
         {detailError === 'none' && <p className="text-sm text-gray-400">No risk profile is stored for this seller.</p>}
-        {detailError === 'failed' && <KyaLoadError error="The risk profile could not be loaded." busy={loading} onRetry={() => fetchSellerDetail(selectedSeller)} />}
+        {detailError === 'failed' && <KyaLoadError error="The risk profile could not be loaded." busy={detailLoading} onRetry={() => fetchSellerDetail(selectedSeller)} />}
         {detailError && <HonestAssessment sellerId={selectedSeller} />}
       </div>
     )
@@ -681,7 +686,7 @@ export default function SellerRiskProfile() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-3">
+          <h1 ref={heading} tabIndex={-1} className="text-2xl font-bold text-white flex items-center gap-3 focus:outline-none">
             <div className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl">
               <Shield className="w-6 h-6 text-white" />
             </div>
@@ -789,6 +794,7 @@ export default function SellerRiskProfile() {
                     </td>
                     <td className="px-4 py-3">
                       <button
+                        id={viewButtonId(seller.sellerId)}
                         onClick={() => handleSelectSeller(seller.sellerId)}
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-500/20 text-indigo-400 hover:bg-indigo-500/30 rounded-lg text-xs font-medium transition-colors"
                       >
@@ -822,6 +828,8 @@ export default function SellerRiskProfile() {
     </div>
   )
 }
+
+const viewButtonId = (sellerId) => `risk-profile-view-${sellerId}`
 
 function findTopDomain(domainScores) {
   if (!domainScores || typeof domainScores !== 'object') return null
