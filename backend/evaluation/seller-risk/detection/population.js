@@ -51,7 +51,7 @@ const FIELDS = ['email', 'phone', 'taxId', 'businessName'];
 /**
  * The sellers of S1's simulator in both settings. The earlier seller of a returning pair is blocked just before the other one applies, as
  * that plan has it; nobody else is ever blocked, because nothing says when the platform would have found them.
- * @returns {Promise<{ sellerId, truth: { class, kind, country }, present: number, findings: { simulatedProvider, noProvider } }[]>} in the order of sign-up
+ * @returns {Promise<{ sellerId, truth: { class, kind, country, hasForeignDocument }, present: number, findings: { simulatedProvider, noProvider } }[]>} in the order of sign-up
  */
 export async function rowsOf({ plan, seed }) {
   const provider = createSimulatedProvider({ plan, seed });
@@ -75,7 +75,7 @@ export async function rowsOf({ plan, seed }) {
       if (duplicates.status !== 'done') throw fault('duplicates_unavailable');
       const asked = CHECKS.map(c => provider.check(c, sellerId, plan.runId));
       result.push({
-        sellerId, truth: { class: truth.class, kind: kindOf(truth), country: sellerData.country }, present: present[i].score,
+        sellerId, truth: { class: truth.class, kind: kindOf(truth), country: sellerData.country, hasForeignDocument: truth.attributes.documentForeign }, present: present[i].score,
         findings: { simulatedProvider: findingsOf({ checks: asked, links, duplicates }), noProvider: findingsOf({ checks, links, duplicates }) },
       });
       earlier.push(rowOf(sellerData));

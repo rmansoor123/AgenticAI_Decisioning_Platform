@@ -46,10 +46,12 @@ export function priorityOf(findings, points) {
   const isLittle = answered < ENOUGH_ANSWERS;
   const isFirst = found.some(f => f.code === FIRST);
   const tooLittle = !isFirst && isLittle && answered === counted.length;
+  // a link finding without weight says no more than none; told only, the priority does not depend on it
+  const isNothing = !isFirst && answered === 0 && counted.every(f => weightOf(f) === 0);
   const priority = isFirst ? 'high' : tooLittle ? 'normal' : sum >= points.limits.high ? 'high' : points.limits.low !== null && sum <= points.limits.low && !isLittle ? 'low' : 'normal';
   return Object.freeze({
     version: VERSION, priority, sum: sum + 0, items: Object.freeze(counted.map(f => Object.freeze({ code: f.code, points: weightOf(f) + 0 }))), basedOn: Object.freeze({ answered, of: CHECKS.length }),
-    notes: Object.freeze([...(isFirst ? ['sanctions_match_first'] : []), ...(tooLittle ? ['too_little_known'] : []), ...findings.filter(isUnread).map(f => `unread_${f.group}`).sort()]),
+    notes: Object.freeze([...(isFirst ? ['sanctions_match_first'] : []), ...(tooLittle || isNothing ? ['too_little_known'] : []), ...findings.filter(isUnread).map(f => `unread_${f.group}`).sort()]),
   });
 }
 

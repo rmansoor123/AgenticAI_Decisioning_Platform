@@ -22,6 +22,9 @@ describe('sellersOf', () => {
     }
     expect(rows.some(r => codes(r, 'simulatedProvider').length >= 5)).toBe(true);
   });
+  it('says of the truth whether the document is of another country', () => {
+    expect(rows.map(r => r.truth.hasForeignDocument)).toEqual(plan.sellers.map(s => s.truth.attributes.documentForeign));
+  });
   it('a label changes no finding', async () => {
     const turned = { ...plan, sellers: plan.sellers.map(s => ({ ...s, truth: { ...s.truth, class: s.truth.class === 'fraud' ? 'honest' : 'fraud' } })) };
     expect((await rowsOf({ plan: turned, seed: 7 })).map(r => r.findings)).toEqual(rows.map(r => r.findings));

@@ -41,6 +41,13 @@ describe('priorityOf', () => {
     expect(priorityOf([f('sanctions_list_match')], { ...POINTS, points: { ...POINTS.points, sanctions_list_match: 0 } }).priority).toBe('high');
     for (const other of [['sanctions_confirmed', 'ip_confirmed'], ['fraud_lists_list_match', 'ip_confirmed'], [unread('sanctions'), 'ip_confirmed', 'email_confirmed']]) expect(of(...other).notes).not.toContain('sanctions_match_first');
   });
+  it('no answer and only a link finding without weight: too little known as well, and the priority stays as it was', () => {
+    expect(of('shared_contact')).toMatchObject({ priority: 'normal', sum: 0, notes: ['too_little_known'], items: [{ code: 'shared_contact', points: 0 }] });
+    expect(of('shared_contact', 'email_confirmed').notes).toEqual([]);
+    expect(of('crowd').notes).toEqual([]);   // 3 points
+    // the note alone is new: with a limit that a sum of 0 reaches, the priority is the one of before
+    expect(priorityOf([f('shared_contact')], { ...POINTS, limits: { high: 0, low: null } })).toMatchObject({ priority: 'high', notes: ['too_little_known'] });
+  });
   it('what could not be read gives no points and is said', () => {
     expect(of(unread('links'), unread('ip'), 'bank_mismatch', 'email_confirmed')).toMatchObject({ sum: 10, basedOn: { answered: 2 }, notes: ['unread_ip', 'unread_links'] });
     expect(of(unread('links'))).toMatchObject({ priority: 'normal', notes: ['too_little_known', 'unread_links'] });

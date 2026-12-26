@@ -43,3 +43,10 @@ Whether the priority orders the real review queue by itself, and anything that a
 
 ## Changes after the first development run (2026-12-26, before any held-out run)
 The margin of `high`, hand-set points for one-class findings and the rule for sanctions matches were added after the development figures were seen. The targets did not change.
+
+Set after the review of the second development run, before the held-out run; no point, limit or target changed:
+- **Three more comparisons, without a target**, with frozen points and limits: (a) `business_register_inactive` and `business_not_verified` at 0; (b) `linked_to_blocked`, `near_blocked` and `strong_links_several` at 0; (c) all five at 0. They show how much rests on findings that only simulated fraudsters have. First quarter on the development seeds: 291, 284 and 267 of 443 (all points: 308).
+- **Without a provider** the main figure is the average over the ties; the figure by order of arrival stands beside it.
+- **Too little known** is also noted when no check answered and the only finding has 0 points. The priority does not change.
+- **More limits to state:** no rate of the simulator depends on the country, so the target by country says nothing about real providers; the present score does not see the provider's answers; intervals from six seeds are too narrow (about 86 to 88 % instead of 95 %); honest people with a foreign document or a changed name are expected to be hit harder.
+- **A failed held-out run** leaves a line with time, commit and code, without a figure. The line has to be committed before another try.

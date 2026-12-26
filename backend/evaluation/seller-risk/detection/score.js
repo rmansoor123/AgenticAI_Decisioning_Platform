@@ -29,7 +29,7 @@ function quarterOf(rows) {
 }
 
 /**
- * @param {{ seed, truth: { class, kind, country }, look: { priority?, sum, notes? } }[]} rows in the order of arrival; without a priority
+ * @param {{ seed, truth: { class, kind, country, hasForeignDocument? }, look: { priority?, sum, notes? } }[]} rows in the order of arrival; without a priority
  *   (a comparison) only the first quarter is told
  */
 export function scoreOf(rows) {
@@ -39,19 +39,20 @@ export function scoreOf(rows) {
   const total = (k) => sum(queues, q => q.tie[k]);
   const firstQuarter = {
     reviewed: inFirst.size, found: share(fraud, r => inFirst.has(r)), byKind: byKind(fraud, r => inFirst.has(r)),
-    tieAtTheBorder: { sellers: total('sellers'), taken: total('taken'), fraudsters: total('fraudsters'), foundIfFraudstersLast: total('last'), foundIfFraudstersFirst: total('first'), foundOnAverage: r2(total('average')) },
+    tieAtTheBorder: { sellers: total('sellers'), taken: total('taken'), fraudsters: total('fraudsters'), foundIfFraudstersLast: total('last'), foundIfFraudstersFirst: total('first'), foundOnAverage: r2(total('average')), rateOnAverage: fraud.length === 0 ? null : r4(total('average') / fraud.length) },
   };
   if (rows.some(r => r.look.priority === undefined)) return { firstQuarter };
 
   const isHigh = (r) => r.look.priority === 'high';
   const each = (list) => Object.fromEntries(PRIORITIES.map(p => [p, share(list, r => r.look.priority === p)]));
   const isLittle = (r) => r.look.notes.includes('too_little_known');
+  const hasForeign = (r) => r.truth.hasForeignDocument === true;
   const average = honest.filter(isHigh).length / honest.length;
   return {
     firstQuarter,
     priorities: { fraud: each(fraud), honest: each(honest) },
     fraudHighByKind: byKind(fraud, isHigh),
-    honestHigh: { all: share(honest, isHigh), byKind: byKind(honest, isHigh) },
+    honestHigh: { all: share(honest, isHigh), byKind: byKind(honest, isHigh), foreignDocument: { with: share(honest.filter(hasForeign), isHigh), without: share(honest.filter(r => !hasForeign(r)), isHigh) } },
     countries: Object.fromEntries([...Map.groupBy(honest, r => r.truth.country)].sort(([a], [b]) => (a < b ? -1 : 1)).map(([c, list]) => {
       const high = share(list, isHigh);
       return [c, { honest: list.length, high, aboveAverage: r4(high.count / high.of - average), isMeasured: list.length >= MIN_HONEST }];

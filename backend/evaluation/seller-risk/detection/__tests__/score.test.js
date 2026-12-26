@@ -13,7 +13,7 @@ describe('the first quarter of the queue', () => {
     // three of twelve: 20, 9 and the first of three with 5 (an honest one)
     expect(firstQuarter.found).toMatchObject({ count: 2, of: 6, groups: 2 });
     expect(firstQuarter.reviewed).toBe(6);
-    expect(firstQuarter.tieAtTheBorder).toEqual({ sellers: 6, taken: 2, fraudsters: 4, foundIfFraudstersLast: 2, foundIfFraudstersFirst: 4, foundOnAverage: 3.33 });
+    expect(firstQuarter.tieAtTheBorder).toEqual({ sellers: 6, taken: 2, fraudsters: 4, foundIfFraudstersLast: 2, foundIfFraudstersFirst: 4, foundOnAverage: 3.33, rateOnAverage: 0.5556 });
   });
   it('no tie at the border: nobody is in it', () => {
     const rows = Array.from({ length: 8 }, (_, i) => row(1, i < 2 ? 'fraud' : 'honest', look('normal', 8 - i)));
@@ -29,6 +29,11 @@ describe('the first quarter of the queue', () => {
 });
 
 describe('priorities', () => {
+  it('honest sellers with and without a foreign document', () => {
+    const of = (hasForeignDocument, at) => row(1, 'honest', look(at, 0), { truth: { class: 'honest', kind: null, country: 'US', hasForeignDocument } });
+    const { honestHigh } = scoreOf([row(1, 'fraud', look('high', 9)), of(true, 'high'), of(true, 'normal'), of(false, 'normal')]);
+    expect(honestHigh.foreignDocument).toMatchObject({ with: { count: 1, of: 2 }, without: { count: 0, of: 1 } });
+  });
   it('fraudsters and honest sellers in each, by kind of lookalike, and too little known', () => {
     const rows = [...queue(1), row(1, 'honest', look('high', 9), { truth: { class: 'honest', kind: 'name_changed', country: 'US' } }), row(1, 'honest', look('normal', 0, ['too_little_known']))];
     const { priorities, tooLittleKnown, honestHigh } = scoreOf(rows);
