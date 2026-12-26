@@ -1,6 +1,7 @@
 // src/pages/TrustSafetyCommandCenter.jsx
 import { useState, useEffect, useCallback } from 'react'
 import { ShieldAlert, Power, AlertTriangle, Activity, Clock, DollarSign, RefreshCw } from 'lucide-react'
+import LocalModelNotice from '../components/trust-safety/LocalModelNotice'
 import SafetyLabCard from '../components/trust-safety/SafetyLabCard'
 import TrajectoryAlertsCard from '../components/trust-safety/TrajectoryAlertsCard'
 import { safeJson } from '../utils/api'
@@ -123,6 +124,8 @@ export default function TrustSafetyCommandCenter() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
         </div>
       )}
+
+      <LocalModelNotice layerStatus={status?.layerStatus} />
 
       <div className={`rounded-xl border p-4 ${killOn ? 'border-red-500/50 bg-red-500/10' : 'border-gray-800 bg-gray-900/60'}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">

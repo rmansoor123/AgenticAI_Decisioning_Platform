@@ -75,6 +75,10 @@ Native Ollama: ~1s per call (Apple Silicon). Docker Ollama: ~90s per call (CPU-o
 - Out of credit is told by error code or status 402, never by 429 alone. Rate limits and refused keys never change the state.
 - Only `gateway/server.js` may call `enableLocalFallback()`. Evaluation, calibration, benchmark and red-team scripts never fall back: they stop. A test pins this.
 - New callers use `getLLMClient()`, or `createSafetyLlm()` for safety layers, never `new OpenAI(...)`. Record costs, caches and stored results under the model that answered (`result.model`, `response.localModel`).
+- Never send Ollama an option that reloads the model (`num_ctx`, `num_batch`, `num_gpu`, `num_thread` …) by default: another program may use it. `LLM_LOCAL_CONTEXT_TOKENS` stays unset.
+- A layer that is late counts as failed for a fail-closed policy in mode escalate or block (`unfinished` in the verdict, `ModelAwareCascade`), for OpenAI and the local model alike.
+- Verdicts scored by a local judge carry `uncalibrated`; labels on them do not count in `rollingMetrics` and auto-demotion. An eval run with a local judge writes no `safety_eval_runs` row.
+- Calls to the local model name a class: `waited`, `agent` or `background` (`LocalLine`).
 - An answer of the local model that is missing, cut off, incomplete or off the schema is "not available", never "safe". The layer status says `local model, not calibrated`.
 - Moderation: Llama Guard stands in only for the categories in `LLAMA_GUARD_FOR`. ID pictures: no local vision model, so `unavailable` (`local_no_vision`).
 - State: `llm` in `GET /api/health`. Design: `docs/superpowers/specs/2026-12-26-local-model-fallback-design.md`.
