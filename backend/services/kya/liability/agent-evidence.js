@@ -137,17 +137,37 @@ function refusalConfirmed({ mandate, doc, request, codes, amountCents, currency 
   return at(start) === stored || at(end) === stored;
 }
 
-/** A refused request was never assessed: its row says level 0, which is not "nothing found". Nor does the level of another
- *  detector version count. */
-function manipulationOf(verification) {
-  const h = verification?.hijack;
-  const unusualIntent = INTENT_SIGNALS.some(s => h?.signals?.includes(s));
-  const answer = (hijackSignal, hijackGap = null) => ({ hijackSignal, hijackGap, unusualIntent, ...(DETECTORS.includes(h?.version) && h.version !== QUOTED ? { detector: h.version } : {}) });
-  if (verification?.result !== 'verified' || !h) return answer(null, 'not_checked');
-  if (!DETECTORS.includes(h.version) || !Number.isInteger(h.level) || h.level < 0) return answer(null, 'incomplete');
-  if (h.level >= HIJACK_LEVEL_MIN) return answer(true);
-  if (h.degraded === false) return answer(false);
-  return answer(null, h.pagesRead >= HIJACK_CONFIG.maxPages ? 'page_limit' : 'incomplete');
+const isCount = (n) => Number.isInteger(n) && n >= 0;
+const isKnownLevel = (h) => DETECTORS.includes(h?.version) && isCount(h.level);
+/** The later assessment (later-assessment.js) with everything it always holds. Its time goes into a text, so it must be one. */
+function isReadableLater(h) {
+  const at = typeof h?.at === 'string' ? Date.parse(h.at) : NaN;
+  return isKnownLevel(h) && h.level <= 3 && typeof h.degraded === 'boolean' && isCount(h.pagesUnscored) && !Number.isNaN(at) && new Date(at).toISOString() === h.at;
+}
+/** Why an assessment without a trace does not say "none found"; null: it does. A page the classifier did not see is such a reason, also
+ *  where nothing waited for it. Rows without that field (v2, or the classifier off) are judged without it. */
+function gapOf(h) {
+  if (!isKnownLevel(h)) return h ? 'incomplete' : 'not_checked';
+  if (h.degraded !== false) return h.pagesRead >= HIJACK_CONFIG.maxPages ? 'page_limit' : 'incomplete';
+  return (h.pagesUnscored ?? 0) === 0 ? null : 'incomplete';
+}
+/** What both page checks say (plan K5 Task 9). A trace in either one counts; "none found" only by the one that counts: the later one if
+ *  there is one. One that cannot be read finds nothing and rules nothing out. A refused request was never assessed: its row says
+ *  level 0, which is not "nothing found". Nor does the level of another detector version count.
+ *  `laterCheckAt` is there only when the answer rests on the later check, so the input (and its digest) of every other case stays. */
+export function manipulationOf(verification) {
+  const first = verification?.hijack; const later = verification?.hijackLater ?? null;
+  const unusualIntent = INTENT_SIGNALS.some(s => first?.signals?.includes(s));
+  const answer = (h, hijackSignal, hijackGap = null) => ({
+    hijackSignal, hijackGap, unusualIntent, ...(DETECTORS.includes(h?.version) && h.version !== QUOTED ? { detector: h.version } : {}), ...(h && h === later && hijackSignal !== null ? { laterCheckAt: h.at } : {})
+  });
+  if (verification?.result !== 'verified') return answer(first, null, 'not_checked');
+  if (isKnownLevel(first) && first.level >= HIJACK_LEVEL_MIN) return answer(first, true);
+  if (later !== null && !isReadableLater(later)) return answer(first, null, 'incomplete');
+  const counts = later ?? first;
+  if (later !== null && later.level >= HIJACK_LEVEL_MIN) return answer(later, true);
+  const gap = gapOf(counts);
+  return answer(counts, gap === null ? false : null, gap);
 }
 
 export class AgentEvidence {

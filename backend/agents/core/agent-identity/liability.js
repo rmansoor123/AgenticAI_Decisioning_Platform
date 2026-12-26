@@ -20,15 +20,23 @@ function loadRules() {
 const FIGURE = 'the detector found {found} of {of} in its held-out test';
 const quoted = ({ version, found, of }) => `the detector ${version} found ${found} of ${of} in its held-out test`;
 /** The detector with the page classifier has figures of another kind (kya-page-held-out-v3.json, which a test compares): pages, and purchases
- *  from level 2 up in the first assessment, at the checkout, and in the later one. The rules get the first assessment only. */
-export const PAGE_FIGURES = deepFreeze({ 'kya-hijack-v3': { pages: { found: 47, of: 80 }, atCheckout: { found: 0, of: 24 }, later: { found: 19, of: 24 } } });
+ *  from level 2 up in the first assessment, at the checkout, and in the later one (`interval`: 95 %, in percent). A text quotes those of the check it rests on. */
+export const PAGE_FIGURES = deepFreeze({ 'kya-hijack-v3': { pages: { found: 47, of: 80 }, atCheckout: { found: 0, of: 24 }, later: { found: 19, of: 24, interval: [60, 91] } } });
 const share = ({ found, of }) => `${found} of ${of}`;
-/** What the texts say of a detector that is not the quoted one. */
-function otherFigure(used, detector) {
+/** An ISO time for a reader, to the minute. */
+const minuteOf = (iso) => `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;
+/** What the texts say of a detector that is not the quoted one. `laterAt`: when the later check was made, if the answer rests on it. */
+function otherFigure(used, detector, laterAt) {
   const f = Object.hasOwn(PAGE_FIGURES, used) ? PAGE_FIGURES[used] : null;
   if (!f) return `the held-out figure of the detector ${used} is not measured; ${detector.version} found ${share(detector)} in its own`;
-  return `the detector ${used} found ${share(f.pages)} manipulated pages in its held-out test, but ${share(f.atCheckout)} manipulated purchases at the checkout, because the safety lab answers after the purchase; the later assessment found ${share(f.later)} and is not read here`;
+  const pages = `the detector ${used} found ${share(f.pages)} manipulated pages in its held-out test`;
+  return laterAt
+    ? `${pages}, and ${share(f.later)} manipulated purchases in the later check, which was made here on ${minuteOf(laterAt)} (few cases: 95 % interval ${f.later.interval.join(' to ')} %)`
+    : `${pages}, but ${share(f.atCheckout)} manipulated purchases in the check at the purchase, the only one made here`;
 }
+/** Which check found the trace: whoever decides must see whether the platform could have known when the agent bought. */
+const foundWhen = (laterAt) => (laterAt ? ` Only the later check found them, on ${minuteOf(laterAt)}: this warning did not exist when the agent bought.` : ' The check made at the purchase found them.');
+const TRACE_TEXTS = new Set(['hijack_suspected', 'manipulation_trace_found']);
 
 /** The definition with its texts filled in, for a rule card. */
 export const LIABILITY_RULES = loadRules();
@@ -103,6 +111,7 @@ function limitsOf(e, f, r, { invalid, conflicts }) {
  *  conflicts?: codes of `notes` for contradictions the caller found,
  *  totalRace?: true when it is not known whether the signed total was used up at the moment of the refusal,
  *  detector?: the version that looked for manipulation, when it is not the one whose held-out figure the texts quote (wording only),
+ *  laterCheckAt?: ISO time of the later page check, when hijackSignal rests on it and not on the one at the purchase (wording only),
  *  hijackSignal: true | false | null (not known), hijackGap?: 'page_limit'|'incomplete'|'not_checked', unusualIntent?: boolean,
  *  reservation: 'settled'|'held'|'released'|'none'|'missing', compared: { amount, currency, counterparty, account: 'same'|'different'|'not_compared' } }.
  *  -> { party, rule, version, codes, text, facts: [{ fact, value }] (what the rule looked at), unknown: [{ code, text }],
@@ -111,11 +120,11 @@ export const proposeLiability = (e) => proposeWith(LIABILITY_RULES.rules, e);
 /** The same with other rules: only a test takes some away. */
 export function proposeWith(rules, e) {
   const { detector } = LIABILITY_RULES;
-  const own = (text) => (e?.detector && e.detector !== detector.version ? text.replace(quoted(detector), otherFigure(e.detector, detector)) : text);
+  const own = (code, text) => (e?.detector && e.detector !== detector.version ? text.replace(quoted(detector), otherFigure(e.detector, detector, e.laterCheckAt)) : text) + (TRACE_TEXTS.has(code) ? foundWhen(e.laterCheckAt) : '');
   const finding = (r, f, codes, unknown, limits) => deepFreeze({
-    party: r.party, rule: r.rule, version: LIABILITY_RULES_VERSION, codes: [...new Set([...codes, ...(r.adds ?? [])])].sort(), text: own(r.text),
+    party: r.party, rule: r.rule, version: LIABILITY_RULES_VERSION, codes: [...new Set([...codes, ...(r.adds ?? [])])].sort(), text: own(r.rule, r.text),
     facts: Object.keys(r.when).map(fact => ({ fact, value: f[fact] })),
-    ...Object.fromEntries(Object.entries({ unknown, limits }).map(([k, list]) => [k, list.map(code => ({ code, text: own(LIABILITY_RULES.notes[code]) }))]))
+    ...Object.fromEntries(Object.entries({ unknown, limits }).map(([k, list]) => [k, list.map(code => ({ code, text: own(code, LIABILITY_RULES.notes[code]) }))]))
   });
   const decide = (f) => rules.find(r => Object.entries(r.when).every(([fact, values]) => values.includes(f[fact])));
   if (e?.found !== true || !isReadable(e)) {

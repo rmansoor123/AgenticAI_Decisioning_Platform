@@ -137,7 +137,7 @@ describe('the figures of the detector', () => {
     const out = text(DetectorFiguresBody, { evaluation: hijackEvaluation() });
     expect(out).toMatch(/Simulated purchases At the checkout Later assessment/);
     for (const { count, of } of [first.manipulatedNoticed, later.manipulatedNoticed, first.othersFlagged, later.othersFlagged]) expect(out).toContain(`${count} of ${of}`);
-    expect(out).toMatch(/Purchases not manipulated by a page: flagged/); expect(out).toMatch(/Payments and liability read the first assessment only/);
+    expect(out).toMatch(/Purchases not manipulated by a page: flagged/); expect(out).toMatch(/Payments reads the first assessment only, the one at the checkout; a dispute reads both/);
     expect(text(DetectorFiguresBody, { evaluation: { ...hijackEvaluation(), heldOut: { available: false, reason: 'not_run' } } })).not.toMatch(/Simulated purchases/);
   });
   it('are typed into no page', () => {

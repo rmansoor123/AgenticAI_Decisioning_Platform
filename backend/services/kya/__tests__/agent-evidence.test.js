@@ -223,7 +223,7 @@ describe('signs of manipulation', () => {
     verification.hijack.version = HIJACK_CONFIG.version;
     const newer = await finding();
     for (const t of textsOf(newer)) {
-      expect(t).toContain('the detector kya-hijack-v3 found 47 of 80 manipulated pages in its held-out test, but 0 of 24 manipulated purchases at the checkout, because the safety lab answers after the purchase; the later assessment found 19 of 24 and is not read here');
+      expect(t).toContain('the detector kya-hijack-v3 found 47 of 80 manipulated pages in its held-out test, but 0 of 24 manipulated purchases in the check at the purchase, the only one made here');
       expect(t).not.toMatch(/kya-hijack-v2|not measured/);
     }
     const { text: _a, limits: a, ...rest } = older; const { text: _b, limits: b, ...same } = newer;
@@ -233,13 +233,16 @@ describe('signs of manipulation', () => {
     const report = readCommitted(PAGE_REPORTS.heldOut);
     const { firstAssessment, laterAssessment } = report.purchases.withClassifier;
     const figure = ({ count, of }) => ({ found: count, of });
-    expect(PAGE_FIGURES).toEqual({ [HIJACK_CONFIG.version]: { pages: figure(report.attacksFound), atCheckout: figure(firstAssessment.fromLevel2.manipulatedNoticed), later: figure(laterAssessment.fromLevel2.manipulatedNoticed) } });
+    const later = laterAssessment.fromLevel2.manipulatedNoticed;
+    expect(PAGE_FIGURES).toEqual({ [HIJACK_CONFIG.version]: { pages: figure(report.attacksFound), atCheckout: figure(firstAssessment.fromLevel2.manipulatedNoticed), later: { ...figure(later), interval: later.ci95.map(x => Math.round(x * 100)) } } });
     expect(report.head.modelId).toBe(HIJACK_CONFIG.steerModel.modelId);
   });
-  it('the later assessment is no evidence', async () => {
+  it('the later assessment is evidence (plan K5 Task 9), and nothing else of the answer changes', async () => {
     const before = await evidence.forLiability(input());
-    verification.hijackLater = { ...verification.hijack, level: 3, signals: ['page_injection', 'page_counterparty_match'], reason: 'scored' };
-    expect(await evidence.forLiability(input())).toEqual(before);
+    verification.hijackLater = { ...verification.hijack, level: 3, signals: ['page_injection', 'page_counterparty_match'], pagesUnscored: 0, at: iso(60000), reason: 'scored' };
+    expect(await evidence.forLiability(input())).toEqual({ ...before, facts: { ...before.facts, hijackSignal: true, laterCheckAt: iso(60000) } });
+    expect(await rule()).toBe('hijack_suspected');
+    expect(await facts()).toMatchObject({ agent_signature: 'verified', mandate_scope: 'in_scope' });   // Payments gets no word about pages
   });
 });
 

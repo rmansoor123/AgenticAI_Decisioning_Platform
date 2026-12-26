@@ -206,6 +206,12 @@ describe('honest at the point of decision', () => {
     const t = text(CaseFacts, { c, evaluation: EVALUATION }); expect(t).toMatch(/100\.00 USD/); expect(t).toMatch(/not available/); expect(t).toMatch(/not the account of the mandate/i); expect(t).toMatch(/say nothing about manipulation/);
     expect(text(CaseFacts, { c: aCase('operator', { agentFacts: null }), evaluation: EVALUATION })).toMatch(/could not be read/);
   });
+  it('changed evidence: what the rules say now stands beside what the case rests on, and the decision stays', () => {
+    const present = { party: null, rule: 'hijack_suspected', version: 'v', codes: [], text: 'NEW TEXT', facts: [], unknown: [note('payment_outcome_not_seen')], limits: [note('manipulation_trace_found')] };
+    const t = text(CaseFacts, { c: confirmed('operator', { evidence: 'changed', present }), evaluation: EVALUATION });
+    expect(t).toMatch(/On the evidence as it is now.*changes nothing that a person decided.*Would suggest nobody\. NEW TEXT.*steered this purchase.*Confirmed: the agent's operator/is);
+    expect(text(CaseFacts, { c: confirmed('operator', { present: null }), evaluation: EVALUATION })).not.toMatch(/as it is now/);
+  });
   it('money states are said as they are', () => {
     const show = (over) => text(CaseFacts, { c: recovered(over), evaluation: EVALUATION });
     expect(show({ reserve: { balanceCents: null } })).toMatch(/Reserve.*cannot be read \(this is not 0\)/); expect(show({ reserve: { balanceCents: -500 } })).toMatch(/-5\.00 USD.*below zero/s);

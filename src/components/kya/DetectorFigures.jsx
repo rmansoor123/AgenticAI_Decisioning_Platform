@@ -24,7 +24,7 @@ function Purchases({ purchases: { first, later } }) {
           ))}
         </tbody>
       </table>
-      <p className="text-gray-400">Flagged means level 2 or 3. The page classifier usually answers after the purchase. Payments and liability read the first assessment only, the one at the checkout.</p>
+      <p className="text-gray-400">Flagged means level 2 or 3. The page classifier usually answers after the purchase. Payments reads the first assessment only, the one at the checkout; a dispute reads both.</p>
     </>
   )
 }

@@ -265,7 +265,7 @@ describe('no party without the facts it needs', () => {
     expect(wrong).toEqual([]);
     for (const party of LIABILITY_PARTIES.filter(p => p !== 'principal')) expect(named[party], party).toBeGreaterThan(0);
     expect(named.principal).toBe(0);   // U34
-    expect(LIABILITY_RULES.rules.filter(r => !fired.has(r.text)).map(r => r.rule)).toEqual([]);
+    expect(LIABILITY_RULES.rules.filter(r => ![...fired].some(t => t.startsWith(r.text))).map(r => r.rule)).toEqual([]);
     expect(LIABILITY_RULES.rules.map(r => r.rule)).toEqual([
       'evidence_missing', 'evidence_inconsistent', 'accepted_invalid', 'key_compromised', 'accepted_unverified', 'key_compromise_suspected', 'evidence_missing', 'evidence_missing', 'mandate_unverifiable',
       'outside_mandate', 'evidence_inconsistent', 'hijack_suspected', 'page_limit_reached', 'evidence_missing', 'evidence_inconsistent', 'evidence_inconsistent', 'authorised_purchase', 'evidence_missing'

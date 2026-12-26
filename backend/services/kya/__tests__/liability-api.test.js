@@ -115,6 +115,23 @@ describe('what is shown', () => {
     expect((await get(`/liability/${idOf(d)}`)).body.data).toMatchObject({ evidence: 'not_read', dispute: null });
     expect(w.writes()).toBe(writes);
   });
+  it('a later page check: an open case is suggested again, a decided one stays and shows the present answer beside it', async () => {
+    const AT = '2026-12-24T11:00:00.000Z'; const KEY = { ...OUTSIDE, codes: [], scope: 'in_scope', keyCompromise: 'confirmed', reservation: 'settled', compared: { ...OUTSIDE.compared, counterparty: 'same' }, hijackSignal: null, hijackGap: 'incomplete' };
+    const open = w.dispute(1); const decided = w.dispute(2); const found = { ...KEY, hijackSignal: true, hijackGap: null, laterCheckAt: AT };
+    for (const d of [open, decided]) w.facts[d.disputeId] = KEY;
+    await w.svc.sweep(); await w.confirm(decided); const { confirmed, proposal } = await w.row(decided);
+    const detail = async (d) => (await get(`/liability/${idOf(d)}`)).body.data;
+    expect(await detail(decided)).toMatchObject({ evidence: 'same', present: null });
+    for (const d of [open, decided]) w.facts[d.disputeId] = found;
+    expect((await detail(open)).present.limits.map(l => l.text).join()).toContain('Only the later check found them, on 2026-12-24 at 11:00 UTC');   // before the sweep reaches it
+    await w.svc.sweep();
+    expect(await w.row(open)).toMatchObject({ status: 'proposed', version: 2, proposal: { party: 'operator' } }); expect(await detail(open)).toMatchObject({ evidence: 'same', present: null });
+    expect(await w.row(decided)).toMatchObject({ status: 'confirmed', confirmed, proposal, attention: 'inputs_changed' });
+    const shown = await detail(decided);
+    expect(shown).toMatchObject({ evidence: 'changed', confirmedParty: 'operator', present: { party: 'operator', rule: 'key_compromised' } });
+    expect(shown.proposal.limits.map(l => l.code)).not.toContain('manipulation_trace_found'); expect(shown.present.limits.map(l => l.code)).toContain('manipulation_trace_found');
+    w.facts[decided.disputeId] = new Error('SECRET'); expect(await detail(decided)).toMatchObject({ evidence: 'not_read', present: null });
+  });
   it('a started recovery: whether its debit is in the ledger, null when that cannot be read, and the operator it is taken from', async () => {
     const detail = async (x) => (await get(`/liability/${idOf(x)}`)).body.data;
     const d = w.dispute(1); await w.svc.sweep(); await w.deposit(100); expect((await detail(d)).debitPosted).toBe(false); await w.confirm(d);
