@@ -71,6 +71,14 @@ Three providers via `LLM_PROVIDER` env var. All agents work without LLM via hard
 Ollama uses the OpenAI SDK via its OpenAI-compatible API at `http://localhost:11434/v1`.
 Native Ollama: ~1s per call (Apple Silicon). Docker Ollama: ~90s per call (CPU-only).
 
+**No OpenAI credit** (`backend/agents/core/llm-fallback.js`, `local-model-client.js`): the running gateway answers the same call with the local model (`LLM_LOCAL_MODEL`), goes there directly afterwards and tries OpenAI again with one call every `LLM_CREDIT_RECHECK_MINUTES`.
+- Out of credit is told by error code or status 402, never by 429 alone. Rate limits and refused keys never change the state.
+- Only `gateway/server.js` may call `enableLocalFallback()`. Evaluation, calibration, benchmark and red-team scripts never fall back: they stop. A test pins this.
+- New callers use `getLLMClient()`, or `createSafetyLlm()` for safety layers, never `new OpenAI(...)`. Record costs, caches and stored results under the model that answered (`result.model`, `response.localModel`).
+- An answer of the local model that is missing, cut off, incomplete or off the schema is "not available", never "safe". The layer status says `local model, not calibrated`.
+- Moderation: Llama Guard stands in only for the categories in `LLAMA_GUARD_FOR`. ID pictures: no local vision model, so `unavailable` (`local_no_vision`).
+- State: `llm` in `GET /api/health`. Design: `docs/superpowers/specs/2026-12-26-local-model-fallback-design.md`.
+
 ### Docker Services
 `docker compose up -d` defines 16 default services (incl. mailpit since ATO-3) and all 16 run on this Mac: triton's 24.01 image has an arm64 build and serves ONNX models on CPU (no NVIDIA GPU needed); since ATO-4 it publishes host ports 8010–8012, so it no longer clashes with the eval service on 8000. Ollama is not a default service: run it natively (`brew services start ollama`) or opt in with `docker compose --profile docker-ollama up -d ollama`.
 
