@@ -36,6 +36,7 @@ function freeze(value) {
 const ABOUT = {
   identity: ['documentNumber', bare], bank: ['routingNumber', bare], email: ['email', plain], fraud_lists: ['email', plain], ip: ['ipAddress', plain], address: ['address', plain],
 };
+const isBlank = (v) => v === undefined || v === null || v === '';
 const subjectsOf = (check, data) => (check === 'sanctions' ? [data?.name, data?.businessName] : [data?.[ABOUT[check]?.[0]]]);
 function isAbout(check, data, seller) {
   if (check === 'sanctions') {
@@ -44,7 +45,7 @@ function isAbout(check, data, seller) {
   }
   const [field, same] = ABOUT[check] ?? [];
   const value = data?.[field];
-  return value === undefined || value === null || value === '' || (same(value) !== null && same(value) === same(seller[field]));
+  return isBlank(value) || (same(value) !== null && same(value) === same(seller[field]));
 }
 
 /** In enforce mode the safety hooks put a reference in the place of every longer text of a tool result. */
@@ -57,6 +58,22 @@ function readable(data, resolveRefs) {
 const personOf = (seller) => [seller.name, seller.accountHolderName].find(isText) ?? null;
 /** The onboarding forms call it businessRegistrationNumber, the tools registrationNumber. */
 const registerNumberOf = (seller) => asText(seller.businessRegistrationNumber) ?? asText(seller.registrationNumber);
+
+/** What the seller has to state for a check; a value of blanks and dashes is none. */
+const NEEDS = {
+  identity: s => [s.documentNumber], bank: s => [s.routingNumber, s.accountNumber], business: s => [registerNumberOf(s), s.country, s.businessName], address: s => [s.address, s.country],
+  fraud_lists: s => [s.email], email: s => [s.email], ip: s => [s.ipAddress], credit: s => [s.businessName, s.taxId],
+};
+const isStated = (v) => bare(v) !== null || (typeof v === 'object' && v !== null);
+/** The adapter sees one call only and says "not provided" when the call lacked a value. A model picks the parameters of a call, so a value
+ *  that the seller stated may be missing there: then the check was not made with the seller's data. An answer that does not say whom it is
+ *  about confirms nothing either; what speaks against the seller stays, for a person to look at. */
+function ofSeller(check, data, result, seller) {
+  const lacking = result.outcome === 'unknown' && result.reason === 'not_provided';
+  const aboutNobody = result.outcome === 'confirmed' && Object.hasOwn(ABOUT, check) && subjectsOf(check, data).every(isBlank);
+  if (!lacking && !aboutNobody) return result;
+  return NEEDS[check](seller).every(isStated) ? unknownResult(check, 'not_run') : lacking ? result : unknownResult(check, 'not_provided');
+}
 
 /** What the seller stated: listed, never a confirmation. isCompany is a claim too: only a stated sole trader is none. */
 function claimsOf(seller) {
@@ -78,6 +95,8 @@ async function sanctionsOf(found, seller, context, screenPerson, limitMs, noEvid
   const results = [await screenedPerson(seller, context, screenPerson, limitMs)];
   let businessScreened = false;
   for (const { data, result } of found) {
+    // a call without any name screened nobody
+    if (result.outcome === 'unknown' && data && !subjectsOf('sanctions', data).some(isText)) continue;
     const business = bare(seller.businessName);
     if (['confirmed/not_listed', 'unknown/not_provided'].includes(`${result.outcome}/${result.reason}`)) businessScreened ||= business !== null && [bare(data?.businessName), bare(data?.name)].includes(business);
     else results.push(result);
@@ -152,7 +171,11 @@ export async function assessSeller({ sellerData, evidence, screenPerson, findDup
     if (!check) continue;
     const data = readable(item.data, resolveRefs);
     // a call without data (denied, withheld, failed) is about nobody in particular and counts as unavailable
-    if (isAbout(check, data, seller)) found[check].push({ data, result: fromToolResult(check, { success: item.success, data, error: item.error, provenance: item.provenance }, context) });
+    if (isAbout(check, data, seller)) {
+      const result = fromToolResult(check, { success: item.success, data, error: item.error, provenance: item.provenance }, context);
+      // sanctions: sanctionsOf decides by the names of the seller
+      found[check].push({ data, result: check === 'sanctions' ? result : ofSeller(check, data, result, seller) });
+    }
     // an expired reference: there was an answer, but about whom is not known any more
     else if (subjectsOf(check, data).some(v => REFERENCE.test(asText(v) ?? ''))) found[check].push({ data, result: unknownResult(check, 'unavailable') });
   }

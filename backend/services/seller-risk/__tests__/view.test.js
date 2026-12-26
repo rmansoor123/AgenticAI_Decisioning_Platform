@@ -158,6 +158,13 @@ describe('genuine rows are always readable', () => {
     expect([...actions].sort()).toEqual(['APPROVE', 'REVIEW']);
   });
 
+  it('from before: "not provided" for a bank check whose call lacked the numbers', () => {
+    const checks = [...CHECKS.filter(c => c !== 'bank').map(c => unknownResult(c, 'not_run')), unknownResult('bank', 'not_provided', { source: 'aba-checksum', checkedAt: AT })];
+    const { required: _required, ...decision } = honestDecision({ checks, isCompany: true });
+    const honest = readBack({ ...decision, at: AT, claims: { kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true }, checks, duplicates: { status: 'done', count: 0, weakCount: 0, more: false, sellers: [] } });
+    expect(honest.missing).toContainEqual({ check: 'bank', reason: 'not_provided' });
+  });
+
   it('two results for one check: the worse one decided', () => {
     const checks = [...CHECKS.map(c => unknownResult(c, 'not_run')), unknownResult('bank', 'unavailable'), unknownResult('bank', 'format_only', { source: 'aba-checksum' })];
     const { required: _required, ...decision } = honestDecision({ checks, isCompany: true });

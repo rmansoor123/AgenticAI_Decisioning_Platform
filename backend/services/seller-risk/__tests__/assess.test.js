@@ -103,6 +103,67 @@ describe('the register number', () => {
   });
 });
 
+describe('"not provided" is said of the seller, never of a call that left something out', () => {
+  const only = async (source, tool, sellerData = SELLER) => assess({ sellerData, evidence: [ev(source, await tool)] });
+  const bank = (params, over) => only('verify_bank_account', verifyBankAccountFree({ country: 'US', accountHolderName: SELLER.accountHolderName, ...params }), { ...SELLER, ...over });
+  const { routingNumber, accountNumber } = SELLER;
+  it('bank: numbers that the seller stated and the call lacks', async () => {
+    for (const params of [{}, { routingNumber }, { accountNumber }, { routingNumber: '', accountNumber: '' }]) {
+      const a = await bank(params);
+      expect(of(a, 'bank')).toEqual(['unknown/not_run']);
+      expect(a.missing).toContainEqual({ check: 'bank', reason: 'not_run' });
+      // a check that was not made with the seller's data names no source and no time
+      expect(a.checks.find(c => c.check === 'bank')).toMatchObject({ source: null, checkedAt: null });
+      expect(JSON.stringify(a)).not.toMatch(/021000021|12345678|1234/);
+    }
+  });
+  it('bank: a number that the seller did not state is not provided, whatever the call lacks', async () => {
+    for (const over of [{ routingNumber: undefined }, { accountNumber: '' }, { routingNumber: ' - ' }, { routingNumber: null, accountNumber: null }]) expect(of(await bank({}, over), 'bank')).toEqual(['unknown/not_provided']);
+    expect(of(await bank({ routingNumber }, { accountNumber: undefined }), 'bank')).toEqual(['unknown/not_provided']);
+  });
+  it('bank: the shortened account number of the answer is not a missing one', async () => {
+    const answer = await verifyBankAccountFree({ routingNumber, accountNumber, country: 'US' });
+    expect(answer.data.accountNumber).toBe('1234****');
+    expect(of(await only('verify_bank_account', answer), 'bank')).toEqual(['unknown/format_only']);
+    expect(of(await only('verify_bank_account', verifyBankAccountFree({ routingNumber: '021000022', accountNumber, country: 'US' }), { ...SELLER, routingNumber: '021000022' }), 'bank')).toEqual(['contradicted/malformed']);
+  });
+  it('identity: the document number', async () => {
+    const call = verifyIdentityDeterministic({ documentType: 'PASSPORT', country: 'US' });
+    expect(of(await only('verify_identity', call), 'identity')).toEqual(['unknown/not_run']);
+    expect(of(await only('verify_identity', call, { ...SELLER, documentNumber: '' }), 'identity')).toEqual(['unknown/not_provided']);
+  });
+  it('an error that something is required', async () => {
+    const FIELD = { verify_email: ['email', 'email'], check_ip_reputation: ['ip', 'ipAddress'], check_fraud_databases: ['fraud_lists', 'email'], verify_address: ['address', 'address'], verify_identity: ['identity', 'documentNumber'], verify_business: ['business', 'registrationNumber'] };
+    for (const [source, [check, field]] of Object.entries(FIELD)) {
+      const evidence = [{ source, success: false, error: 'It is required' }];
+      expect([check, of(await assess({ evidence }), check)]).toEqual([check, ['unknown/not_run']]);
+      expect([check, of(await assess({ evidence, sellerData: { ...SELLER, [field]: undefined } }), check)]).toEqual([check, ['unknown/not_provided']]);
+    }
+  });
+  it('business and address: the country and the number are read from the seller', async () => {
+    for (const over of [{ country: '' }, { registrationNumber: undefined }]) expect(of(await assess({ evidence: [register()], sellerData: { ...SELLER, ...over } }), 'business')).toEqual(['unknown/not_provided']);
+    const place = { source: 'verify_address', success: true, data: { address: SELLER.address, source: 'nominatim', verifiedAt: AT }, provenance: { asAnswered: { country: 'gb', road: 'x', houseNumber: '1', type: 'house' } } };
+    expect(of(await assess({ evidence: [place], sellerData: { ...SELLER, country: undefined } }), 'address')).toEqual(['unknown/not_provided']);
+  });
+  it('sanctions: a call without the names leaves the business not run, and the person is screened here', async () => {
+    const call = [await screened({ businessName: undefined })];
+    expect(of(await assess({ evidence: call }), 'sanctions')).toEqual(['confirmed/not_listed', 'unknown/not_run']);
+    expect(of(await assess({ evidence: call, sellerData: { ...SELLER, businessName: '' } }), 'sanctions')).toEqual(['confirmed/not_listed', 'unknown/not_provided']);
+    expect(of(await assess({ evidence: call, sellerData: { ...SELLER, accountHolderName: undefined } }), 'sanctions')).toEqual(['unknown/not_provided', 'unknown/not_run']);
+  });
+  it('an answer that does not say whom it is about confirms nothing, and keeps what speaks against', async () => {
+    const mail = (disposable) => [{ source: 'verify_email', success: true, data: { source: 'emailrep', verifiedAt: AT }, provenance: { asAnswered: { deliverable: true, disposable, suspicious: false, reputation: 'high' } } }];
+    expect(of(await assess({ evidence: mail(false) }), 'email')).toEqual(['unknown/not_run']);
+    expect(of(await assess({ evidence: mail(false), sellerData: { ...SELLER, email: undefined } }), 'email')).toEqual(['unknown/not_provided']);
+    expect(of(await assess({ evidence: mail(true) }), 'email')).toEqual(['contradicted/disposable']);
+  });
+  it('a repeated call without the data does not disappear behind a good one', async () => {
+    const bad = { source: 'verify_email', success: false, error: 'Email is required' };
+    const good = { source: 'verify_email', success: true, data: { email: SELLER.email, source: 'emailrep', verifiedAt: AT }, provenance: { asAnswered: { deliverable: true, disposable: false, suspicious: false, reputation: 'high' } } };
+    expect(of(await assess({ evidence: [good, bad] }), 'email')).toEqual(['confirmed/deliverable', 'unknown/not_run']);
+  });
+});
+
 describe('a run that failed', () => {
   const failed = (evidence, over = {}) => assess({ ...runOf({ error: 'llm down', actions: [{}], result: { success: false, error: 'llm down', ...(evidence && { evidence }) } }), ...over });
   it('checks without evidence are unavailable, never "not run"', async () => {

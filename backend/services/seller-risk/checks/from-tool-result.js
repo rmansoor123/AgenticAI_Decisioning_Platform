@@ -1,7 +1,8 @@
 // backend/services/seller-risk/checks/from-tool-result.js — turns a result of the present onboarding tools into a check result
 // (plan S1 Task 1). Pure. A source confirms only through a reader below, for its own check; everything else is unknown. The tools fill
 // gaps with friendly values or with the seller's own input, so a reader uses the `provenance` beside `data`: what the provider itself
-// returned, null for what it left out. Risk scores that mix in the country or a made-up list are not read.
+// returned, null for what it left out. `not_provided` here means that the call lacked a value; assess.js knows whether the seller stated it.
+// Risk scores that mix in the country or a made-up list are not read.
 import { isIsoTs } from '../../../agents/core/account-security/fields.js';
 import { toPlainLatin } from '../../../agents/tools/free-apis.js';
 import { CHECKS, checkResult, unknownResult } from './result.js';
