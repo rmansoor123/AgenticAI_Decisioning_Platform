@@ -5,6 +5,8 @@
 //   everywhere    case (only where it can be undone: "ß" and "ı" stay), composed or decomposed accents, full-width characters, digits of
 //                 other scripts, invisible characters. Accents stay: "Café" is not "Cafe".
 //   numbers       spaces and the signs - . , / \ _ : # ( ) ' — they only group digits. Kept: leading zeros, labels ("TAX-"), look-alikes (O and 0).
+//   tax id and    from 8 characters in every country, so that a returning seller cannot hide by stating another one; the numbers of two
+//   document      countries may clash there, which is possible but rare. Shorter ones count within the stated country only.
 //   register      number within its country, because registers count from 1 everywhere; a German HRB number needs its court.
 //   bank account  code and number together. A valid IBAN holds both, so the code beside it does not count. An IBAN and the same account in
 //                 national form are NOT recognised as equal.
@@ -18,6 +20,7 @@
 //   business name signs between words, dots and apostrophes, "&" = "and", Ltd = Limited, Inc, Corp, Co at the end. Ltd and Inc differ.
 import { isIP, BlockList } from 'net';
 import { domainToASCII } from 'url';
+import { SIMULATED_SCAN } from '../../business/seller-onboarding/simulated-scan.js';
 import { isReference } from '../../../agents/tools/person-name.js';
 
 export const KINDS = Object.freeze({
@@ -77,9 +80,15 @@ function numberOf(value, { min, max, digits, isTest = isTestNumber }) {
   if (figures.length < digits || isTest(figures) || bare.includes('XXX') || STARTS_PLACEHOLDER.test(bare) || PUBLISHED.has(bare)) return null;
   return bare;
 }
-const taxIdOf = (value) => numberOf(value, { min: 8, max: 30, digits: 4 });
+const LONG_NUMBER = 8;
+/** A short number is given out in many countries, so it counts within the stated one; without a country it is none. */
+function scoped(number, country) {
+  if (number === null || number.length >= LONG_NUMBER) return number;
+  return country === null ? null : `${country}|${number}`;
+}
+const taxIdOf = (value, country) => scoped(numberOf(value, { min: 6, max: 30, digits: 4 }), country);
 /** German documents may hold few digits; Canadian ones have six characters in the catalog. */
-const documentOf = (value) => numberOf(value, { min: 6, max: 30, digits: 1 });
+const documentOf = (value, country) => scoped(numberOf(value, { min: 6, max: 30, digits: 1 }), country);
 
 function registerOf(value, country) {
   const number = numberOf(value, { min: 6, max: 40, digits: 4 });
@@ -174,8 +183,12 @@ function phoneOf(value, country) {
 // ---- address ----
 const MAX_ADDRESS = 300;
 const STREET_WORDS = new Map(Object.entries({ ST: 'STREET', RD: 'ROAD', AVE: 'AVENUE', BLVD: 'BOULEVARD', LN: 'LANE', DR: 'DRIVE' }));
-/** The examples in the forms, and the one address that the simulated ID scan (id-verification.js) reads from every card. */
-const EXAMPLE_ADDRESSES = new Set(['123 MAIN STREET', '123 MAIN STREET CITY STATE', '123 MAIN STREET CITY STATE ZIP', '123 MAIN STREET NEW YORK NY 10001']);
+/** A tidy address without its signs. */
+function placeOf(text) {
+  return text.replace(/['’‘`´]/g, '').replace(/(?<=\d) ?(\p{Pd}|\/) ?(?=\d)/gu, (_, sign) => (sign === '/' ? '/' : '-'))
+    .replace(/(?<!\d)\p{P}|\p{P}(?!\d)|[^\P{P}\-/.]/gu, ' ').split(' ').filter(w => w !== '').map(w => STREET_WORDS.get(w) ?? w).join(' ');
+}
+const EXAMPLE_ADDRESSES = new Set(['123 Main St', '123 Main St, City, State', '123 Main St, City, State, ZIP', SIMULATED_SCAN.address].map(a => placeOf(tidy(a, MAX_ADDRESS))));   // of the forms, and of the simulated ID scan
 const ADDRESS_PARTS = [['street', 'street1', 'line1', 'addressLine1'], ['street2', 'line2', 'addressLine2'], ['city', 'town'], ['state', 'region', 'province', 'county'], ['zip', 'zipCode', 'postalCode', 'postcode']];
 const PART_NAMES = new Set(ADDRESS_PARTS.flat());
 const NOT_IN_TEXT = new Set(['country', 'countryCode', 'type', 'label', 'lat', 'lng', 'latitude', 'longitude']);
@@ -198,8 +211,7 @@ function addressOf(value, sellerCountry) {
   const country = (isParts ? countryOf(own(value, 'country')) : null) ?? sellerCountry;
   const text = tidy(isParts ? addressText(value) : value, MAX_ADDRESS);
   if (text === null || MASK.test(text)) return null;
-  const words = text.replace(/['’‘`´]/g, '').replace(/(?<=\d) ?(\p{Pd}|\/) ?(?=\d)/gu, (_, sign) => (sign === '/' ? '/' : '-'))
-    .replace(/(?<!\d)\p{P}|\p{P}(?!\d)|[^\P{P}\-/.]/gu, ' ').split(' ').filter(w => w !== '').map(w => STREET_WORDS.get(w) ?? w).join(' ');
+  const words = placeOf(text);
   const named = (COUNTRY_NAMES[country] ?? [country]).find(n => words.endsWith(` ${n}`));
   const place = named ? words.slice(0, -named.length - 1) : words;
   const isLatin = !/[^\p{Script=Latin}\P{L}]/u.test(place);   // other scripts write no spaces
@@ -249,30 +261,23 @@ function businessNameOf(value) {
   return count(name, /[\p{L}\p{N}]/gu) < 3 || NO_NAMES.has(name) || (/^[\d ]+$/.test(name) && isTestNumber(name.replaceAll(' ', ''))) ? null : name;
 }
 
-/** What an ID scan read. The present scan is simulated, and the form copies its result into empty fields (so does the route). */
-const scansOf = (seller) => [own(seller, 'idVerification'), own(seller, '_idVerification'), seller].map(v => own(v, 'extractedData'));
-
 /**
  * The comparable details of a seller. READABLE VALUES: for fingerprint.js only; never store, log or return them.
- * Statements like kycVerified are not looked at. A document number or address equal to that of a scan is left out, wherever it stands.
+ * Claims like kycVerified and the ID scan of the request (idVerification) are not looked at: they neither add nor switch off anything.
  * @returns {{ kind: string, value: string }[]} in the order of KINDS, without duplicates
  */
 export function detailsOf(seller) {
   if (seller === null || typeof seller !== 'object' || Array.isArray(seller)) return [];
   const get = (field) => own(seller, field);
   const country = countryOf(get('country'));
-  const typed = (field, normalise) => {
-    const value = normalise(get(field));
-    return value !== null && scansOf(seller).some(s => normalise(own(s, field)) === value) ? null : value;
-  };
   const found = {
-    taxId: [taxIdOf(get('taxId'))],
+    taxId: [taxIdOf(get('taxId'), country)],
     bankAccount: [bankAccountOf(get('routingNumber'), get('accountNumber'))],
-    document: [typed('documentNumber', documentOf)],
+    document: [documentOf(get('documentNumber'), country)],
     register: ['businessRegistrationNumber', 'registrationNumber'].map(f => registerOf(get(f), country)),
     email: [emailOf(get('email'))],
     phone: [phoneOf(get('phone'), country)],
-    address: [typed('address', v => addressOf(v, country))],
+    address: [addressOf(get('address'), country)],
     website: [websiteOf(get('website'))],
     ip: [ipOf(get('ipAddress'))],
     businessName: [businessNameOf(get('businessName'))],

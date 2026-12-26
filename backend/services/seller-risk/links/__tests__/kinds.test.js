@@ -1,6 +1,9 @@
 // seller plan S2 Task 1: which details are compared and when two spellings are the same value.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { KINDS, detailsOf } from '../kinds.js';
+import { SIMULATED_SCAN } from '../../../business/seller-onboarding/simulated-scan.js';
+import { verifyIdWorkflow } from '../../../business/seller-onboarding/id-verification.js';
+import { COUNTRIES } from '../../simulator/catalog.js';
 import { planSellers } from '../../simulator/plan.js';
 
 const valuesOf = (seller, kind) => detailsOf(seller).filter(d => d.kind === kind).map(d => d.value);
@@ -50,7 +53,7 @@ describe('numbers', () => {
       '9482', '9', '9'.repeat(5) + '1'.repeat(80), '\ud8009483720', '94837\u000020', '$U-0a1b2c3d', 'x $U-0a1b2c3d', 94837201, 948372n, true, null, undefined, [], ['94837201'], {}, { value: '94837201' }, Symbol('x'), () => '94837201', NaN];
     for (const field of ['taxId', 'documentNumber', 'registrationNumber']) for (const v of bad) expect([field, detailsOf({ country: 'US', [field]: v })]).toEqual([field, []]);
     for (const v of bad) nothing('bankAccount', { routingNumber: '021000021', accountNumber: v }, { routingNumber: v, accountNumber: '4837201955' });
-    nothing('taxId', ...as('taxId', 'XAXX010101000', 'TAX-001', '948372'));
+    nothing('taxId', ...as('taxId', 'XAXX010101000', 'TAX-001', '948372'));   // the last is short and has no country
   });
 });
 
@@ -128,18 +131,60 @@ describe('weak details', () => {
   });
 });
 
-describe('what came from a scan', () => {
-  const scan = { extractedData: { documentNumber: 'DL7KQ2M9XA', address: '700 Commerce St, Austin, TX 73301' } };
-  it('is not taken, also when the form filled it in', () => {
-    for (const from of [{ idVerification: scan }, { _idVerification: scan }, scan]) {
-      expect(detailsOf(from)).toEqual([]);
-      expect(detailsOf({ ...from, country: 'US', documentNumber: 'dl7kq2m9xa', address: '700 Commerce Street, Austin TX 73301' })).toEqual([]);
+describe('an ID scan in the request', () => {
+  const typed = { country: 'US', documentNumber: 'DL7KQ2M9XA', address: '700 Commerce St, Austin, TX 73301', taxId: '948372019' };
+  const extractedData = { ...typed };
+  it('switches nothing off and adds nothing', () => {
+    const plain = detailsOf(typed);
+    expect(plain.map(d => d.kind)).toEqual(['taxId', 'document', 'address']);
+    for (const scan of [{ extractedData }, { extractedData: { documentNumber: 'X94837201' } }, { isValid: true }, null, 'x', []]) {
+      for (const from of [{ idVerification: scan }, { _idVerification: scan }, { extractedData }, { kycVerified: true, _preQualified: true, idVerification: scan }]) {
+        expect(detailsOf({ ...typed, ...from })).toEqual(plain);
+        expect(detailsOf(from)).toEqual([]);
+      }
     }
   });
-  it('leaves what was typed, and cannot hide another kind', () => {
-    const s = { idVerification: { extractedData: { ...scan.extractedData, taxId: '948372019' } }, country: 'US', documentNumber: 'P94837201', taxId: '948372019' };
-    expect(detailsOf(s).map(d => d.kind)).toEqual(['taxId', 'document']);
-    for (const odd of [null, 'x', 5, [], { extractedData: null }, { extractedData: 'x' }, { extractedData: { documentNumber: {} } }]) expect(detailsOf({ documentNumber: 'P94837201', idVerification: odd })).toHaveLength(1);
+  it('the address that the simulated scan reads from every card is none, in any spelling and country', () => {
+    const { address } = SIMULATED_SCAN;
+    nothing('address', { address }, { address, country: 'US' }, { address, country: 'DE' }, { address: `${address.toUpperCase()}, USA`, country: 'US' }, { address: address.replace('Street', 'St.') },
+      { address: { street: '123 Main St', city: 'New York', state: 'NY', zip: '10001', country: 'US' } });
+    expect(valuesOf({ address: address.replace('123', '125'), country: 'US' }, 'address')).toHaveLength(1);
+  });
+  it('the simulated scan uses that constant', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = verifyIdWorkflow('selfie', 'card');
+      await vi.runAllTimersAsync();
+      expect((await run).assessment.extractedData.address).toBe(SIMULATED_SCAN.address);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('short document and tax numbers', () => {
+  const fill = (format) => { let n = 0; return format.replace(/[#@]/g, c => (c === '@' ? 'KRWHV'[n++ % 5] : '4837201956'[n++ % 10])); };
+  it('all document formats of the twelve countries: under 8 characters within the country, from 8 without it', () => {
+    const short = [];
+    for (const { code, documents } of COUNTRIES) for (const [type, format] of Object.entries(documents)) {
+      const documentNumber = fill(format);
+      const length = documentNumber.replace(/[^A-Z0-9]/g, '').length;
+      const other = code === 'US' ? 'FR' : 'US';
+      if (length < 8) {
+        short.push(`${code} ${type}`);
+        different('document', { country: code, documentNumber }, { country: other, documentNumber });
+        nothing('document', { documentNumber }, { country: 'Atlantis', documentNumber });
+      } else same('document', { country: code, documentNumber }, { country: other, documentNumber }, { documentNumber });
+    }
+    expect(COUNTRIES).toHaveLength(12);
+    expect(short).toEqual(['CA NATIONAL_ID']);
+  });
+  it('the limit is 8 characters without separators, for both kinds', () => {
+    for (const [kind, field] of [['taxId', 'taxId'], ['document', 'documentNumber']]) {
+      same(kind, { country: 'UK', [field]: '483-72-01' }, { country: 'GB', [field]: '4837201' });
+      different(kind, { country: 'UK', [field]: '483-72-01' }, { country: 'AU', [field]: '483-72-01' });
+      nothing(kind, { [field]: '483-72-01' }, { country: 'UK', [field]: '48372' });
+      same(kind, { country: 'UK', [field]: '483-72-019' }, { country: 'AU', [field]: '48372019' }, { [field]: '48372019' });
+    }
+    for (const { code } of COUNTRIES) same('taxId', { country: code, taxId: 'TAX-00-4837201' }, { taxId: 'TAX-00-4837201' });
   });
 });
 

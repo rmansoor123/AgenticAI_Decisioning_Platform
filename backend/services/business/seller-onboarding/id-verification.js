@@ -4,6 +4,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { SIMULATED_SCAN } from './simulated-scan.js';
 
 /**
  * Simulate OCR extraction from ID image
@@ -27,7 +28,7 @@ async function extractIdInformation(_idImageData) {
     dateOfBirth: '1990-01-15',
     expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000 * 5).toISOString().split('T')[0], // 5 years from now
     issueDate: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000 * 2).toISOString().split('T')[0], // 2 years ago
-    address: '123 Main Street, New York, NY 10001',
+    address: SIMULATED_SCAN.address,
     country: 'US',
     state: 'NY',
     zipCode: '10001',
