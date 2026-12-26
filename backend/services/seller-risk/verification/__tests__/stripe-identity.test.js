@@ -56,7 +56,8 @@ describe('fetchResult', () => {
     expect(await read(verified('Ann', 'Invented'), { personName: 'Invented Ann LLC' })).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
   });
   it('a surname that looks like a legal form still confirms', async () => {
-    expect(await read(verified('Ann', 'Co'), { personName: 'Ann Co', businessName: 'Invented Crates Ltd' })).toMatchObject({ outcome: 'confirmed' });
+    for (const surname of ['Co', 'Sas', 'Spa']) expect(await read(verified('Ann', surname), { personName: `Ann ${surname}`, businessName: 'Invented Crates Ltd' })).toMatchObject({ outcome: 'confirmed' });
+    for (const personName of ['Invented Crates SAS', 'Invented Crates S.p.A.']) expect(await read(verified('Ann', 'Fictional'), { personName })).toMatchObject({ outcome: 'unknown', reason: 'not_provided' });
   });
   it('a person beside a company is still compared', async () => {
     expect(await read(verified('Berta', 'Fictional'), { personName: 'Ann Invented', businessName: 'Invented Crates Ltd' })).toMatchObject({ outcome: 'contradicted', reason: 'mismatch' });

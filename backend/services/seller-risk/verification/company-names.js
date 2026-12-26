@@ -4,9 +4,9 @@ import { namesPerson } from '../../../agents/tools/person-name.js';
 import { wordsOf } from './names.js';
 
 /** No person is called so. */
-const FORMS = new Set(['ltd', 'limited', 'llc', 'inc', 'incorporated', 'corp', 'corporation', 'plc', 'llp', 'gmbh', 'ohg', 'sarl', 'sas', 'srl', 'spa', 'bv', 'aps', 'pty', 'pte', 'pvt', 'ltda', 'eirl', 'sprl', 'kft', 'sro', 'ooo']);
-/** Surnames too ("Ann Co", "Ann Sa"): at the end they make it a company only when the document does not say otherwise. */
-const ALSO_NAMES = new Set(['co', 'company', 'sa', 'ag', 'kg', 'ug', 'ab', 'as', 'nv', 'oy', 'lp', 'se', 'rl', 'cv', 'spol']);
+const FORMS = new Set(['ltd', 'limited', 'llc', 'inc', 'incorporated', 'corp', 'corporation', 'plc', 'llp', 'gmbh', 'ohg', 'sarl', 'srl', 'bv', 'aps', 'pty', 'pte', 'pvt', 'ltda', 'eirl', 'sprl', 'kft', 'sro', 'ooo']);
+/** Surnames too ("Ann Co", "Ann Sas"): at the end they make it a company only when the document does not say otherwise. */
+const ALSO_NAMES = new Set(['co', 'company', 'sa', 'ag', 'kg', 'ug', 'ab', 'as', 'nv', 'oy', 'lp', 'se', 'rl', 'cv', 'spol', 'sas', 'spa']);
 
 const isForm = (w) => FORMS.has(w) || ALSO_NAMES.has(w);
 export const hasLegalForm = (name) => typeof name === 'string' && wordsOf(name).some(w => FORMS.has(w));

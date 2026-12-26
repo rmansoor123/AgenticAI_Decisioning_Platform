@@ -41,3 +41,12 @@ it('the direction does not turn a doubt into a finding', () => {
   expect(same('Ana Garcia Lopez', doc('Ana', 'Garcia'))).not.toBe(false);
   expect(same('Ann Lee Miller', doc('Ann', 'Lee'))).not.toBe(false);
 });
+
+// short forms that share no letter at the beginning; both directions
+it.each([
+  ['Trish', 'Patricia'], ['Patty', 'Patricia'], ['Trisha', 'Patricia'], ['Becky', 'Rebecca'], ['Betsy', 'Elizabeth'], ['Lizzie', 'Elizabeth'], ['Buffy', 'Elizabeth'], ['Nora', 'Eleanor'], ['Nell', 'Eleanor'], ['Wendy', 'Gwendolyn'],
+  ['Tilly', 'Matilda'], ['Zeke', 'Ezekiel'], ['Toni', 'Antoinette'], ['Gus', 'Constantine'], ['Beto', 'Roberto'], ['Beto', 'Alberto'], ['Beto', 'Humberto'], ['Memo', 'Guillermo'], ['Lenny', 'Leonard'], ['Pip', 'Philip'],
+  ['Klaus', 'Nikolaus'], ['Cuca', 'Refugio'], ['Tono', 'Antonio'], ['Nettie', 'Annette'], ['Dean', 'Konstantinos'], ['Zhora', 'Georgy'], ['Yegor', 'Georgy'],
+])('%s and %s cannot be told apart', (a, b) => {
+  expect([same(`${a} Smith`, doc(b, 'Smith')), same(`${b} Smith`, doc(a, 'Smith'))]).toEqual([null, null]);
+});
