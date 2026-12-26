@@ -32,7 +32,7 @@ describe('the development sellers', () => {
   beforeAll(async () => { now = await digestOf(); }, 120_000);
   it('get the same findings, points and priorities as at the measured commit; a change here needs a v2 with new seeds', () => {
     const { rows, withoutPresentScore } = LATER.digest;
-    expect(withoutPresentScore).toMatch(/^[0-9a-f]{64}$/);
+    expect(withoutPresentScore).toBe('57a098fd55f987e979b28c622f27fb6eb711b32955e40a6860b6052b2539796f');   // of d707133; another value needs a v2
     expect([now.rows, now.withoutPresentScore]).toEqual([rows, withoutPresentScore]);
   });
   it('get the present scores of the last listed change', () => {
