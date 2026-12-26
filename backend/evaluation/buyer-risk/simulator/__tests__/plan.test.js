@@ -215,7 +215,7 @@ describe('what each group is about', () => {
     const addresses = (w, group) => [...inGroup(w, group)].map(id => new Set(w.tables.pay_checkouts.filter(r => r.data.buyerId === id).map(r => r.data.billingHash)).size);
     expect(share(all(w => addresses(w, 'moved_house')).filter(n => n > 0), n => n === 2)).toBeGreaterThan(0.6);
     expect(Math.max(...all(w => addresses(w, 'ordinary')))).toBe(1);
-    for (const id of inGroup(first, 'new_large_first')) expect(byId(first.tables.transactions.filter(r => r.data.buyerId === id).slice(0, 1), 'buyerId').get(id).amount).toBeGreaterThanOrEqual(700);
+    for (const id of inGroup(first, 'new_large_first')) expect(byId(first.tables.transactions.filter(r => r.data.buyerId === id && first.truth.orders.some(o => o.transactionId === r.transaction_id && o.by === 'buyer')).slice(0, 1), 'buyerId').get(id).amount).toBeGreaterThanOrEqual(700);
   });
 });
 
