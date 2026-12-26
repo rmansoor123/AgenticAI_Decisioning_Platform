@@ -1,5 +1,6 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
+import { withoutLinkAssessment } from '../../../shared/common/seller-view.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -188,7 +189,7 @@ router.post('/playground', async (req, res) => {
       result = {
         entity: 'seller',
         entityId,
-        profile: seller?.data,
+        profile: withoutLinkAssessment(seller?.data),
         aggregations: {
           totalTransactions: transactions.length,
           totalAmount: transactions.reduce((sum, t) => sum + t.amount, 0),
@@ -209,7 +210,7 @@ router.post('/playground', async (req, res) => {
           entity: 'transaction',
           entityId,
           transaction: transaction.data,
-          seller: seller?.data,
+          seller: withoutLinkAssessment(seller?.data),
           riskAnalysis: transaction.data.mlScores
         };
       }
@@ -272,8 +273,8 @@ router.get('/metrics/:entity', async (req, res) => {
   }
 });
 
-// Helper function to execute simplified queries
-async function executeQuery(sql, sources, limit) {
+// Helper function to execute simplified queries (exported for its test: POST /query does not await it, so its answer carries no rows)
+export async function executeQuery(sql, sources, limit) {
   // Very simplified SQL parsing - in production would use a proper parser
   const sqlLower = (sql || '').toLowerCase();
 
@@ -282,7 +283,7 @@ async function executeQuery(sql, sources, limit) {
   if (sqlLower.includes('from transactions') || sqlLower.includes('from transaction')) {
     results = (await db_ops.getAll('transactions', limit, 0)).map(t => t.data);
   } else if (sqlLower.includes('from sellers') || sqlLower.includes('from seller')) {
-    results = (await db_ops.getAll('sellers', limit, 0)).map(s => s.data);
+    results = (await db_ops.getAll('sellers', limit, 0)).map(s => withoutLinkAssessment(s.data)); // before the WHERE below, so it cannot ask for it
   } else if (sqlLower.includes('from payouts') || sqlLower.includes('from payout')) {
     results = (await db_ops.getAll('payouts', limit, 0)).map(p => p.data);
   } else if (sqlLower.includes('from listings') || sqlLower.includes('from listing')) {

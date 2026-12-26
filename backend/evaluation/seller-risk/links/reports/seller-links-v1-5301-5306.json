@@ -1,0 +1,3036 @@
+{
+  "version": "seller-links-v1",
+  "kind": "development",
+  "seeds": [
+    5301,
+    5302,
+    5303,
+    5304,
+    5305,
+    5306
+  ],
+  "sellersPerSeed": 450,
+  "commit": "2074c46457fde16da37dcf894a4fdc5f3f2a6c34",
+  "generatedAt": "2026-12-26T05:14:29.899Z",
+  "limits": [
+    "The sellers are simulated. How many families, accountants, rings and returning sellers there are, and what they share, are assumptions (`assumptions`), no findings. No number here says anything about real sellers.",
+    "The share of honest sellers linked to a blocked one follows from the assumed share of groups with a blocked member (`honest.groups`). The rules cannot tell a relative with a joint account from a returning seller. Read `honestWhoKnowABlockedSeller`, which does not depend on that share, and `underOtherShares`: the same run weighted as if 1 in 12, 1 in 6 or 1 in 3 of the families, couples, offices, accountants and agencies had a blocked member. The verdict on the 1 % target holds under the assumed share only; `missedWhen` says from which share on it is missed, one share for all five kinds, with an interval from the same drawing of groups; 1 in that interval means never.",
+    "`underOtherShares.assumedWithout`: every accountant and agency of the plan has a blocked client. For one without, the share of cases of the other kinds without a blocked member is taken, and one honest client more.",
+    "Intervals, 95 %. `wilson`: returning sellers, who stand alone. `groups_resampled`: honest sellers, ring members and junk, whole groups drawn again 2,000 times with a fixed seed, because members of one group are not independent; with few groups (`groups`) it is rough and rather too narrow. `underOtherShares` draws groups again within each kind, for the share given.",
+    "`wilson_over_groups`: nobody, or everybody, was a case, and drawing again would give an interval without width. The interval then takes each group as one seller. 0 cases mean none in so many groups, not that there are none: up to the upper end would still fit what was seen.",
+    "Six runs of one simulator share its assumptions, so the real uncertainty is larger than any interval here.",
+    "`atSignup` is what the rules say when a seller applies; that is when a link is assessed. `atEnd` asks again for everybody after the last sign-up, when all rings are complete and all blocked sellers are blocked. Ring members apply in any order; the first can never be found at its own sign-up.",
+    "Every blocked seller of an honest group is blocked before the others apply, which is the worst case for them.",
+    "Names, wording and time of sign-up are not compared by the rules. A returning seller who changes every detail cannot be found by any rule for links; how many do so is an assumption of the plan.",
+    "Two known gaps for a returning seller who states the same number: with a letter O for a zero (one rewriting in eight) it is missed, and so it is under another country (register numbers, short numbers such as some document numbers, accounts whose bank codes do not fit the new country), because such numbers are compared within one country only. Real sellers may know better ways.",
+    "The rule of S1 is no equal opponent: of the strong details it sees only the tax number, beside e-mail, phone and business name, and it compares the text as written. It knows no blocked sellers and no groups. Here a match counts when the other one is blocked, and a business name alone, which S1 calls weak, does not. It makes no difference between a link and a note, so compare it with `linkedOrNoted` too, not only with `linkedToBlocked`.",
+    "Nobody changes a detail after the sign-up, and nobody is deleted. The database, its limits and its failures are not part of this."
+  ],
+  "targets": {
+    "returningWithStrongDetailFound": {
+      "atLeast": 0.7,
+      "verdict": "met",
+      "intervalAgrees": true,
+      "measured": {
+        "count": 96,
+        "of": 114,
+        "rate": 0.8421,
+        "ci95": [
+          0.7642,
+          0.8977
+        ],
+        "method": "wilson"
+      }
+    },
+    "honestLinkedToBlocked": {
+      "atMost": 0.01,
+      "verdict": "met",
+      "intervalAgrees": true,
+      "measured": {
+        "count": 10,
+        "of": 2072,
+        "rate": 0.0048,
+        "ci95": [
+          0.0014,
+          0.0091
+        ],
+        "groups": 1620,
+        "method": "groups_resampled"
+      },
+      "underAssumedShares": {
+        "joint_account": 0.16666666666666666,
+        "shared_phone": 0.16666666666666666,
+        "shared_office": 0.3333333333333333,
+        "accountant": 1,
+        "agency": 1
+      },
+      "missedWhen": {
+        "when": "above_share",
+        "share": 0.3445,
+        "ci95": [
+          0.2861,
+          0.4326
+        ]
+      }
+    }
+  },
+  "sellers": {
+    "all": 2700,
+    "honest": 2072,
+    "returning": 204,
+    "ringMembers": 100,
+    "junk": 60,
+    "banned": 264
+  },
+  "returning": {
+    "all": {
+      "found": {
+        "count": 96,
+        "of": 204,
+        "rate": 0.4706,
+        "ci95": [
+          0.4033,
+          0.539
+        ],
+        "method": "wilson"
+      },
+      "noteOnly": {
+        "count": 52,
+        "of": 204,
+        "rate": 0.2549,
+        "ci95": [
+          0.2,
+          0.3189
+        ],
+        "method": "wilson"
+      },
+      "nothingSaid": {
+        "count": 56,
+        "of": 204,
+        "rate": 0.2745,
+        "ci95": [
+          0.2179,
+          0.3395
+        ],
+        "method": "wilson"
+      },
+      "foundByS1": {
+        "count": 47,
+        "of": 204,
+        "rate": 0.2304,
+        "ci95": [
+          0.1779,
+          0.2928
+        ],
+        "method": "wilson"
+      },
+      "unreadableDetail": {
+        "count": 0,
+        "of": 204,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.0185
+        ],
+        "method": "wilson"
+      }
+    },
+    "keepOneStrongDetail": {
+      "found": {
+        "count": 96,
+        "of": 114,
+        "rate": 0.8421,
+        "ci95": [
+          0.7642,
+          0.8977
+        ],
+        "method": "wilson"
+      },
+      "noteOnly": {
+        "count": 2,
+        "of": 114,
+        "rate": 0.0175,
+        "ci95": [
+          0.0048,
+          0.0617
+        ],
+        "method": "wilson"
+      },
+      "nothingSaid": {
+        "count": 16,
+        "of": 114,
+        "rate": 0.1404,
+        "ci95": [
+          0.0883,
+          0.2159
+        ],
+        "method": "wilson"
+      },
+      "foundByS1": {
+        "count": 17,
+        "of": 114,
+        "rate": 0.1491,
+        "ci95": [
+          0.0952,
+          0.2259
+        ],
+        "method": "wilson"
+      },
+      "unreadableDetail": {
+        "count": 0,
+        "of": 114,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.0326
+        ],
+        "method": "wilson"
+      }
+    },
+    "byClass": {
+      "one_strong_detail": {
+        "found": {
+          "count": 66,
+          "of": 72,
+          "rate": 0.9167,
+          "ci95": [
+            0.8299,
+            0.9612
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 0,
+          "of": 72,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0507
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 6,
+          "of": 72,
+          "rate": 0.0833,
+          "ci95": [
+            0.0388,
+            0.1701
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 17,
+          "of": 72,
+          "rate": 0.2361,
+          "ci95": [
+            0.153,
+            0.346
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 72,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0507
+          ],
+          "method": "wilson"
+        }
+      },
+      "strong_detail_rewritten": {
+        "found": {
+          "count": 26,
+          "of": 36,
+          "rate": 0.7222,
+          "ci95": [
+            0.5601,
+            0.8415
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 0,
+          "of": 36,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0964
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 10,
+          "of": 36,
+          "rate": 0.2778,
+          "ci95": [
+            0.1585,
+            0.4399
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 0,
+          "of": 36,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0964
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 36,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0964
+          ],
+          "method": "wilson"
+        }
+      },
+      "behind_junk_crowd": {
+        "found": {
+          "count": 4,
+          "of": 6,
+          "rate": 0.6667,
+          "ci95": [
+            0.3,
+            0.9032
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 2,
+          "of": 6,
+          "rate": 0.3333,
+          "ci95": [
+            0.0968,
+            0.7
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 0,
+          "of": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 0,
+          "of": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ],
+          "method": "wilson"
+        }
+      },
+      "only_email_or_phone": {
+        "found": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 30,
+          "of": 30,
+          "rate": 1,
+          "ci95": [
+            0.8865,
+            1
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 30,
+          "of": 30,
+          "rate": 1,
+          "ci95": [
+            0.8865,
+            1
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        }
+      },
+      "only_weak_details": {
+        "found": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 20,
+          "of": 30,
+          "rate": 0.6667,
+          "ci95": [
+            0.4878,
+            0.8077
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 10,
+          "of": 30,
+          "rate": 0.3333,
+          "ci95": [
+            0.1923,
+            0.5122
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        }
+      },
+      "nothing": {
+        "found": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "noteOnly": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "nothingSaid": {
+          "count": 30,
+          "of": 30,
+          "rate": 1,
+          "ci95": [
+            0.8865,
+            1
+          ],
+          "method": "wilson"
+        },
+        "foundByS1": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        },
+        "unreadableDetail": {
+          "count": 0,
+          "of": 30,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.1135
+          ],
+          "method": "wilson"
+        }
+      }
+    }
+  },
+  "ringMembers": {
+    "atSignup": {
+      "found": {
+        "count": 55,
+        "of": 100,
+        "rate": 0.55,
+        "ci95": [
+          0.5192,
+          0.5824
+        ],
+        "groups": 18,
+        "method": "groups_resampled"
+      },
+      "foundByS1": {
+        "count": 0,
+        "of": 100,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.1759
+        ],
+        "groups": 18,
+        "method": "wilson_over_groups"
+      },
+      "foundWithoutTheFirst": {
+        "count": 55,
+        "of": 82,
+        "rate": 0.6707,
+        "ci95": [
+          0.6264,
+          0.7246
+        ],
+        "groups": 18,
+        "method": "groups_resampled"
+      },
+      "foundByS1WithoutTheFirst": {
+        "count": 0,
+        "of": 82,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.1759
+        ],
+        "groups": 18,
+        "method": "wilson_over_groups"
+      }
+    },
+    "atEnd": {
+      "found": {
+        "count": 100,
+        "of": 100,
+        "rate": 1,
+        "ci95": [
+          0.8241,
+          1
+        ],
+        "groups": 18,
+        "method": "wilson_over_groups"
+      },
+      "foundByS1": {
+        "count": 0,
+        "of": 100,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.1759
+        ],
+        "groups": 18,
+        "method": "wilson_over_groups"
+      }
+    }
+  },
+  "junk": {
+    "linkedToBlocked": {
+      "count": 50,
+      "of": 60,
+      "rate": 0.8333,
+      "ci95": [
+        0.7353,
+        0.9608
+      ],
+      "groups": 6,
+      "method": "groups_resampled"
+    },
+    "noteOnly": {
+      "count": 8,
+      "of": 60,
+      "rate": 0.1333,
+      "ci95": [
+        0.0377,
+        0.2286
+      ],
+      "groups": 6,
+      "method": "groups_resampled"
+    }
+  },
+  "honest": {
+    "groups": {
+      "joint_account": {
+        "groups": 36,
+        "withBlocked": 6,
+        "share": 0.16666666666666666
+      },
+      "shared_phone": {
+        "groups": 36,
+        "withBlocked": 6,
+        "share": 0.16666666666666666
+      },
+      "shared_office": {
+        "groups": 18,
+        "withBlocked": 6,
+        "share": 0.3333333333333333
+      },
+      "accountant": {
+        "groups": 6,
+        "withBlocked": 6,
+        "share": 1
+      },
+      "agency": {
+        "groups": 6,
+        "withBlocked": 6,
+        "share": 1
+      },
+      "two_shops": {
+        "groups": 36,
+        "withBlocked": 0,
+        "share": 0
+      },
+      "equal_business_name": {
+        "groups": 24,
+        "withBlocked": 0,
+        "share": 0
+      },
+      "new_tenant": {
+        "groups": 30,
+        "withBlocked": 30,
+        "share": 1
+      }
+    },
+    "atSignup": {
+      "all": {
+        "linkedToBlocked": {
+          "count": 10,
+          "of": 2072,
+          "rate": 0.0048,
+          "ci95": [
+            0.0014,
+            0.0091
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "nearBlocked": {
+          "count": 121,
+          "of": 2072,
+          "rate": 0.0584,
+          "ci95": [
+            0.034,
+            0.0838
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "linkedOrNoted": {
+          "count": 131,
+          "of": 2072,
+          "rate": 0.0632,
+          "ci95": [
+            0.0381,
+            0.0885
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "inGroupWithFraudster": {
+          "count": 48,
+          "of": 2072,
+          "rate": 0.0232,
+          "ci95": [
+            0.0083,
+            0.0406
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "linkedToBlockedByS1": {
+          "count": 241,
+          "of": 2072,
+          "rate": 0.1163,
+          "ci95": [
+            0.0588,
+            0.177
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        }
+      },
+      "byKind": {
+        "joint_account": {
+          "linkedToBlocked": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 86,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 3,
+            "of": 86,
+            "rate": 0.0349,
+            "ci95": [
+              0,
+              0.0941
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_phone": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 66,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 66,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_office": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 14,
+            "of": 97,
+            "rate": 0.1443,
+            "ci95": [
+              0.0357,
+              0.2841
+            ],
+            "groups": 18,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 14,
+            "of": 97,
+            "rate": 0.1443,
+            "ci95": [
+              0.0357,
+              0.2841
+            ],
+            "groups": 18,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          }
+        },
+        "accountant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 126,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 52,
+            "of": 126,
+            "rate": 0.4127,
+            "ci95": [
+              0.3576,
+              0.5275
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 52,
+            "of": 126,
+            "rate": 0.4127,
+            "ci95": [
+              0.3576,
+              0.5275
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 25,
+            "of": 126,
+            "rate": 0.1984,
+            "ci95": [
+              0.0565,
+              0.4105
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 126,
+            "of": 126,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "agency": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 106,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 49,
+            "of": 106,
+            "rate": 0.4623,
+            "ci95": [
+              0.3776,
+              0.6364
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 49,
+            "of": 106,
+            "rate": 0.4623,
+            "ci95": [
+              0.3776,
+              0.6364
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 13,
+            "of": 106,
+            "rate": 0.1226,
+            "ci95": [
+              0,
+              0.3053
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 106,
+            "of": 106,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "two_shops": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          }
+        },
+        "equal_business_name": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          }
+        },
+        "new_tenant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          }
+        },
+        "ordinary": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "honestWhoKnowABlockedSeller": {
+        "joint_account": {
+          "linkedToBlocked": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 10,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 3,
+            "of": 10,
+            "rate": 0.3,
+            "ci95": [
+              0,
+              0.75
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_phone": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "shared_office": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 14,
+            "of": 20,
+            "rate": 0.7,
+            "ci95": [
+              0.4286,
+              1
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 14,
+            "of": 20,
+            "rate": 0.7,
+            "ci95": [
+              0.4286,
+              1
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "accountant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 126,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 52,
+            "of": 126,
+            "rate": 0.4127,
+            "ci95": [
+              0.3576,
+              0.5275
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 52,
+            "of": 126,
+            "rate": 0.4127,
+            "ci95": [
+              0.3576,
+              0.5275
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 25,
+            "of": 126,
+            "rate": 0.1984,
+            "ci95": [
+              0.0565,
+              0.4105
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 126,
+            "of": 126,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "agency": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 106,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 49,
+            "of": 106,
+            "rate": 0.4623,
+            "ci95": [
+              0.3776,
+              0.6364
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 49,
+            "of": 106,
+            "rate": 0.4623,
+            "ci95": [
+              0.3776,
+              0.6364
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 13,
+            "of": 106,
+            "rate": 0.1226,
+            "ci95": [
+              0,
+              0.3053
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 106,
+            "of": 106,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "new_tenant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "allOthers": {
+        "linkedToBlocked": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "nearBlocked": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "linkedOrNoted": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "inGroupWithFraudster": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "linkedToBlockedByS1": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        }
+      }
+    },
+    "atEnd": {
+      "all": {
+        "linkedToBlocked": {
+          "count": 10,
+          "of": 2072,
+          "rate": 0.0048,
+          "ci95": [
+            0.0014,
+            0.0091
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "nearBlocked": {
+          "count": 27,
+          "of": 2072,
+          "rate": 0.013,
+          "ci95": [
+            0.0047,
+            0.0232
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "linkedOrNoted": {
+          "count": 37,
+          "of": 2072,
+          "rate": 0.0179,
+          "ci95": [
+            0.0086,
+            0.0289
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "inGroupWithFraudster": {
+          "count": 21,
+          "of": 2072,
+          "rate": 0.0101,
+          "ci95": [
+            0.0025,
+            0.02
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        },
+        "linkedToBlockedByS1": {
+          "count": 241,
+          "of": 2072,
+          "rate": 0.1163,
+          "ci95": [
+            0.0588,
+            0.177
+          ],
+          "groups": 1620,
+          "method": "groups_resampled"
+        }
+      },
+      "byKind": {
+        "joint_account": {
+          "linkedToBlocked": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 86,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 10,
+            "of": 86,
+            "rate": 0.1163,
+            "ci95": [
+              0.0337,
+              0.2125
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 3,
+            "of": 86,
+            "rate": 0.0349,
+            "ci95": [
+              0,
+              0.0941
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_phone": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 66,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 66,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 6,
+            "of": 66,
+            "rate": 0.0909,
+            "ci95": [
+              0.0286,
+              0.1613
+            ],
+            "groups": 36,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_office": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 10,
+            "of": 97,
+            "rate": 0.1031,
+            "ci95": [
+              0.0182,
+              0.2237
+            ],
+            "groups": 18,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 97,
+            "rate": 0.1031,
+            "ci95": [
+              0.0182,
+              0.2237
+            ],
+            "groups": 18,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 97,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1759
+            ],
+            "groups": 18,
+            "method": "wilson_over_groups"
+          }
+        },
+        "accountant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 126,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 126,
+            "of": 126,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "agency": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 106,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 106,
+            "of": 106,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "two_shops": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 72,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0964
+            ],
+            "groups": 36,
+            "method": "wilson_over_groups"
+          }
+        },
+        "equal_business_name": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 61,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ],
+            "groups": 24,
+            "method": "wilson_over_groups"
+          }
+        },
+        "new_tenant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          }
+        },
+        "ordinary": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 1428,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.0027
+            ],
+            "groups": 1428,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "honestWhoKnowABlockedSeller": {
+        "joint_account": {
+          "linkedToBlocked": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 10,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 10,
+            "of": 10,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 3,
+            "of": 10,
+            "rate": 0.3,
+            "ci95": [
+              0,
+              0.75
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          }
+        },
+        "shared_phone": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 6,
+            "of": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "shared_office": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 10,
+            "of": 20,
+            "rate": 0.5,
+            "ci95": [
+              0.1429,
+              1
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 10,
+            "of": 20,
+            "rate": 0.5,
+            "ci95": [
+              0.1429,
+              1
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 20,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "accountant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 126,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 7,
+            "of": 126,
+            "rate": 0.0556,
+            "ci95": [
+              0,
+              0.2308
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 126,
+            "of": 126,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "agency": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 106,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedOrNoted": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "inGroupWithFraudster": {
+            "count": 4,
+            "of": 106,
+            "rate": 0.0377,
+            "ci95": [
+              0,
+              0.1765
+            ],
+            "groups": 6,
+            "method": "groups_resampled"
+          },
+          "linkedToBlockedByS1": {
+            "count": 106,
+            "of": 106,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ],
+            "groups": 6,
+            "method": "wilson_over_groups"
+          }
+        },
+        "new_tenant": {
+          "linkedToBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "nearBlocked": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedOrNoted": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "inGroupWithFraudster": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          },
+          "linkedToBlockedByS1": {
+            "count": 0,
+            "of": 30,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.1135
+            ],
+            "groups": 30,
+            "method": "wilson_over_groups"
+          }
+        }
+      },
+      "allOthers": {
+        "linkedToBlocked": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "nearBlocked": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "linkedOrNoted": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "inGroupWithFraudster": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        },
+        "linkedToBlockedByS1": {
+          "count": 0,
+          "of": 1774,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.0025
+          ],
+          "groups": 1560,
+          "method": "wilson_over_groups"
+        }
+      }
+    },
+    "underOtherShares": {
+      "linkedToBlocked": {
+        "rates": [
+          {
+            "share": 0.08333333333333333,
+            "rate": 0.0024,
+            "ci95": [
+              0.0019,
+              0.0029
+            ]
+          },
+          {
+            "share": 0.16666666666666666,
+            "rate": 0.0048,
+            "ci95": [
+              0.0038,
+              0.0058
+            ]
+          },
+          {
+            "share": 0.3333333333333333,
+            "rate": 0.0097,
+            "ci95": [
+              0.0077,
+              0.0117
+            ]
+          }
+        ],
+        "limitPassed": {
+          "when": "above_share",
+          "share": 0.3445,
+          "ci95": [
+            0.2861,
+            0.4326
+          ]
+        },
+        "assumedWithout": [
+          "agency",
+          "accountant"
+        ]
+      },
+      "nearBlocked": {
+        "rates": [
+          {
+            "share": 0.08333333333333333,
+            "rate": 0.0071,
+            "ci95": [
+              0.0062,
+              0.0078
+            ]
+          },
+          {
+            "share": 0.16666666666666666,
+            "rate": 0.0143,
+            "ci95": [
+              0.0126,
+              0.0157
+            ]
+          },
+          {
+            "share": 0.3333333333333333,
+            "rate": 0.0288,
+            "ci95": [
+              0.0255,
+              0.0316
+            ]
+          }
+        ],
+        "limitPassed": {
+          "when": "above_share",
+          "share": 0.1172,
+          "ci95": [
+            0.1065,
+            0.133
+          ]
+        },
+        "assumedWithout": [
+          "agency",
+          "accountant"
+        ]
+      },
+      "linkedOrNoted": {
+        "rates": [
+          {
+            "share": 0.08333333333333333,
+            "rate": 0.0095,
+            "ci95": [
+              0.0086,
+              0.0104
+            ]
+          },
+          {
+            "share": 0.16666666666666666,
+            "rate": 0.019,
+            "ci95": [
+              0.0172,
+              0.0208
+            ]
+          },
+          {
+            "share": 0.3333333333333333,
+            "rate": 0.0385,
+            "ci95": [
+              0.0349,
+              0.042
+            ]
+          }
+        ],
+        "limitPassed": {
+          "when": "above_share",
+          "share": 0.0879,
+          "ci95": [
+            0.0805,
+            0.0973
+          ]
+        },
+        "assumedWithout": [
+          "agency",
+          "accountant"
+        ]
+      },
+      "inGroupWithFraudster": {
+        "rates": [
+          {
+            "share": 0.08333333333333333,
+            "rate": 0.0039,
+            "ci95": [
+              0.0027,
+              0.005
+            ]
+          },
+          {
+            "share": 0.16666666666666666,
+            "rate": 0.0078,
+            "ci95": [
+              0.0055,
+              0.0101
+            ]
+          },
+          {
+            "share": 0.3333333333333333,
+            "rate": 0.0158,
+            "ci95": [
+              0.0112,
+              0.0205
+            ]
+          }
+        ],
+        "limitPassed": {
+          "when": "above_share",
+          "share": 0.2128,
+          "ci95": [
+            0.1643,
+            0.2991
+          ]
+        },
+        "assumedWithout": [
+          "agency",
+          "accountant"
+        ]
+      },
+      "linkedToBlockedByS1": {
+        "rates": [
+          {
+            "share": 0.08333333333333333,
+            "rate": 0.0113,
+            "ci95": [
+              0.0094,
+              0.0132
+            ]
+          },
+          {
+            "share": 0.16666666666666666,
+            "rate": 0.0228,
+            "ci95": [
+              0.0188,
+              0.0265
+            ]
+          },
+          {
+            "share": 0.3333333333333333,
+            "rate": 0.0461,
+            "ci95": [
+              0.0381,
+              0.0536
+            ]
+          }
+        ],
+        "limitPassed": {
+          "when": "above_share",
+          "share": 0.0736,
+          "ci95": [
+            0.0633,
+            0.089
+          ]
+        },
+        "assumedWithout": [
+          "agency",
+          "accountant"
+        ]
+      }
+    }
+  },
+  "groupsTooLarge": {
+    "count": 0,
+    "of": 2700,
+    "rate": 0,
+    "ci95": [
+      0,
+      0.0021
+    ],
+    "groups": 1842,
+    "method": "wilson_over_groups"
+  },
+  "widerCircleNotWhole": {
+    "count": 0,
+    "of": 2700,
+    "rate": 0,
+    "ci95": [
+      0,
+      0.0021
+    ],
+    "groups": 1842,
+    "method": "wilson_over_groups"
+  },
+  "assumptions": {
+    "targets": {
+      "returningWithStrongDetailFound": {
+        "atLeast": 0.7
+      },
+      "honestLinkedToBlocked": {
+        "atMost": 0.01
+      }
+    },
+    "returningWhoChangeEverything": {
+      "count": 5,
+      "of": 34
+    },
+    "shares": {
+      "sellers": 450,
+      "rings": {
+        "groups": 3,
+        "size": [
+          3,
+          8
+        ],
+        "withBlocked": 0.5
+      },
+      "returning": {
+        "one_strong_detail": 12,
+        "strong_detail_rewritten": 6,
+        "only_email_or_phone": 5,
+        "only_weak_details": 5,
+        "nothing": 5
+      },
+      "returnsElsewhere": 0.2,
+      "junk": {
+        "groups": 1,
+        "size": [
+          8,
+          14
+        ]
+      },
+      "joint_account": {
+        "groups": 6,
+        "size": [
+          2,
+          3
+        ]
+      },
+      "shared_phone": {
+        "groups": 6,
+        "size": [
+          2,
+          2
+        ]
+      },
+      "shared_office": {
+        "groups": 3,
+        "size": [
+          3,
+          9
+        ]
+      },
+      "accountant": {
+        "groups": 1,
+        "size": [
+          5,
+          30
+        ]
+      },
+      "agency": {
+        "groups": 1,
+        "size": [
+          5,
+          30
+        ]
+      },
+      "two_shops": {
+        "groups": 6,
+        "size": [
+          2,
+          2
+        ]
+      },
+      "equal_business_name": {
+        "groups": 4,
+        "size": [
+          2,
+          3
+        ]
+      },
+      "new_tenant": {
+        "groups": 5,
+        "size": [
+          2,
+          2
+        ]
+      },
+      "groupsWithBlocked": 0.2,
+      "writtenDifferently": 0.1
+    },
+    "sharedDetails": {
+      "joint_account": [
+        [
+          "accountNumber",
+          1
+        ],
+        [
+          "address",
+          0.9
+        ],
+        [
+          "phone",
+          0.3
+        ]
+      ],
+      "shared_phone": [
+        [
+          "phone",
+          1
+        ],
+        [
+          "address",
+          0.8
+        ],
+        [
+          "ipAddress",
+          0.5
+        ]
+      ],
+      "shared_office": [
+        [
+          "address",
+          1
+        ],
+        [
+          "ipAddress",
+          0.7
+        ]
+      ],
+      "accountant": [
+        [
+          "phone",
+          1
+        ],
+        [
+          "email",
+          0.6
+        ]
+      ],
+      "agency": [
+        [
+          "email",
+          1
+        ],
+        [
+          "phone",
+          0.5
+        ],
+        [
+          "ipAddress",
+          0.5
+        ]
+      ],
+      "two_shops": [
+        [
+          "documentNumber",
+          1
+        ],
+        [
+          "taxId",
+          0.8
+        ],
+        [
+          "accountNumber",
+          0.7
+        ],
+        [
+          "phone",
+          0.8
+        ],
+        [
+          "email",
+          0.6
+        ],
+        [
+          "address",
+          0.7
+        ]
+      ],
+      "equal_business_name": [
+        [
+          "businessName",
+          1
+        ]
+      ],
+      "new_tenant": [
+        [
+          "address",
+          1
+        ]
+      ]
+    }
+  },
+  "hashes": {
+    "services/seller-risk/links/kinds.js": "2ae915823f5c31f9872ac1d0ff85662d89274b6f0478815cd0d1dfc6659466a3",
+    "services/seller-risk/links/fingerprint.js": "f0e22cbf9f09ff2e8585e495ad08b23c197d0d8a08b61f71f9663f2ccf8fb9be",
+    "services/seller-risk/links/rules.js": "61ec0a0068a61d59c56e6e28bd97e995bb93088afeec88afa7ccd997974cbca7",
+    "services/seller-risk/links/groups.js": "e3d971513d45276b795c2d31ec3ecde9f07890ce063f7b86011376326d4d34e6",
+    "services/seller-risk/links/store.js": "15b7fd284a741095f3cd1078c916676c3cd4cc2f4e181aa9abb8312bf0ac5876",
+    "services/seller-risk/assess.js": "f856a8cd96235015595c8d1905c6524828256349f4d9ff8c281e5454bdca09ce",
+    "services/seller-risk/simulator/catalog.js": "1d68666ad2472662b2b882d0add8713eb8488fd3ec0a191fa433a8d400fcde40",
+    "services/seller-risk/simulator/plan.js": "56fa1dd8d3ead8def1387157ef3d4e2a23fa99df1075b81d7ed72d8c31ee2359",
+    "services/seller-risk/simulator/links-plan.js": "6e4c267a9eb7a2ee86359cec483da45e62d606c1e4ddd66d764c9012ad835c1a",
+    "services/ato/simulator/rng.js": "310c14c2127a4051dcc7574acf179413294e299e4288c9ab8636da2c2f4bae5f",
+    "evaluation/safety/classifier/augment.js": "d69139434c78df02ebe6b81a3abd72405da9b8c9b3e27b2715def2b43259c172",
+    "evaluation/seller-risk/links/intervals.js": "6a6df2750a6ebe67188118a03a8c26d5f4aa1ae82aaaf4bfd35cf6eb5242b33d",
+    "evaluation/seller-risk/links/memory-store.js": "09ee7313f1ac6964b51cbde2ddff73b74b3692963677c80afa6f2e86af9f108d",
+    "evaluation/seller-risk/links/measure.js": "fa6ef213984c38c28e7065f7e2ca86424233db04e67ab56dbacf8bf91f8fbf60",
+    "evaluation/seller-risk/links/score.js": "e64e52504ad9490d1815c86e4229dbed65a35016e0248729fdcbf8ab753a6a64"
+  }
+}

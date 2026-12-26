@@ -1,16 +1,20 @@
 import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
+import { withoutLinkAssessment } from '../../../shared/common/seller-view.js';
 import { generateSeller } from '../../../shared/synthetic-data/generators.js';
 import { sellerOnboarding } from '../../../agents/index.js';
 import { getAgentSafetyHooks } from '../../../agents/core/safety/index.js';
 import { createTestSellersWithConnections } from './test-connections.js';
-import { afterRun, decisionToStore, factorsToStore, fromCaller, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, toAnnounce, wasBlocked } from './decision-to-store.js';
+import { afterRun, decisionToStore, factorsToStore, fromCaller, marksOf, policiesToStore, reasoningToStore, rememberBlock, STATUS_OF, toAnnounce, wasBlocked } from './decision-to-store.js';
 import { verifyIdWorkflow } from './id-verification.js';
 import { emitRiskEvent } from '../../risk-profile/emit-event.js';
 import { afterIdVerification, preserveSafetyState, applyDocumentFailure, isBlockedIdDocument, requestScanSafely } from '../../trust-safety/scanners/scan-hooks.js';
 import { recordHonestAssessment } from '../../seller-risk/record.js';
+import { recordLinkAssessment, saveAtSignUp } from '../../seller-risk/links/record.js';
 import { duplicateFinder, runOf } from '../../seller-risk/assess.js';
 import { honestAssessmentView } from '../../seller-risk/view.js';
+import { linkedSellersView } from '../../seller-risk/linked-view.js';
+import { createLinkStore } from '../../seller-risk/links/store.js';
 import { screenWatchlistFree } from '../../../agents/tools/free-apis.js';
 
 const router = express.Router();
@@ -36,7 +40,7 @@ router.get('/sellers', async (req, res) => {
 
     res.json({
       success: true,
-      data: sellers,
+      data: sellers.map(withoutLinkAssessment),
       pagination: {
         limit: parseInt(limit),
         offset: parseInt(offset),
@@ -55,20 +59,21 @@ router.get('/sellers/:sellerId', async (req, res) => {
     if (!seller) {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
-    res.json({ success: true, data: seller.data });
+    res.json({ success: true, data: withoutLinkAssessment(seller.data) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// The honest assessment beside the decision that takes effect; for the seller page
+// The honest assessment beside the decision that takes effect, and the linked sellers with the status they have now; for the seller page
 router.get('/sellers/:sellerId/honest-assessment', async (req, res) => {
   try {
     const seller = await db_ops.getById('sellers', 'seller_id', req.params.sellerId);
     if (!seller) {
       return res.status(404).json({ success: false, error: 'Seller not found' });
     }
-    res.json({ success: true, data: honestAssessmentView(seller.data) });
+    const linked = await linkedSellersView(seller.data, createLinkStore({ db: db_ops }));
+    res.json({ success: true, data: { ...honestAssessmentView(seller.data), ...(linked && { linked }) } });
   } catch {
     // a database message can carry values of the seller
     res.status(500).json({ success: false, error: 'The seller could not be read.' });
@@ -123,7 +128,9 @@ router.post('/sellers', async (req, res) => {
     if (linkedIdDocument && isBlockedIdDocument((await db_ops.getById('seller_images', 'image_id', linkedIdDocument))?.data)) {
       Object.assign(sellerData, applyDocumentFailure(sellerData));
     }
-    await db_ops.insert('sellers', 'seller_id', sellerId, sellerData);
+    await db_ops.insert('sellers', 'seller_id', sellerId, { ...sellerData, ...marksOf(existingSeller) });
+    // beside the process: two sign-ups at a time find each other, whichever ends first
+    void saveAtSignUp({ db: db_ops, sellerId, before: existingSeller });
 
     // Update image seller_id references if images were saved with temp ID
     if (sellerData.idVerification?.savedImageIds) {
@@ -272,9 +279,10 @@ router.post('/sellers', async (req, res) => {
           } catch (_) { /* best-effort */ }
         }
 
-        // Beside the decision, which is stored and announced by now: nobody waits for this and it never throws.
+        // Beside the decision, which is stored and announced by now: nobody waits for these two and they never throw.
+        const { assessed: links } = recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
         void recordHonestAssessment({
-          db: db_ops, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
+          db: db_ops, links, sellerId, sellerData, ...runOf(agentResult), evaluatedAt: riskAssessment.evaluatedAt,
           screenPerson: (name) => screenWatchlistFree({ name }), findDuplicates: duplicateFinder(db_ops), now: Date.now,
           resolveRefs: (data) => getAgentSafetyHooks()?.refStore?.resolveDeep(data).value
         });
@@ -300,6 +308,8 @@ router.post('/sellers', async (req, res) => {
             });
           }).catch(() => {});
         } catch { /* ignored: best effort */ }
+        // the details are known also when the evaluation failed
+        recordLinkAssessment({ db: db_ops, sellerId, before: existingSeller });
       });
   } catch (error) {
     console.error('Onboarding error:', error);
@@ -319,7 +329,9 @@ router.put('/sellers/:sellerId', async (req, res) => {
     const updated = preserveSafetyState('seller', existing.data, rememberBlock(existing.data, { ...existing.data, ...fromCaller(req.body), updatedAt: new Date().toISOString() }));
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: withoutLinkAssessment(updated) });
+    // beside the process, and only when a compared detail was altered
+    recordLinkAssessment({ db: db_ops, sellerId: req.params.sellerId, before: existing.data, after: updated });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -349,7 +361,7 @@ router.patch('/sellers/:sellerId/status', async (req, res) => {
 
     await db_ops.update('sellers', 'seller_id', req.params.sellerId, updated);
 
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: withoutLinkAssessment(updated) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -456,6 +468,7 @@ router.get('/stats', async (req, res) => {
       recent: allSellers
         .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
         .slice(0, 10)
+        .map(withoutLinkAssessment)
     };
 
     allSellers.forEach(seller => {

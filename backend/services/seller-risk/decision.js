@@ -1,6 +1,6 @@
 // backend/services/seller-risk/decision.js — the honest onboarding decision (plan S1 Task 2). Pure and versioned: it sees only the
 // check results and whether the seller is a company, so country, name and language cannot enter. It approves or asks a person;
-// one check is no proof, so it never rejects. Unknown never confirms and is listed as missing.
+// one check is no proof, so it never rejects. Unknown never confirms and is listed as missing. v2 (plan S2) adds the link to a blocked seller.
 import { CHECKS, checkResult } from './checks/result.js';
 
 export const VERSION = 'seller-honest-v1';
@@ -88,6 +88,59 @@ export function honestDecision(input) {
   });
 }
 
+export const VERSION_2 = 'seller-honest-v2';
+/** What v2 takes of the link assessment, as it is stored with the decision. */
+export const LINK_ANSWERS = Object.freeze(['linked_to_blocked', 'near_blocked', 'none', 'unavailable', 'off']);
+
+/** What is not said to be complete counts as incomplete. */
+const answer = ({ blocked, groupPartial, notCompared, missing, at }) => Object.freeze({
+  blocked: LINK_ANSWERS.includes(blocked) ? blocked : 'unavailable', groupPartial: groupPartial !== false, notCompared: notCompared !== false, missing: missing !== false,
+  at: typeof at === 'string' ? at : null,
+});
+
+/**
+ * The answer holds for the moment `at` when the links were read. The decision keeps it as it was: when the links are read again later (a
+ * change of the seller, the backfill), the stored decision is not made again. The newer `linkAssessment` of the seller has a time of its
+ * own, and that is the one the page shows.
+ * @returns {{ blocked: string, groupPartial: boolean, notCompared: boolean, missing: boolean, at: string|null }} of a link assessment; anything
+ *   that cannot be read is 'unavailable'. notCompared: some sellers were never read; missing: some with the same details are gone.
+ */
+export function linkAnswerOf(assessment) {
+  return attempt(() => {
+    const { status, blocked, groupPartial, notCompared, notComparedMore, missing, at } = assessment;
+    return answer({
+      blocked: status === 'off' ? 'off' : status !== 'done' ? 'unavailable' : blocked === null ? 'none' : blocked,
+      groupPartial, notCompared: !(notCompared === 0 && notComparedMore === false), missing: missing !== 0, at,
+    });
+  }, answer({}));
+}
+
+/**
+ * v1, plus: a link to a blocked seller asks a person, and never rejects. What is only near, was not found out or was not read completely is
+ * a note and changes nothing. v1 stays for the rows and reports made with it.
+ * @param {{ checks?: object[], isCompany?: boolean, links?: object }} input links: of linkAnswerOf
+ */
+export function honestDecisionV2(input) {
+  const first = honestDecision(input);
+  const links = attempt(() => answer(input.links), answer({}));
+  const { blocked } = links;
+  const linked = blocked === 'linked_to_blocked';
+  const codes = [];
+  if (blocked !== 'none' && !linked) codes.push(blocked);
+  // with 'off' and 'unavailable' that is said already
+  if (!['off', 'unavailable'].includes(blocked)) {
+    if (links.notCompared) codes.push('not_all_compared');
+    if (links.groupPartial) codes.push('group_partial');
+    if (links.missing) codes.push('sellers_missing');
+  }
+  return Object.freeze({
+    ...first, version: VERSION_2, action: linked ? 'REVIEW' : first.action,
+    reasons: Object.freeze([...first.reasons, ...(linked ? [blocked] : [])].sort()),
+    notes: Object.freeze([...first.notes, ...codes.map(reason => entry({ check: 'links', reason }))]),
+    links,
+  });
+}
+
 const NAMES = { identity: 'identity', business: 'business', address: 'address', sanctions: 'sanctions list', fraud_lists: 'fraud list', bank: 'bank account', credit: 'credit', email: 'e-mail', ip: 'internet connection' };
 /** What a check did, for every reason of a check result and of this module; it follows "The … check". */
 export const REASON_TEXTS = Object.freeze({
@@ -127,7 +180,19 @@ const LIST_MATCH = {
   fraud_lists: "The seller's e-mail address is on a list of reported addresses; this is not proof, a person must check it.",
 };
 
+const LINKED = 'The seller shares a tax id, bank account, document or register number with a seller who was blocked; this is not proof, a person must check it. It holds for the time when the links were read.';
+/** The notes of v2 about links; they stand outside REASON_TEXTS because no check result has them. */
+export const LINK_NOTES = Object.freeze({
+  near_blocked: 'a seller who was blocked is near, over shared contact details, another seller or a detail that many share; families, accountants and shared offices have that too, and it holds for the time when the links were read',
+  unavailable: 'whether the seller is linked to a blocked seller could not be found out',
+  off: 'the comparison with other sellers is not set up',
+  group_partial: 'the wider circle of linked sellers could not be read completely',
+  not_all_compared: 'some sellers had not been read for comparison yet, so a link to them could not be seen',
+  sellers_missing: 'some sellers with the same details are no longer stored and could not be looked at',
+});
+
 function whyReview(code, contradicted) {
+  if (code === 'linked_to_blocked') return LINKED;
   if (code === 'required_check_missing') return 'Not every needed check could confirm the seller.';
   const { check, reason } = contradicted.find(e => `${e.check}_contradicted` === code);
   if (reason === 'list_match' && LIST_MATCH[check]) return LIST_MATCH[check];
@@ -139,6 +204,6 @@ export function describeDecision({ reasons, missing, contradicted, notes }) {
   return [
     ...reasons.map(code => whyReview(code, contradicted)),
     ...missing.map(({ check, reason }) => `The ${NAMES[check]} check ${REASON_TEXTS[reason]}.`),
-    ...notes.map(({ check, reason }) => `Noted, not decisive: the ${NAMES[check]} check ${REASON_TEXTS[reason]}.`),
+    ...notes.map(({ check, reason }) => check === 'links' ? `Noted, not decisive: ${LINK_NOTES[reason]}.` : `Noted, not decisive: the ${NAMES[check]} check ${REASON_TEXTS[reason]}.`),
   ];
 }

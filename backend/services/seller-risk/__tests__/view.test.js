@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { assessSeller } from '../assess.js';
 import { CHECKS, checkResult, unknownResult } from '../checks/result.js';
-import { describeDecision, honestDecision } from '../decision.js';
+import { describeDecision, honestDecision, honestDecisionV2 } from '../decision.js';
 import { honestAssessmentView } from '../view.js';
 import { planSellers } from '../simulator/plan.js';
 import { createSimulatedProvider } from '../simulator/provider.js';
@@ -91,6 +91,30 @@ describe('honestAssessmentView', () => {
     unreadable(row({ ...a, simulated: true }));
     unreadable(row({ ...a, claims: { ...a.claims, isCompany: false } }));   // then the register would not be needed
     unreadable(row({ ...a, version: 'seller-honest-v2' }));
+  });
+
+  it('v2: the answer about links is shown with the decision, and must fit it', async () => {
+    const v1 = await stored();
+    const make = (links) => { const { required: _r, ...d } = honestDecisionV2({ checks: v1.checks.map(c => checkResult(c)), isCompany: true, links }); return JSON.parse(JSON.stringify({ ...v1, ...d })); };
+    for (const [blocked, groupPartial] of [['linked_to_blocked', false], ['near_blocked', true], ['none', true], ['none', false], ['unavailable', true], ['off', true]]) {
+      const a = make({ blocked, groupPartial });
+      expect(honestAssessmentView(row(a)).honest).toMatchObject({ version: 'seller-honest-v2', reasons: a.reasons, notes: a.notes, links: { blocked, groupPartial } });
+    }
+    const open = make({ blocked: 'unavailable', groupPartial: true });
+    unreadable(row({ ...open, links: { ...open.links, blocked: SECRET } }));
+    const a = make({ blocked: 'linked_to_blocked', groupPartial: false });
+    for (const over of [{ links: undefined }, { links: { ...a.links, blocked: 'none' } }, { links: { ...a.links, groupPartial: 'x' } }, { links: { blocked: SECRET, groupPartial: true } }, { reasons: v1.reasons }, { version: 'seller-honest-v1' }, { version: 'seller-honest-v3' }]) unreadable(row({ ...a, ...over }));
+  });
+
+  it('v2 rows from before the links said whether every seller was read stay readable; one that says so must fit', () => {
+    const claims = { kycVerified: false, bankVerified: false, preQualified: false, idVerification: false, isCompany: true };
+    const duplicates = { status: 'done', count: 0, weakCount: 0, more: false, sellers: [] };
+    const whole = { blocked: 'near_blocked', groupPartial: false, notCompared: false, missing: false, at: AT };
+    const a = { ...honestDecisionV2({ checks: [], isCompany: true, links: whole }), at: AT, claims, checks: [], duplicates };
+    expect(honestAssessmentView(row(a)).honest).toMatchObject({ version: 'seller-honest-v2', links: { blocked: 'near_blocked' } });
+    expect(honestAssessmentView(row({ ...a, links: { blocked: 'near_blocked', groupPartial: false } })).honest).toMatchObject({ links: { blocked: 'near_blocked' } });
+    unreadable(row({ ...a, links: { blocked: 'near_blocked' } }));
+    unreadable(row({ ...a, links: { ...a.links, blocked: 'none' } }));
   });
 
   it('limits: the lists as long as they are made, a seller id that is too long is left out and said to be', async () => {

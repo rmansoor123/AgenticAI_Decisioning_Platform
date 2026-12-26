@@ -993,3 +993,16 @@ DO $$ BEGIN
     CREATE INDEX IF NOT EXISTS idx_pay_disputes_agent_purchase ON pay_disputes ((data->>'agentPurchase'), created_at) WHERE (data->>'agentPurchase') IS NOT NULL;
   END IF;
 END $$;
+
+-- Seller risk S2 (migration 034): keyed fingerprints of seller details
+CREATE TABLE IF NOT EXISTS seller_fingerprints (
+    seller_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    first_seen_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    simulated BOOLEAN NOT NULL,
+    PRIMARY KEY (seller_id, kind, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS idx_seller_fingerprints_value ON seller_fingerprints (kind, fingerprint, simulated);
