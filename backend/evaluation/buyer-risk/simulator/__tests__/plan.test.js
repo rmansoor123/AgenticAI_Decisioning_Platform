@@ -119,6 +119,15 @@ describe('what each group is about', () => {
   });
   /** Days between delivery and return, where both are on record. */
   const daysOf = (w, r) => (Date.parse(rowOf(w, r).createdAt) - Date.parse(shipmentOf(w, r.transactionId)?.actualDelivery ?? undefined)) / 86400000;
+  it('a new household: young accounts with few orders that share a device and an address, honest, with the claims of anybody', () => {
+    const people = all(w => w.truth.buyers.filter(b => b.group === 'new_household').map(b => ({ w, b })));
+    expect(people.length).toBeGreaterThan(80);
+    expect(people.every(({ b }) => !b.fraud && b.setId)).toBe(true);
+    const ages = all(w => { const ids = inGroup(w, 'new_household'); return w.tables.pay_checkouts.filter(r => ids.has(r.data.buyerId)).map(r => (Date.parse(w.now) - Date.parse(r.data.accountCreatedAt)) / 86400000); });
+    expect(Math.max(...ages)).toBeLessThanOrEqual(160);
+    const claims = (group) => all(w => returnsBy(w, group)).length / all(w => w.truth.orders.filter(o => inGroup(w, group).has(o.buyerId))).length;
+    expect(Math.abs(claims('new_household') - claims('ordinary'))).toBeLessThan(0.06);
+  });
   it('honest buyers send back late too: just before the limit and after it', () => {
     const late = (group, from) => share(all(w => returnsBy(w, group).filter(r => r.what === 'ordinary_return').map(r => daysOf(w, r))).filter(Number.isFinite), d => d > from);
     expect(late('late_returner', 26)).toBeGreaterThan(0.25);
@@ -200,7 +209,7 @@ describe('what each group is about', () => {
       const ids = inGroup(w, group), holders = Map.groupBy(w.tables.pay_checkouts, r => r.data[field]);
       return [...ids].filter(id => w.truth.buyers.find(b => b.buyerId === id).inPayments).map(id => w.tables.pay_checkouts.some(r => r.data.buyerId === id && holders.get(r.data[field]).some(o => o.data.buyerId !== id)));
     }), Boolean);
-    for (const group of ['ring', 'household']) expect(sharing(group, 'deviceKey')).toBeGreaterThan(0.3);
+    for (const group of ['ring', 'household', 'new_household']) expect(sharing(group, 'deviceKey')).toBeGreaterThan(0.3);
     expect(sharing('family_card', 'cardFingerprint')).toBeGreaterThan(0.3);
     expect(sharing('student_home', 'shippingHash')).toBeGreaterThan(0.9);
     expect(sharing('student_home', 'deviceKey')).toBeLessThan(0.15);

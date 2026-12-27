@@ -1,6 +1,6 @@
 // backend/evaluation/buyer-risk/simulator/plan.js — a seeded world of invented buyers (buyer risk B3a). Pure: no clock, no store. `tables` holds what
 // the platform would have on record, `truth` what really happened, apart from it. All buyers are made by the same code from the same
-// numbers (assumptions-v2.json); a group changes only what it is about.
+// numbers (assumptions-v3.json); a group changes only what it is about.
 //
 // WHAT THE RECORDS CANNOT SHOW, and the simulator does not pretend otherwise: weight and inspection of a return are recorded nowhere, so an
 // empty box looks like any return of a costly item; a parcel that was left at the wrong door is "delivered" for an honest buyer too; a
@@ -12,7 +12,7 @@ import { createRng } from '../../../services/ato/simulator/rng.js';
 import { cents, createMaker } from './rows.js';
 import { assertSeed } from './seeds.js';
 
-export const ASSUMPTIONS_FILE = new URL('./assumptions-v2.json', import.meta.url);
+export const ASSUMPTIONS_FILE = new URL('./assumptions-v3.json', import.meta.url);
 const deepFreeze = (o) => { if (o !== null && typeof o === 'object') Object.values(o).forEach(deepFreeze); return Object.freeze(o); };
 export const ASSUMPTIONS = deepFreeze(JSON.parse(readFileSync(ASSUMPTIONS_FILE, 'utf8')));
 export const GROUPS = Object.freeze(Object.keys(ASSUMPTIONS.groups));
