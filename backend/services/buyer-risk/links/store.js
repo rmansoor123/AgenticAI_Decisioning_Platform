@@ -4,17 +4,17 @@
 import { getDbBackendType } from '../../../shared/common/database-factory.js';
 import { rowData } from '../../../agents/core/account-security/fields.js';
 import { FINGERPRINT_RE } from './fingerprint.js';
-import { buyerIdOf, SOURCES } from './kinds.js';
+import { buyerIdOf, OUTER, SOURCES, spellingsOf } from './kinds.js';
 import { countsLasting, CROWD_LIMIT, KINDS, TELLING, WEAK_CROWD_LIMIT } from './rules.js';
 
 const TABLE = 'buyer_fingerprints';
 /** The row that says that a buyer was read. */
 const MARK = 'read';
 export const TIMEOUT_MS = 2000;
-/** Of one buyer and source, cards and devices first. Who has more is read in part. */
-export const MAX_OWN = 200;
-/** Of one kind in one save, the newest. */
-export const MAX_SAVED = 100;
+/** Values of one buyer and source that one look takes: cards and devices first, of these what others have too, then lasting use, then the newest.
+ *  More than one full reading can find, so that rows which anybody can add push no link out of it; only several readings that were cut off
+ *  leave more. A reading itself stores every value it found. */
+export const MAX_OWN = 1000;
 /** Buyers that were not read are counted up to this number. */
 export const MAX_UNREAD = 100;
 /** Accounts with one device of the transactions are counted up to this number. */
@@ -39,7 +39,15 @@ const AROUND_LOADED = `own.accounts <= CASE WHEN own.kind IN (${TELLING_SQL}) TH
 const OPEN_COUNTS = `CASE WHEN f.kind IN (${TELLING_SQL}) THEN ${countSql(MAX_COUNTED)} ELSE ${countSql(CROWD_LIMIT + 1)} END AS accounts,
         CASE WHEN f.kind IN (${TELLING_SQL}) THEN ${countSql(CROWD_LIMIT + 1, ` AND ${isLastingSql('c')}`)} END AS lasting`;
 const OPEN_LOADED = `((own.kind IN (${TELLING_SQL}) AND own.lasting <= ${CROWD_LIMIT} AND (own.accounts <= ${CROWD_LIMIT} OR ${isLastingSql('h')})) OR (own.kind NOT IN (${TELLING_SQL}) AND own.accounts <= ${WEAK_CROWD_LIMIT}))`;
+const ID = "data->>'buyerId'";
 const isOpen = (source) => TELLING.some(kind => countsLasting(source, kind));
+// An id as it was written and the one it is read under. SIGNS is what trim() of JavaScript takes away; LTRIM and RTRIM of Postgres know only spaces.
+const SIGNS = "'\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'";
+const RAW_ID = "t.data->>'buyerId'", READ_ID = `LTRIM(RTRIM(${RAW_ID}, ${SIGNS}), ${SIGNS})`;
+/** Written in one of the ways that rowsOfBuyer asks for. */
+const IS_READABLE = `(${RAW_ID} = ${READ_ID} OR ${RAW_ID} IN (${OUTER.flatMap(a => OUTER.map(b => `'${a}' || ${READ_ID} || '${b}'`)).join(', ')}))`;
+const SPELLINGS = OUTER.length ** 2;
+const manyOf = (n) => Array(n).fill('?').join(', ');
 const SQL = {
   // An older reading that arrives late changes nothing. A reading that was cut off does not know the first day.
   save: (n) => `INSERT INTO ${TABLE} (buyer_id, source, kind, fingerprint, key_id, row_count, first_seen_at, last_seen_at, read_at, cut_off, unreadable)
@@ -48,24 +56,25 @@ const SQL = {
       first_seen_at = CASE WHEN EXCLUDED.cut_off THEN LEAST(${TABLE}.first_seen_at, EXCLUDED.first_seen_at) ELSE EXCLUDED.first_seen_at END,
       last_seen_at = EXCLUDED.last_seen_at, read_at = EXCLUDED.read_at, cut_off = EXCLUDED.cut_off, unreadable = EXCLUDED.unreadable
     WHERE ${TABLE}.read_at <= EXCLUDED.read_at`,
-  // What the newest reading did not find any more, unless it did not see all rows. A mark that is cut off with fewer rows than the limit saw
-  // all rows and only had too many values. Whoever comes last cleans up.
-  tidy: (source) => `DELETE FROM ${TABLE} WHERE buyer_id = ? AND source = ? AND read_at < (SELECT m.read_at FROM ${TABLE} m WHERE m.buyer_id = ? AND m.source = ? AND ${IS_MARK} AND (NOT m.cut_off OR m.row_count < ${SOURCES[source].limit}))`,
-  mark: (source) => `SELECT m.key_id, m.read_at, m.cut_off, m.unreadable, CASE WHEN EXISTS (SELECT 1 FROM ${source} t WHERE t.data->>'buyerId' = m.buyer_id AND t.${SOURCES[source].changedAt} > m.read_at) THEN 1 ELSE 0 END AS outdated
+  // What the newest reading did not find any more, unless it did not see all rows. Whoever comes last cleans up.
+  tidy: `DELETE FROM ${TABLE} WHERE buyer_id = ? AND source = ? AND read_at < (SELECT m.read_at FROM ${TABLE} m WHERE m.buyer_id = ? AND m.source = ? AND ${IS_MARK} AND NOT m.cut_off)`,
+  mark: (source) => `SELECT m.key_id, m.read_at, m.cut_off, m.unreadable, CASE WHEN EXISTS (SELECT 1 FROM ${source} t WHERE ${RAW_ID} IN (${manyOf(SPELLINGS)}) AND t.${SOURCES[source].changedAt} > m.read_at) THEN 1 ELSE 0 END AS outdated
     FROM ${TABLE} m WHERE m.buyer_id = ? AND m.source = ? AND ${IS_MARK} LIMIT 1`,
   // One statement, so count and holders fit together.
-  around: (source) => `WITH own AS (SELECT f.kind, f.fingerprint, f.row_count, f.first_seen_at, f.last_seen_at, ${isStaleSql('f')} AS stale,
+  around: (source) => `WITH own AS (SELECT * FROM (SELECT f.kind, f.fingerprint, f.row_count, f.first_seen_at, f.last_seen_at, ${isStaleSql('f')} AS stale,
         ${isOpen(source) ? OPEN_COUNTS : AROUND_COUNTS}
-      FROM ${TABLE} f WHERE f.buyer_id = ? AND f.source = ? AND f.key_id = ? AND f.kind <> '${MARK}'
-      ORDER BY CASE WHEN f.kind IN (${TELLING_SQL}) THEN 0 ELSE 1 END, f.last_seen_at DESC, f.kind, f.fingerprint LIMIT ?)
+      FROM ${TABLE} f WHERE f.buyer_id = ? AND f.source = ? AND f.key_id = ? AND f.kind <> '${MARK}') v
+      ORDER BY CASE WHEN v.kind IN (${TELLING_SQL}) THEN 0 ELSE 1 END, CASE WHEN v.accounts > 1 THEN 0 ELSE 1 END, CASE WHEN ${isLastingSql('v')} THEN 0 ELSE 1 END, v.last_seen_at DESC, v.kind, v.fingerprint LIMIT ?)
     SELECT own.kind, own.fingerprint, own.row_count, own.first_seen_at, own.last_seen_at, own.stale, own.accounts, own.lasting,
       h.buyer_id AS other_id, h.row_count AS other_rows, h.first_seen_at AS other_first, h.last_seen_at AS other_last, ${isStaleSql('h')} AS other_stale
     FROM own LEFT JOIN ${TABLE} h ON h.source = ? AND h.kind = own.kind AND h.fingerprint = own.fingerprint AND h.buyer_id <> ?
       AND ${isOpen(source) ? OPEN_LOADED : AROUND_LOADED}`,
-  /** Buyers with a row that came after their last reading under this key, or that were never read. An id with
-   *  outer spaces is that of no account (buyerIdOf), nobody can record it. */
-  unread: (source) => `SELECT DISTINCT t.data->>'buyerId' AS buyer_id FROM ${source} t WHERE t.data->>'buyerId' <> ? AND t.data->>'buyerId' = TRIM(t.data->>'buyerId') AND NOT EXISTS (SELECT 1 FROM ${TABLE} m
-      WHERE m.buyer_id = t.data->>'buyerId' AND m.source = ? AND ${IS_MARK} AND m.key_id = ? AND m.read_at >= t.${SOURCES[source].changedAt}) LIMIT ?`,
+  /** Buyers with a row that came after their last reading under this key, or that were never read. */
+  unread: (source) => `SELECT DISTINCT ${READ_ID} AS buyer_id FROM ${source} t WHERE ${READ_ID} <> ? AND ${IS_READABLE} AND NOT EXISTS (SELECT 1 FROM ${TABLE} m
+      WHERE m.buyer_id = ${READ_ID} AND m.source = ? AND ${IS_MARK} AND m.key_id = ? AND m.read_at >= t.${SOURCES[source].changedAt}) LIMIT ?`,
+  /** Ids that recordBuyer does not find: more than one sign around them. Nobody can record them, so they do not keep "none" from being said, or one
+   *  such row would do that to everybody; the answer names them (`unreadIds`). */
+  unreadIds: (source) => `SELECT DISTINCT ${READ_ID} AS raw_id FROM ${source} t WHERE ${RAW_ID} <> ${READ_ID} AND NOT ${IS_READABLE} LIMIT ?`,
   /** Whether others were read under this key, but not all of what they used. */
   partly: `SELECT ${['m.cut_off', `(${TELLING.map(k => `',' || m.unreadable || ',' LIKE '%,${k},%'`).join(' OR ')})`].map((what, i) => `CASE WHEN EXISTS (SELECT 1 FROM ${TABLE} m WHERE m.source = ? AND ${IS_MARK} AND m.key_id = ? AND m.buyer_id <> ? AND ${what}) THEN 1 ELSE 0 END AS ${['cut_off', 'unreadable'][i]}`).join(', ')}`,
   clock: 'SELECT CURRENT_TIMESTAMP AS now',
@@ -96,32 +105,37 @@ export function createStore({ db, isPostgres = () => getDbBackendType() === 'pos
     /** The clock that also stamps the rows of the sources. The one of this machine may be ahead: rows would then count as read that were not. */
     async clock() { const [row] = await rowsOf(SQL.clock, [], 1); return isoOf(row?.now); },
 
-    /** The newest rows of a buyer. */
+    /** The newest rows of a buyer, also those whose id has a space around it. */
     async rowsOfBuyer(source, buyerId) {
       const { limit } = SOURCES[source];
-      const found = await ask('query', [source, "data->>'buyerId' = ?", [buyerId], limit + 1], 'source_failed');
-      if (!Array.isArray(found)) refuse('source_failed');
-      const rows = found.map(r => ({ data: rowData(r), created_at: r?.created_at }));
+      const [first, ...others] = spellingsOf(buyerId), rows = [];
+      // the id itself apart: only = reads a long list in the order of the index and stops at the limit
+      for (const ids of [[first], others]) {
+        const found = await ask('query', [source, ids.length === 1 ? `${ID} = ?` : `${ID} IN (${manyOf(ids.length)})`, ids, limit + 1], 'source_failed');
+        if (!Array.isArray(found)) refuse('source_failed');
+        rows.push(...found.map(r => ({ data: rowData(r), created_at: r?.created_at })));
+      }
       // a row that was not asked for means that the filter did not work
-      if (!rows.every(r => r.data && String(r.data.buyerId) === buyerId)) refuse('source_failed');
+      if (!rows.every(r => r.data && buyerIdOf(r.data.buyerId) === buyerId)) refuse('source_failed');
+      rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
       return { rows: rows.slice(0, limit), cutOff: rows.length > limit };
     },
 
-    /** prints: [{ kind, fingerprint, rows, firstAt, lastAt }]; rowsCut: not all rows were read; cutOff: that, or not all values are in prints.
+    /** prints: [{ kind, fingerprint, rows, firstAt, lastAt }]; cutOff: not all rows were read.
      *  @returns {Promise<boolean>} false: a newer reading was there already */
-    async save(source, buyerId, { prints, rows, rowsCut, cutOff, unreadable, keyId, at }) {
+    async save(source, buyerId, { prints, rows, cutOff, unreadable, keyId, at }) {
       // sorted, so that two saves at a time lock the rows in the same order
       const list = [...prints].sort((a, b) => (`${a.kind}:${a.fingerprint}` < `${b.kind}:${b.fingerprint}` ? -1 : 1));
       const mark = { kind: MARK, fingerprint: '', rows, firstAt: null, lastAt: null };
-      const params = [...list, mark].flatMap(p => [buyerId, source, p.kind, p.fingerprint, keyId, p.rows, p.firstAt, p.lastAt, at, p === mark ? cutOff : rowsCut, p === mark ? unreadable.join() : '']);
+      const params = [...list, mark].flatMap(p => [buyerId, source, p.kind, p.fingerprint, keyId, p.rows, p.firstAt, p.lastAt, at, cutOff, p === mark ? unreadable.join() : '']);
       const saved = await change(SQL.save(list.length + 1), params);
-      await change(SQL.tidy(source), [buyerId, source, buyerId, source]);
+      await change(SQL.tidy, [buyerId, source, buyerId, source]);
       return saved === list.length + 1;
     },
 
     /** @returns {Promise<{ keyId, readAt, cutOff, unreadable: string[], outdated }|null>} null: never read */
     async markOf(source, buyerId) {
-      const [row] = await rowsOf(SQL.mark(source), [buyerId, source], 1);
+      const [row] = await rowsOf(SQL.mark(source), [...spellingsOf(buyerId), buyerId, source], 1);
       if (!row) return null;
       if (typeof row.key_id !== 'string' || !isFlag(row.cut_off) || !isFlag(row.outdated) || typeof row.unreadable !== 'string') refuse('not_the_query');
       return { keyId: row.key_id, readAt: isoOf(row.read_at), cutOff: Boolean(row.cut_off), unreadable: Object.keys(KINDS).filter(k => row.unreadable.split(',').includes(k)), outdated: Boolean(row.outdated) };
@@ -144,6 +158,13 @@ export function createStore({ db, isPostgres = () => getDbBackendType() === 'pos
     async unread(source, buyerId, keyId) {
       const rows = await rowsOf(SQL.unread(source), [buyerId, source, keyId, MAX_UNREAD + 1], MAX_UNREAD + 1);
       return { count: Math.min(MAX_UNREAD, rows.filter(r => r.buyer_id === buyerIdOf(r.buyer_id)).length), more: rows.length > MAX_UNREAD };
+    },
+
+    /** @returns {Promise<boolean>} whether rows stand under an id that no reading finds */
+    async unreadIds(source) {
+      const rows = await rowsOf(SQL.unreadIds(source), [MAX_UNREAD + 1], MAX_UNREAD + 1);
+      if (!rows.every(r => typeof r.raw_id === 'string')) refuse('not_the_query');
+      return rows.some(r => buyerIdOf(r.raw_id) !== null);
     },
 
     /** @returns {Promise<{ cutOff: boolean, unreadable: boolean }>} of the others: not all rows or values read; a card or device that could not be read */

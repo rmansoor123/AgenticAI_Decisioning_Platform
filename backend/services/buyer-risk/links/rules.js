@@ -54,9 +54,10 @@ function strengthOf(isOpen, telling) {
   return TELLING.every(k => telling.some(s => s.own.kind === k)) ? 'strong' : 'possible';
 }
 
-function textOf(kinds, alsoShared, isOpen, confirmed) {
+function textOf(kinds, alsoShared, isOpen, confirmed, accounts) {
   return [
     `These accounts share ${listed([...kinds, ...alsoShared].map(k => NAMES[k]))}.`, `That can be harmless: ${kinds.map(k => INNOCENT[k]).join('; ')}.`, 'It does not say who uses them.',
+    accounts > 2 ? `${accounts} accounts on record have ${kinds.length > 1 ? 'the rarest of these' : `this ${kinds[0]}`}.` : null,
     isOpen ? 'Anybody can enter a transaction under any buyer, without a login, so somebody else may have made this link.' : null,
     confirmed ? null : 'The last reading did not reach the rows that this rests on; they may be gone.',
   ].filter(Boolean).join(' ');
@@ -67,8 +68,9 @@ function textOf(kinds, alsoShared, isOpen, confirmed) {
  *   rows, firstAt, lastAt, confirmed }] }], one entry for each value; accounts: how many have it, this one included (from the limit on
  *   "more" is enough); lasting: how many of them used it on more than one day, needed for devices of transactions; holders: the others, may
  *   be left out for a crowd; confirmed: false when the last reading of that account did not find it again and could not rule it out
- * @returns {{ links: { buyerId, strength, kinds, alsoShared, values, confirmed, rows: { own, other }, reasons, text }[], shared: { kind, accounts, lasting?, crowd }[] }}
- *   strong links first, then by id. kinds: what makes the link; values: how many such values are shared; rows: the most rows that one of
+ * @returns {{ links: { buyerId, strength, kinds, alsoShared, values, accounts, lasting, confirmed, rows: { own, other }, reasons, text }[], shared: { kind, accounts, lasting?, crowd }[] }}
+ *   strong links first, then by id. kinds: what makes the link; values: how many such values are shared; accounts, lasting: how many
+ *   accounts have the rarest of them (lasting null in Payments, where it is not counted); rows: the most rows that one of
  *   them stands in, on each side. shared: every value that others have too; for devices of transactions with both numbers, and only `lasting`
  *   makes the crowd. With more accounts than the limit those with one day of use are counted and not listed. Throws `buyer_links_input_invalid`: an empty list would read as "none".
  */
@@ -92,10 +94,11 @@ export function linksFrom(input) {
     if (telling.length === 0) continue;
     const kinds = ordered(telling.map(p => p.own.kind)), alsoShared = ordered(all.map(p => p.own.kind)).filter(k => !kinds.includes(k));
     const confirmed = telling.some(p => p.own.confirmed !== false && p.other.confirmed !== false);
+    const rarest = telling.map(p => p.own).reduce((a, b) => (b.accounts < a.accounts ? b : a));
     links.push({
-      buyerId, strength: strengthOf(isOpen, telling), kinds, alsoShared, values: telling.length, confirmed,
+      buyerId, strength: strengthOf(isOpen, telling), kinds, alsoShared, values: telling.length, accounts: rarest.accounts, lasting: rarest.lasting ?? null, confirmed,
       rows: { own: Math.max(...telling.map(p => p.own.rows)), other: Math.max(...telling.map(p => p.other.rows)) },
-      reasons: [...new Set([...kinds, ...alsoShared].flatMap(k => HARMLESS_REASONS[k])), ...(isOpen ? [ANYBODY] : [])], text: textOf(kinds, alsoShared, isOpen, confirmed),
+      reasons: [...new Set([...kinds, ...alsoShared].flatMap(k => HARMLESS_REASONS[k])), ...(isOpen ? [ANYBODY] : [])], text: textOf(kinds, alsoShared, isOpen, confirmed, rarest.accounts),
     });
   }
   const kindOrder = Object.keys(KINDS);

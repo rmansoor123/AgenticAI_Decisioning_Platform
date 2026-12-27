@@ -11,7 +11,7 @@ import { KINDS } from './rules.js';
 const ID_MAX = 200, TEXT_MAX = 300, DEVICE_MIN = 8;
 const NO_VALUE = new Set(['undefined', 'null', 'unknown', 'n/a', 'none', 'guest', 'anonymous', 'device', 'test', 'default', '[object object]']);
 /** What programs send when they have no device: words, digits in a row, MD5 and SHA-256 of the empty text. */
-const NO_DEVICE = new Set(['unknown-device', 'unknowndevice', 'not-available', 'notavailable', 'undefined-undefined', 'null-null', '1234567890', '0123456789', 'd41d8cd98f00b204e9800998ecf8427e', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']);
+const NO_DEVICE = new Set(['unknown-device', 'unknowndevice', 'not-available', 'notavailable', 'undefined-undefined', 'null-null', 'test-device', 'placeholder', 'unavailable', 'not-provided', 'no-device', 'fingerprint', '12345678', '1234567890', '0123456789', 'd41d8cd98f00b204e9800998ecf8427e', 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']);
 const isBlank = (text) => text === '' || NO_VALUE.has(text.toLowerCase());
 
 /** An id that belongs to one buyer, else null. Same meaning as idOf in ../facts/read.js (B2). */
@@ -19,6 +19,12 @@ export function buyerIdOf(value) {
   const id = typeof value === 'string' || Number.isFinite(value) ? String(value).trim() : '';
   return isBlank(id) || id.length > ID_MAX || [...id].some(c => c < ' ') ? null : id;
 }
+
+/** What may stand around an id by mistake and is read as if it did not: one of these on each side. */
+export const OUTER = Object.freeze(['', ' ', '\t', '\n', '\r', '\u00a0']);
+/** Every way of writing an id that is read under it, the id itself first. An index can look for them; an id with more around it cannot be found
+ *  that way. Capital letters make another id, as on the platform. */
+export const spellingsOf = (id) => OUTER.flatMap(before => OUTER.map(after => `${before}${id}${after}`));
 
 /** Stated, but not comparable. null: nothing to compare. */
 const UNREADABLE = Symbol('unreadable');
@@ -56,7 +62,8 @@ const addressOf = read((text) => {
 const keyed = (kind) => { const re = hashRe(kind); return read(text => (re.test(text) ? text : UNREADABLE)); };
 
 const NO_USE = new Set(['REFUND', 'PAYOUT', 'ADJUSTMENT']);
-/** at: when it happened. changedAt: the column that tells whether there is something newer than the last reading. */
+/** at: when it happened. changedAt: the column that tells whether there is something newer than the last reading. A transaction that is stored again
+ *  under its own id with another buyer or device keeps created_at, so that is not noticed until the next recordBuyer; no route does that today. */
 export const SOURCES = Object.freeze({
   transactions: {
     simulated: false, limit: 500, changedAt: 'created_at', at: (d) => d.createdAt ?? d.timestamp, isUse: (d) => !NO_USE.has(String(d.type).toUpperCase()),

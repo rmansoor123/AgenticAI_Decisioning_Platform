@@ -91,6 +91,14 @@ describe('what is said', () => {
     expect(both.confirmed).toBe(true);
     expect(both.text).not.toMatch(/may be gone/);
   });
+  it('every link tells how many accounts have what it rests on; of several shared values the rarest', () => {
+    const strangers = linksFrom({ source: 'transactions', values: [value('device', [holder('B'), holder('C')], { accounts: 60, lasting: 3 })] }).links;
+    expect(strangers.map(l => [l.accounts, l.lasting])).toEqual([[60, 3], [60, 3]]);
+    expect(strangers[0].text).toMatch(/60 accounts/);
+    const [link] = linksFrom({ source: 'transactions', values: [value('device', [holder('B')], { accounts: 60, lasting: 3 }), value('device', [holder('B')])] }).links;
+    expect([link.accounts, link.lasting]).toEqual([2, 2]);
+    expect(linksFrom({ source: 'pay_checkouts', values: [value('card', [holder('B'), holder('C')])] }).links[0]).toMatchObject({ accounts: 3, lasting: null });
+  });
   it('tells on how many rows of each side it rests; strong links first', () => {
     const { links } = linksFrom({ source: 'pay_checkouts', values: [value('card', [holder('A', once), holder('Z')]), value('device', [holder('Z', once)], { rows: 7 })] });
     expect(links.map(l => l.buyerId)).toEqual(['Z', 'A']);

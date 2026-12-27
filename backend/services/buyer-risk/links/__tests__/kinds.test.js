@@ -30,7 +30,7 @@ describe('values of a transaction', () => {
   });
   it('placeholders of programs are no device, whoever sends them: they would link strangers', () => {
     const md5 = 'd41d8cd98f00b204e9800998ecf8427e', sha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
-    for (const deviceFingerprint of ['unknown-device', 'Unknown_Device', 'not-available', 'undefined-undefined', '[object Object]', '1234567890', md5, md5.toUpperCase(), sha]) expect(of('transactions', row({ deviceFingerprint }))).toEqual({ values: [], unreadable: [] });
+    for (const deviceFingerprint of ['unknown-device', 'Unknown_Device', 'not-available', 'undefined-undefined', '[object Object]', '1234567890', 'test-device', 'placeholder', 'unavailable', 'not_provided', 'No device', 'fingerprint', '12345678', md5, md5.toUpperCase(), sha]) expect(of('transactions', row({ deviceFingerprint }))).toEqual({ values: [], unreadable: [] });
     expect(buyerIdOf('1234567890')).toBe('1234567890');
   });
   it('a device needs eight characters, an address ten and a number', () => {

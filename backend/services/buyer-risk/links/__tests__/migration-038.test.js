@@ -12,7 +12,8 @@ it('the Postgres file has the same table and index, and changes nothing that exi
   expect(names(/^ {4}([a-z_]+) (?:TEXT|TIMESTAMPTZ|BOOLEAN|INTEGER)(?: NOT NULL)?(?: DEFAULT '')?,$/gm)).toEqual(COLUMNS);
   expect(pg).toContain(`PRIMARY KEY (${KEY.join(', ')})`);
   expect(names(/CREATE INDEX IF NOT EXISTS (.+);/g)).toEqual([`${INDEX.name} ON ${TABLE} (${INDEX.fields.join(', ')})`]);
-  expect(pg).not.toMatch(/\b(DROP|ALTER|DELETE|TRUNCATE|UPDATE|INSERT|REFERENCES)\b/i);
+  expect(pg).not.toMatch(/\b(DROP|DELETE|TRUNCATE|UPDATE|INSERT|REFERENCES)\b/i);
+  expect(names(/(ALTER .+);/g)).toEqual([`ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS unreadable TEXT NOT NULL DEFAULT ''`]);
 });
 
 it('run twice it keeps the rows; down takes away only what it made', () => {
@@ -31,5 +32,17 @@ it('run twice it keeps the rows; down takes away only what it made', () => {
     migration.down(db);
     migration.down(db);
     expect(schema()).toEqual(before);
+  } finally { db.close(); }
+});
+
+it('a table in its first form, without `unreadable`, gets the column and keeps its rows', () => {
+  const db = new Database(':memory:');
+  try {
+    const old = COLUMNS.filter(c => c !== 'unreadable');
+    db.exec(`CREATE TABLE ${TABLE} (${old.map(c => `${c} TEXT`).join(', ')}, PRIMARY KEY (${KEY.join(', ')}))`);
+    db.prepare(`INSERT INTO ${TABLE} VALUES (${old.map(() => "'x'").join(', ')})`).run();
+    migration.up(db);
+    migration.up(db);
+    expect(db.prepare(`SELECT * FROM ${TABLE}`).all()).toEqual([{ ...Object.fromEntries(old.map(c => [c, 'x'])), unreadable: '' }]);
   } finally { db.close(); }
 });

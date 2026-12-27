@@ -27,6 +27,8 @@ export const up = (db) => {
       PRIMARY KEY (${KEY.join(', ')})
     )
   `);
+  // the table in its first form, made before the review
+  if (!db.prepare(`PRAGMA table_info(${TABLE})`).all().some(c => c.name === 'unreadable')) db.exec(`ALTER TABLE ${TABLE} ADD COLUMN unreadable TEXT NOT NULL DEFAULT ''`);
   db.exec(`CREATE INDEX IF NOT EXISTS ${INDEX.name} ON ${TABLE} (${INDEX.fields.join(', ')})`);
 };
 

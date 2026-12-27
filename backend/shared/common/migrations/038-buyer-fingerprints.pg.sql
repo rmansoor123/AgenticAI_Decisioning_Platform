@@ -15,4 +15,6 @@ CREATE TABLE IF NOT EXISTS buyer_fingerprints (
     unreadable TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (buyer_id, source, kind, fingerprint)
 );
+-- the table in its first form, made before the review
+ALTER TABLE buyer_fingerprints ADD COLUMN IF NOT EXISTS unreadable TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_buyer_fingerprints_value ON buyer_fingerprints (source, kind, fingerprint);
