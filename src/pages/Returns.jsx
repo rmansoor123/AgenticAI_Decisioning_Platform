@@ -38,7 +38,7 @@ export default function Returns() {
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
               <DollarSign className="w-4 h-4 text-pink-400" />
-              <span className="text-sm text-gray-400">Total Refunds</span>
+              <span className="text-sm text-gray-400">Refunds asked for, all returns</span>
             </div>
             <div className="text-2xl font-bold text-pink-400">${stats.totalRefunds?.toLocaleString() || '0'}</div>
           </div>
@@ -52,7 +52,7 @@ export default function Returns() {
           <div className="bg-[#1a1f2e] rounded-xl border border-gray-800 p-4">
             <div className="flex items-center gap-2 mb-2">
               <AlertTriangle className="w-4 h-4 text-gray-400" />
-              <span className="text-sm text-gray-400">With a score of the agent above 0</span>
+              <span className="text-sm text-gray-400">Stored score above 0 (agent or sample data)</span>
             </div>
             <div className="text-2xl font-bold text-white">{stats.flagged || 0}</div>
           </div>
@@ -68,19 +68,20 @@ export default function Returns() {
           <table className="w-full">
             <thead className="bg-[#141824] sticky top-0">
               <tr className="text-xs text-gray-500">
+                <th className="px-4 py-3 text-left">Details</th>
                 <th className="px-4 py-3 text-left">Return ID</th>
                 <th className="px-4 py-3 text-left">Reason</th>
                 <th className="px-4 py-3 text-left">Purchase</th>
                 <th className="px-4 py-3 text-left">Refund</th>
                 <th className="px-4 py-3 text-left">Paid By</th>
                 <th className="px-4 py-3 text-left">Status</th>
-                <th className="px-4 py-3 text-left">Score of the agent</th>
-                <th className="px-4 py-3 text-left">Details</th>
+                <th className="px-4 py-3 text-left">Stored score</th>
               </tr>
             </thead>
             <tbody>
               {records.map((r, i) => (
                 <tr key={r.returnId ?? r.return_id ?? i} className="border-t border-gray-800/50 hover:bg-gray-800/30">
+                  <td className="px-4 py-3"><OpenButton id={r.returnId ?? r.return_id} selected={selected} onOpen={open} /></td>
                   <td className="px-4 py-3">
                     <span className="font-mono text-xs text-pink-400">{r.returnId ?? r.return_id}</span>
                   </td>
@@ -94,7 +95,6 @@ export default function Returns() {
                     <RowStatus row={r} />
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-300">{r.riskScore ?? '—'}</td>
-                  <td className="px-4 py-3"><OpenButton id={r.returnId ?? r.return_id} selected={selected} onOpen={open} /></td>
                 </tr>
               ))}
               {records.length === 0 && (

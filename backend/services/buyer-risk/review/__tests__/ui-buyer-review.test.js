@@ -1,23 +1,26 @@
 // Buyer risk B3b-1: the pages Returns and Buyer Trust, mounted without a browser. Their answers come from the real view and the real decision over
 // invented rows, so page and server cannot drift apart.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'fs';
 import * as React from 'react';
-import { mount, stubServer, stubStorage, words } from '../../../../__tests__/helpers/mini-dom.js';
+import { mount, nameOf, stubServer, stubStorage, words } from '../../../../__tests__/helpers/mini-dom.js';
 import { answerPatch, BUYER_KIND, NAME_MAX, REASON_MAX, RETURN_KIND } from '../../../business/buyer-decisions.js';
 import { BUYER_FACT_CODES, RETURN_FACT_CODES } from '../../facts/index.js';
 import { QUERIES } from '../../facts/sources.js';
 import { reviewOf } from '../index.js';
-import { addState, createWorld, idOfState, reading, STATE_NAMES } from './helpers/world.js';
+import { addCase, addState, createWorld, idOfState, reading, STATE_NAMES } from './helpers/world.js';
 
 const UI = '../../../../../src/';
 const f = await import(`${UI}components/buyer-risk/reviewFormat.js`);
 const { default: Returns } = await import(`${UI}pages/Returns.jsx`);
 const { default: BuyerTrust } = await import(`${UI}pages/BuyerTrust.jsx`);
+const { default: CaseQueue } = await import(`${UI}pages/CaseQueue.jsx`);
+const { default: Layout } = await import(`${UI}components/Layout.jsx`);
 const { MemoryRouter } = await import('react-router-dom');
 
 const KINDS = [
   { table: 'returns', about: RETURN_KIND, base: '/api/returns', page: Returns, param: 'return', refuse: 'Refuse the return', approve: 'Approve the return' },
-  { table: 'buyer_checks', about: BUYER_KIND, base: '/api/buyer-trust', page: BuyerTrust, param: 'check', refuse: 'Restrict the buyer', approve: 'Approve the buyer' },
+  { table: 'buyer_checks', about: BUYER_KIND, base: '/api/buyer-trust', page: BuyerTrust, param: 'check', refuse: 'Mark as restricted', approve: 'Approve the buyer' },
 ];
 let world, page, server, storage, over;
 beforeEach(() => { world = createWorld(); over = {}; storage = { 'ts-admin-token': 'token-1234567', 'ts-actor': 'Anna' }; stubStorage(storage); vi.spyOn(console, 'error').mockImplementation(() => {}); });
@@ -100,7 +103,7 @@ describe.each(KINDS.map(k => [k.table, k]))('%s: the page', (_name, k) => {
   });
   it('shows statements as statements, the facts, the proposal with its reason, and what follows', async () => {
     await open(k, 'known');
-    expect(section('What was stated')).toContain(f.STATED_NOTE);
+    expect(section('What was stated')).toContain(f.KIND[k.about.kind].statedNote);
     expect(section('What the agent proposes')).toContain('a person has to look at it');
     expect(section('What happens when you decide')).toContain('No money moves');
     expect(section('What happens when you decide')).toContain('Nobody is told automatically');
@@ -194,6 +197,105 @@ describe.each(KINDS.map(k => [k.table, k]))('%s: the page', (_name, k) => {
     await page.click('Read again'); await settle();
     expect(page.text()).toContain('What the records say');
   });
+  it('the buttons are locked while the page is read again, also with name and reason', async () => {
+    await open(k, 'known'); await write();
+    let go; const gate = new Promise(r => { go = r; });
+    over.answer = async (p) => { if (p.includes('/review')) await gate; };
+    await page.click('Read again');
+    for (const name of [k.approve, k.refuse, 'Keep in review']) expect(page.isOff(page.button(name))).toBe(true);
+    go(); await settle();
+    expect(page.isOff(page.button(k.refuse))).toBe(false);
+  });
+  it('after a wrong token the facts are gone from the page', async () => {
+    await open(k, 'known');
+    over.answer = async (p) => (p.includes('/review') ? { status: 401, error: 'x', adminRequired: true } : null);
+    await page.type('Safety admin token', 'bad-token-1'); await page.click('Save token'); await settle();
+    expect(page.text()).toContain(f.LOGIN_TEXT.wrong);
+    expect(page.text()).not.toMatch(/What the records say|What was stated/);
+  });
+  it('cases that could not be read are said, not taken for none', async () => {
+    addState(world, k.table, 'unknown');
+    world.broken.set('read cases', 'fail');
+    await open(k, 'known');
+    expect(page.text()).toContain('It could not be read whether a case is open.');
+    await write(); await page.click(k.refuse); await settle();
+    expect(words(page.find('status')[0])).toContain('The cases could not be read, so a case may still be open.');
+  });
+  it('the refusals each have their words: no answer in time, still running, and a text that cannot be stored', async () => {
+    await open(k, 'known'); await write();
+    for (const [answered, text] of [[{ status: 503, error: 'x' }, 'not known whether the decision was stored'], [{ status: 409, error: 'x', codes: ['still_running'] }, 'The agent is still working'], [{ status: 409, error: 'x', codes: ['past_decision'] }, f.PAST],
+      [{ status: 400, error: 'x', codes: ['reviewer_invalid'] }, 'your name'], [{ status: 400, error: 'x', codes: ['reason_invalid'] }, 'the reason'], [{ status: 500, error: 'x' }, 'Not saved: the server refused']]) {
+      over.answer = async (_p, method) => (method === 'PATCH' ? answered : null);
+      await page.click(k.refuse); await settle();
+      expect(words(page.find('alert')[0])).toContain(text);
+    }
+  });
+  it('after a decision the list is read again, and the page says that it is decided', async () => {
+    const id = await open(k, 'known'); await write();
+    expect(page.text()).not.toContain(f.ALREADY);
+    const row = () => words(page.root.all(n => n.localName === 'tr').find(n => words(n).includes(id)));
+    expect(row()).not.toContain(f.statusText(k.about.refuse));
+    await page.click(k.refuse); await settle();
+    expect(row()).toContain(f.statusText(k.about.refuse));
+    expect(page.text()).toContain(f.ALREADY);
+  });
+  it('the list can be limited to one status', async () => {
+    addState(world, k.table, 'known');
+    await open(k);
+    await page.choose('Show status', k.about.refuse); await settle();
+    expect(server.calls.at(-1).path).toBe(`${k.base}?limit=50&status=${k.about.refuse}`);
+  });
+  it('the button to open a row stands first, so nobody has to scroll to the right on a phone', async () => {
+    addState(world, k.table, 'known');
+    await open(k);
+    const [head, row] = page.root.all(n => n.localName === 'tr');
+    expect(words(head.childNodes[0])).toBe('Details');
+    expect(words(row.childNodes[0])).toBe('Look at it');
+    expect(new Set([head, row].map(r => r.childNodes.length)).size).toBe(1);
+  });
+  it('a word that few people know is explained, and what was not searched is said once', async () => {
+    addState(world, k.table, 'many');
+    await open(k, 'known');
+    expect(page.text().match(/[^.]*A chargeback means[^.]*\./g)).toHaveLength(1);
+    expect(page.root.all(n => n.getAttribute('data-fact') !== null).some(n => / No /.test(words(n)))).toBe(true);
+    expect(page.text().match(/written in another way/g)).toHaveLength(1);
+    expect(page.text()).not.toMatch(/Spellings that mix|outer space/);
+  });
+  it('without a "no" nothing is said about the search', async () => {
+    over.review = { take: async () => null };
+    await open(k, 'known');
+    expect(page.text()).not.toMatch(/written in another way/);
+  });
+  it('a stored name that is too long is named as the cause', async () => {
+    storage['ts-actor'] = 'x'.repeat(101);
+    await open(k, 'known'); await write();
+    expect(page.isOff(page.button(k.refuse))).toBe(true);
+    expect(page.text()).toContain(f.NAME_TOO_LONG);
+    await page.type('Your name', 'Eva');
+    expect(page.isOff(page.button(k.refuse))).toBe(false);
+    expect(page.text()).not.toContain(f.NAME_TOO_LONG);
+  });
+  it('keep in review after a decision says that the case is open again, or that there is none', async () => {
+    const id = await open(k, 'known'); await write();
+    await page.click(k.refuse); await settle();
+    await write(); await page.click('Keep in review'); await settle();
+    expect(words(page.find('status')[0])).toContain(`The case is open again: CASE-${id}.`);
+    await page.unmount(); server.restore();
+    await open(k, 'decided'); await write();
+    await page.click('Keep in review'); await settle();
+    expect(words(page.find('status')[0])).toContain('There is no open case for it, so it waits only here.');
+  });
+  it('leaving the page or the row ends the request, so the server can stop reading', async () => {
+    addState(world, k.table, 'known');
+    await open(k);
+    let signal;
+    const fetching = globalThis.fetch;
+    globalThis.fetch = (p, options) => { if (p.includes('/review')) { signal = options.signal; return new Promise(() => {}); } return fetching(p, options); };
+    await page.click(`Look at ${idOfState(k.table, 'known')}`);
+    expect(signal.aborted).toBe(false);
+    await page.click('Close details');
+    expect(signal.aborted).toBe(true);
+  });
   it('a name is needed too', async () => {
     storage['ts-actor'] = '';
     await open(k, 'known'); await write();
@@ -234,4 +336,65 @@ it('several orders under one number are said to be no fault of the buyer, a gift
   await page.click('Read again'); await settle();
   expect(page.text()).toContain(f.PAST);
   expect(page.buttons().map(words)).not.toContain('Refuse the return');
+});
+
+it('what is said about a decision: only what is true', () => {
+  expect(f.KIND.return.follows).toContain('Later checks read the status: an approved return counts as paid back when another return of the same order is checked, a refused one does not.');
+  expect(f.KIND.buyer.follows).toContain('Nothing else in the platform reads it yet: a buyer who is marked as restricted can still buy and send things back.');
+  for (const kind of ['return', 'buyer']) expect(f.KIND[kind].follows.at(-1)).toMatch(/^Approving or .* closes the open case\. Keeping it in review leaves the case open, or opens it again if a decision had closed it\.$/);
+  expect(f.KIND.return.statedNote).toContain('What is ticked counts neither for nor against the buyer');
+  expect(f.KIND.return.statedNote).toContain('The refund asked for and the numbers are compared with the records');
+  expect(f.KIND.buyer.statedNote).not.toMatch(/neither for nor against|ticked/);
+});
+it('before and after the delivery are not mixed up', () => {
+  const line = (days, answer) => f.valueText({ code: 'returned_after_delivery', answer, value: { days } });
+  expect([line(3, 'yes'), line(-2, 'no'), line(1, 'yes')]).toEqual(['3 days after the delivery.', '2 days before the delivery.', '1 day after the delivery.']);
+});
+it('sample scores are not called scores of the agent, and the sum of refunds says what it adds', async () => {
+  addState(world, 'returns', 'known');
+  await open(KINDS[0]);
+  expect(page.text()).not.toMatch(/[Ss]core of the agent|Total Refunds/);
+  expect(page.text()).toContain('Refunds asked for, all returns');
+  expect(page.text()).toContain('Stored score above 0 (agent or sample data)');
+});
+
+describe('the pages around it', () => {
+  const show = async (element, answers) => { server = stubServer(answers); page = await mount(React.createElement(MemoryRouter, { initialEntries: ['/returns'] }, element)); };
+  afterEach(() => { delete window.innerWidth; });
+  it('the case page says in words, and without green, that a person decided; the other results stay as they were', async () => {
+    const id = addState(world, 'returns', 'known');
+    await answerPatch(world.db, RETURN_KIND, id, { status: 'DENIED', reason: 'r', reviewer: 'n', seen: { status: 'UNDER_INVESTIGATION', updatedAt: world.get('returns', 'return_id', id).updatedAt } }, []);
+    addCase(world, 'returns', 'X', { caseId: 'CASE-FALSE', status: 'RESOLVED', resolution: 'FALSE_POSITIVE', resolvedAt: new Date().toISOString() });
+    await show(React.createElement(CaseQueue), async (p) => { const c = world.cases().find(x => p.endsWith(`/cases/${x.caseId}`)); return c ?? (p.includes('/stats') ? {} : world.cases()); });
+    const result = async (caseId) => {
+      await page.press(page.root.all(n => n.localName === 'tr' && words(n).includes(caseId))[0]);
+      const box = page.root.all(n => words(n) === 'Resolution')[0].parentNode;
+      return [words(box), [box, ...box.all(() => true)].map(n => n.getAttribute('class') ?? '').join(' ')];
+    };
+    const [text, look] = await result(`CASE-${id}`);
+    expect(text).toContain('A person decided on the page of the return or the buyer check: Refused');
+    expect(text).not.toContain('DECIDED_BY_PERSON');
+    expect(look).not.toMatch(/green|red|orange|yellow/);
+    const [other, green] = await result('CASE-FALSE');
+    expect(other).toContain('FALSE_POSITIVE');
+    expect(green).toMatch(/green/);
+  });
+  it.each([[767, 'Open the menu'], [768, 'Close the menu'], [1280, 'Close the menu']])('at %i px the menu says "%s", and a link closes it only on a phone', async (width, first) => {
+    window.innerWidth = width;
+    await show(React.createElement(Layout), () => ({}));
+    const label = () => nameOf(page.button(/the menu$/));
+    expect(label()).toBe(first);
+    if (width < 768) await page.click('Open the menu');
+    await page.press(page.root.all(n => n.localName === 'a' && words(n) === 'Buyer Trust')[0]);
+    expect(label()).toBe(first);
+    if (width < 768) await page.click('Open the menu');
+    await page.press(page.root.all(n => n.localName === 'a' && words(n) === 'Dashboard')[0]);
+    expect(label()).toBe(first);
+  });
+  it('the page has its address, and the live check links to it', () => {
+    const read = (path) => readFileSync(new URL(`${UI}${path}`, import.meta.url), 'utf8');
+    expect(read('App.jsx')).toContain('<Route path="/buyer-trust" element={<BuyerTrust />} />');
+    expect(read('App.jsx')).toContain("import BuyerTrust from './pages/BuyerTrust'");
+    expect(read('pages/BuyerTrustLive.jsx')).toContain('href={`/buyer-trust?check=${encodeURIComponent(result.entityId)}`}');
+  });
 });

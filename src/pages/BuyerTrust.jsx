@@ -8,7 +8,7 @@ import { useRows } from '../components/buyer-risk/useRows'
 import { fmtTime } from '../components/ato/atoFormat'
 
 const FILTERS = ['FLAG', 'EVALUATING', 'APPROVE', 'RESTRICT']
-const HEAD = ['Check', 'Buyer', 'Seller', 'Made (UTC)', 'The agent proposed', 'Status', 'Details']
+const HEAD = ['Details', 'Check', 'Buyer', 'Seller', 'Made (UTC)', 'The agent proposed', 'Status']   // the button first: on a phone the table is wider than the page
 
 export default function BuyerTrust() {
   const [params, setParams] = useSearchParams()   // ?check=<id>: one check can be linked to
@@ -33,13 +33,13 @@ export default function BuyerTrust() {
             <tbody>
               {rows.map(r => (
                 <tr key={r.check_id} className="border-t border-gray-800/50 text-xs text-gray-300">
+                  <td className="px-4 py-3"><OpenButton id={r.check_id} selected={selected} onOpen={open} /></td>
                   <td className="px-4 py-3 font-mono">{r.check_id}</td>
                   <td className="px-4 py-3 font-mono">{r.buyerId ?? 'not named'}</td>
                   <td className="px-4 py-3 font-mono">{r.sellerId ?? '—'}</td>
                   <td className="whitespace-nowrap px-4 py-3">{fmtTime(r.createdAt)}</td>
                   <td className="px-4 py-3">{r.riskAssessment?.decision ? proposalText(r.riskAssessment.decision) : '—'}</td>
                   <td className="px-4 py-3"><RowStatus row={r} /></td>
-                  <td className="px-4 py-3"><OpenButton id={r.check_id} selected={selected} onOpen={open} /></td>
                 </tr>
               ))}
               {rows.length === 0 && <tr><td colSpan={HEAD.length} className="px-4 py-8 text-center text-sm text-gray-400">{error ? 'The checks could not be loaded.' : 'No buyer checks found'}</td></tr>}

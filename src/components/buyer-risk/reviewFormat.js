@@ -9,24 +9,26 @@ const REVIEW_LABEL = 'Keep in review'
 export const KIND = Object.freeze({
   return: {
     base: '/api/returns', noun: 'return', title: 'Return', approve: 'APPROVED', refuse: 'DENIED', review: 'UNDER_REVIEW',
+    statedNote: 'These are statements of whoever filed this, and nobody checked them. What is ticked counts neither for nor against the buyer. The refund asked for and the numbers are compared with the records, and so is the reason when the goods are said to be late or missing.',
     labels: { APPROVED: 'Approve the return', DENIED: 'Refuse the return', UNDER_REVIEW: REVIEW_LABEL },
     follows: [
       'The status of the return changes in this platform.',
       'No money moves. An approval pays nothing back; a refund is a separate step outside this page.',
       'Nobody is told automatically, neither the buyer nor the seller.',
       'Later checks read the status: an approved return counts as paid back when another return of the same order is checked, a refused one does not.',
-      'The open case is closed, unless you keep the return in review.'
+      'Approving or refusing closes the open case. Keeping it in review leaves the case open, or opens it again if a decision had closed it.'
     ]
   },
   buyer: {
     base: '/api/buyer-trust', noun: 'buyer check', title: 'Buyer check', approve: 'APPROVE', refuse: 'RESTRICT', review: 'FLAG',
-    labels: { APPROVE: 'Approve the buyer', RESTRICT: 'Restrict the buyer', FLAG: REVIEW_LABEL },
+    statedNote: 'These are statements of whoever filed this, and nobody checked them. The agent reads them too. What the records say stands below.',
+    labels: { APPROVE: 'Approve the buyer', RESTRICT: 'Mark as restricted', FLAG: REVIEW_LABEL },
     follows: [
       'The status of this check changes in this platform.',
-      'Nothing else in the platform reads it yet: a restricted buyer can still buy and send things back.',
+      'Nothing else in the platform reads it yet: a buyer who is marked as restricted can still buy and send things back.',
       'No money moves.',
       'Nobody is told automatically, neither the buyer nor the seller.',
-      'The open case is closed, unless you keep the check in review.'
+      'Approving or marking as restricted closes the open case. Keeping it in review leaves the case open, or opens it again if a decision had closed it.'
     ]
   }
 })
@@ -36,11 +38,12 @@ const STATUS_TEXT = {
   APPROVED: 'Approved', APPROVE: 'Approved', RECEIVED: 'Received', REFUNDED: 'Refunded', REJECTED: 'Refused', DENIED: 'Refused', RESTRICT: 'Restricted'
 }
 export const statusText = (status) => STATUS_TEXT[status] ?? 'Not known'
-const PROPOSAL_TEXT = { APPROVE: 'Approve', DENY: 'Refuse', RESTRICT: 'Restrict the buyer', INVESTIGATE: 'A person should look at it', FLAG: 'A person should look at it' }
+const PROPOSAL_TEXT = { APPROVE: 'Approve', DENY: 'Refuse', RESTRICT: 'Mark the buyer as restricted', INVESTIGATE: 'A person should look at it', FLAG: 'A person should look at it' }
 export const proposalText = (decision) => PROPOSAL_TEXT[decision] ?? 'A person should look at it'
 
 export const FAIR_NOTE = 'A dispute, a gift, many returns, a shared address or a missing record is common among honest buyers. "Not known" and "Could not be checked" say nothing for or against anybody.'
-export const STATED_NOTE = 'These are statements of whoever filed this. Nobody checked them, and they count neither for nor against the buyer.'
+export const CHARGEBACK_NOTE = 'A chargeback means that the bank took the money back from the shop after the card holder objected to the payment.'
+export const SPELLINGS_NOTE = '"No" means that nothing was found under the numbers as they are written here. The same number written in another way, for example with other capital letters, may have been missed.'
 export const NOBODY_CHECKED_BUYER = 'These records are about the buyer number that was stated. Nobody checked that this buyer filed it.'
 export const PROPOSAL_NOTE = 'This is only a proposal, written by the agent. It can be wrong or incomplete; you decide.'
 export const NO_PROPOSAL = 'There is no proposal of the agent.'
@@ -52,6 +55,7 @@ export const PAST = 'The item was already received or the return refunded, so no
 export const ALREADY = 'This is already decided. A new decision is added; the earlier ones stay in the list.'
 export const NAME_NOTE = 'Your name, your reason and the time are stored and cannot be changed here. Who has the admin token can read them. The name is stored as you type it; nobody checks it.'
 export const NEEDED = 'Enter your name and a reason to decide.'
+export const NAME_TOO_LONG = `Your name above is longer than ${NAME_MAX} characters. Shorten it to decide.`
 export const NOT_THE_BUYER = 'That can be a slip in the records, or a record that somebody else filed, so it says nothing against the buyer.'
 export const LOGIN_TEXT = Object.freeze({
   none: 'Enter the safety admin token above to see the details and to decide.',
@@ -160,10 +164,12 @@ export function valueText({ code, answer, value }) {
 export const FACT_GROUPS = [['return', 'About the return and its order'], ['buyer', 'About the buyer']]
 
 const ids = (list) => list.join(', ')
-/** What became of the case after a decision. */
-export function casesText({ state, closed, open }) {
+/** What became of the case after a decision; `isReview`: the row stays with a person. */
+export function casesText({ state, closed, open }, isReview = false) {
   if (state === 'closed') return `Closed: ${ids(closed)}.`
   if (state === 'kept') return `The case stays open: ${ids(open)}.`
+  if (state === 'reopened') return `The case is open again: ${ids(open)}.`
+  if (state === 'none' && isReview) return 'There is no open case for it, so it waits only here.'
   if (state === 'none') return 'No open case was found, so none was closed.'
   if (open === null) return 'The cases could not be read, so a case may still be open. Look at the case queue.'
   return `The case could not be closed. Still open: ${open.length ? ids(open) : 'more than were read'}. Close it in the case queue.`
@@ -182,9 +188,14 @@ export function refusedText(error, noun) {
   if (code === 'row_changed') return `Not saved: this ${noun} was changed after you opened it, by another person or by the agent. Below is the state of now. Look at it before you decide again.`
   if (code === 'still_running') return `Not saved. ${RUNNING}`
   if (code === 'past_decision') return `Not saved. ${PAST}`
+  if (code === 'reviewer_invalid') return `Not saved: your name cannot be stored as it is. It needs a character that can be seen, no line break or hidden character, and at most ${NAME_MAX} characters. Type it again above.`
+  if (code === 'reason_invalid') return `Not saved: the reason cannot be stored as it is. It needs a character that can be seen, no hidden control character, and at most ${REASON_MAX} characters.`
   const login = loginProblem(error)
   if (login) return `Not saved. ${LOGIN_TEXT[login]}`
   if (!error?.status || error.status === 503) return 'There was no answer in time, so it is not known whether the decision was stored. Look below at the decisions so far, and read again in a moment before you decide again.'
   return 'Not saved: the server refused the decision or had an error. Try again.'
 }
 export const decisionLine = ({ at, reviewer, status, statusBefore }) => `${fmtTime(at)} UTC: ${statusText(statusBefore)} → ${statusText(status)}, by ${reviewer}`
+
+/** How a case that was closed by a decision on these pages is described on the case page, or null for every other result. */
+export const caseResultText = ({ resolution, decidedStatus }) => (resolution === 'DECIDED_BY_PERSON' ? `A person decided on the page of the return or the buyer check: ${statusText(decidedStatus)}` : null)

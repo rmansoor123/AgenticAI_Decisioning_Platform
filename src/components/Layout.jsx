@@ -9,9 +9,13 @@ import Chatbot from './Chatbot'
 
 const API_BASE = '/api'
 
+/** On a phone the open menu leaves no room for the page: it starts closed, and choosing a link closes it. */
+const isPhone = () => window.innerWidth < 768
+
 export default function Layout({ children, wsConnected }) {
   const location = useLocation()
-  const [sidebarOpen, setSidebarOpen] = useState(() => !(window.innerWidth < 768))   // on a phone the open menu would leave no room for the page
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isPhone())
+  const onLink = () => { if (isPhone()) setSidebarOpen(false) }
   const [metrics, setMetrics] = useState(null)
 
   useEffect(() => {
@@ -212,6 +216,7 @@ export default function Layout({ children, wsConnected }) {
         <div className="flex items-center">
           <Link
             to={item.href}
+            onClick={onLink}
             className={`flex-1 flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${
               isActive
                 ? 'bg-indigo-500/20 text-white'
@@ -241,6 +246,7 @@ export default function Layout({ children, wsConnected }) {
                 )}
                 <Link
                   to={child.href}
+                  onClick={onLink}
                   className={`block px-3 py-1.5 text-sm rounded-lg transition-colors ${
                     location.pathname === child.href
                       ? 'bg-gray-800 text-white'
@@ -262,7 +268,7 @@ export default function Layout({ children, wsConnected }) {
       {/* Sidebar */}
       <aside className={`${sidebarOpen ? 'w-64' : 'w-16'} border-r border-gray-800 bg-[#0d0d14] flex flex-col transition-all duration-300`}>
         <div className="p-4 border-b border-gray-800 flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-3">
+          <Link to="/" onClick={onLink} className="flex items-center gap-3">
             <div className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl">
               <Shield className="w-5 h-5 text-white" />
             </div>

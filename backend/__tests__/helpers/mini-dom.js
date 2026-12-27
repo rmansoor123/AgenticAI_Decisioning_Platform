@@ -38,6 +38,7 @@ class MiniElement extends MiniNode {
   removeAttribute(name) { this.attributes.delete(name); }
   get id() { return this.getAttribute('id') ?? ''; }
   get options() { return this.all(n => n.localName === 'option'); }
+  scrollIntoView() {}
   focus() { if (!isOff(this)) this.ownerDocument.activeElement = this; }
   /** For a selector of the form [name="value"] only. */
   querySelector(selector) { const [, name, value] = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector); return this.all(n => n.getAttribute(name) === value)[0] ?? null; }
@@ -75,7 +76,7 @@ export const words = (node) => spaced(node).replace(/\s+/g, ' ').trim();
 export const nameOf = (node) => node.getAttribute('aria-label') ?? words(node);
 const isOff = (node) => propsOf(node)?.disabled === true;
 
-/** Mounts `element` -> { root, text, buttons, button, field, find, click, type, choose, tick, act, unmount }. */
+/** Mounts `element` -> { root, text, buttons, button, field, find, click, press, type, choose, tick, act, unmount }. */
 export async function mount(element) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -96,6 +97,8 @@ export async function mount(element) {
     /** Elements with this role. */
     find: (role) => host.all(n => n.getAttribute('role') === role),
     click: (name, within) => { const node = page.button(name, within); usable(node); node.focus(); return act(() => { propsOf(node).onClick({ preventDefault() {} }); }); },   // like a browser, it does not wait for what the handler returns
+    /** A click on any other element with a handler, a link of the router included; the page itself is not left. */
+    press: (node) => act(() => { propsOf(node).onClick({ button: 0, preventDefault() { this.defaultPrevented = true; } }); }),
     /** Two clicks before the page could draw anything in between. */
     clickTwice: (name, within) => { const { onClick } = usable(page.button(name, within)); return act(() => { onClick({}); onClick({}); }); },
     type: (name, value, within) => { const props = usable(page.field(name, within)); return act(() => props.onChange({ target: { value } })); },

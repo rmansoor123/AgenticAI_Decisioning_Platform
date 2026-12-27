@@ -24,12 +24,13 @@ export class GovError extends Error {
 
 // Network/JSON failures collapse to a generic message; API errors keep their code. Shared by the Governance cards and
 // the ATO pages (one helper, ATO-1 ruling 21).
-export async function requestJson(base, path, { method = 'GET', body, admin = false, headers = {} } = {}) {
+export async function requestJson(base, path, { method = 'GET', body, admin = false, headers = {}, signal } = {}) {
   let resp
   let res
   try {
     resp = await fetch(`${base}${path}`, {
       method,
+      ...(signal && { signal }),
       headers: { ...(admin ? adminHeaders() : { 'Content-Type': 'application/json' }), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body)
     })

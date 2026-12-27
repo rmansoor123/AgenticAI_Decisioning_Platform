@@ -8,7 +8,7 @@ import { startLoad } from '../kya/useKyaLoad'
 import { useResetOnChange } from '../../hooks/useResetOnChange'
 import DecisionForm from './DecisionForm'
 import {
-  ALREADY, CASE_MISSING, FACT_GROUPS, FACT_TITLE, FAIR_NOTE, KIND, LOGIN_TEXT, NOBODY_CHECKED_BUYER, NO_PROPOSAL, PAST, PROPOSAL_NOTE, RUNNING, STATED_NOTE, STUCK, WITHOUT_DECISION,
+  ALREADY, CASE_MISSING, CHARGEBACK_NOTE, FACT_GROUPS, FACT_TITLE, FAIR_NOTE, KIND, LOGIN_TEXT, NOBODY_CHECKED_BUYER, NO_PROPOSAL, PAST, PROPOSAL_NOTE, RUNNING, SPELLINGS_NOTE, STUCK, WITHOUT_DECISION,
   answerText, casesText, decisionLine, gapsText, grouped, loginProblem, noteText, openCaseText, proposalText, refusedText, statedLines, statusText, valueText
 } from './reviewFormat'
 
@@ -31,11 +31,11 @@ function Fact({ facts }) {
   )
 }
 
-function Facts({ facts }) {
+function Facts({ facts, isSpellingNoted }) {
   const gaps = gapsText(facts)
   return (
     <Part title="What the records say">
-      <p className="text-sm text-gray-400">{FAIR_NOTE}</p>
+      <p className="text-sm text-gray-400">{FAIR_NOTE} {CHARGEBACK_NOTE}{isSpellingNoted && ` ${SPELLINGS_NOTE}`}</p>
       {gaps && <Note>{gaps}</Note>}
       {FACT_GROUPS.filter(([key]) => facts[key]).map(([key, title]) => (
         <div key={key} className="space-y-2">
@@ -85,7 +85,7 @@ function State({ d }) {
 function Stated({ d }) {
   return (
     <Part title="What was stated">
-      <p className="text-sm text-gray-400">{STATED_NOTE}</p>
+      <p className="text-sm text-gray-400">{KIND[d.kind].statedNote}</p>
       <dl className="grid gap-2 text-sm sm:grid-cols-2">
         {statedLines(d).map(({ label, value }) => <div key={label}><dt className="text-xs text-gray-400">{label}</dt><dd className="break-words text-gray-200">{value}</dd></div>)}
       </dl>
@@ -116,7 +116,9 @@ function useReview(path, login) {
   useResetOnChange(login, () => setState(s => ({ ...s, loading: true })))
   useEffect(() => {
     if (!isAllowed) return undefined
-    return startLoad(() => requestJson(path, '', { admin: true }), data => setState({ data, error: null, loading: false }), error => setState(s => ({ data: loginProblem(error) ? null : s.data, error, loading: false })))
+    const leaving = new AbortController()   // the server stops reading for a page that is gone
+    const stop = startLoad(() => requestJson(path, '', { admin: true, signal: leaving.signal }), data => setState({ data, error: null, loading: false }), error => setState(s => ({ data: loginProblem(error) ? null : s.data, error, loading: false })))
+    return () => { stop(); leaving.abort() }
   }, [path, tick, login, isAllowed])
   const reload = useCallback(() => { setState(s => ({ ...s, loading: true })); setTick(t => t + 1) }, [])
   return isAllowed ? { ...state, reload } : { data: null, error: null, loading: false, isLocked: true, reload }
@@ -140,7 +142,7 @@ export default function ReviewDetail({ kind, id, name, login, onClose, onChanged
     setSaving(true); setNotice(null)
     try {
       const { cases } = await requestJson(path, '/status', { method: 'PATCH', admin: true, body: { status, reason: reason.trim(), reviewer: name.trim(), seen: d.seen } })
-      setNotice({ isSaved: true, text: `Saved. ${labels[status]}. ${casesText(cases)}` })
+      setNotice({ isSaved: true, text: `Saved. ${labels[status]}. ${casesText(cases, status === KIND[kind].review)}` })
       setReason('')
     } catch (e) {
       setNotice({ isSaved: false, text: refusedText(e, noun) })
@@ -167,7 +169,7 @@ export default function ReviewDetail({ kind, id, name, login, onClose, onChanged
         <>
           <State d={d} />
           <Stated d={d} />
-          <Facts facts={d.facts} />
+          <Facts facts={d.facts} isSpellingNoted={d.otherSpellingsUnread} />
           <Proposal proposal={d.proposal} />
           <Decisions decisions={d.decisions} />
           {d.mayDecide === 'yes' && <DecisionForm kind={kind} name={name} reason={reason} onReason={setReason} saving={saving} locked={saving || loading} onDecide={decide} />}

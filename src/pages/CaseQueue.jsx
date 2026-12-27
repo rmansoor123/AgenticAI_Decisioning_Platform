@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { User, Filter } from 'lucide-react';
 import { safeJson } from '../utils/api'
 import { adminHeaders } from '../components/trust-safety/adminToken'
+import { caseResultText } from '../components/buyer-risk/reviewFormat'
 
 const API_BASE = '/api';
 const ADMIN_HINT = 'Set the safety admin token on any Trust & Safety page';
@@ -377,9 +378,9 @@ export default function CaseQueue() {
           </div>
 
           {caseDetail.resolution && (
-            <div className="bg-green-500/10 border border-green-500/30 rounded-lg p-3">
+            <div className={`rounded-lg border p-3 ${caseResultText(caseDetail) ? 'border-gray-700 bg-gray-800/60' : 'bg-green-500/10 border-green-500/30'}`}>
               <div className="text-xs text-gray-500">Resolution</div>
-              <div className="text-sm text-green-400 font-bold">{caseDetail.resolution}</div>
+              <div className={`text-sm font-bold ${caseResultText(caseDetail) ? 'text-gray-100' : 'text-green-400'}`}>{caseResultText(caseDetail) ?? caseDetail.resolution}</div>
               <div className="text-xs text-gray-500 mt-1">Resolved {new Date(caseDetail.resolvedAt).toLocaleString()}</div>
             </div>
           )}
