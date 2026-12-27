@@ -16,7 +16,7 @@ import { getKnowledgeBase } from '../core/knowledge-base.js';
 import { createSelfCorrection } from '../core/self-correction.js';
 import { getThresholdManager } from '../core/threshold-manager.js';
 import { changeDecision } from '../core/decision-shape.js';
-import { answering, basisOf, BUYER_CHECKS, buyerHold, differsInCase, idOf, isChargeback, isContested, isDisputed, isPaid, isPurchase, readRows, sameId, threeWay, withChecks, wordOf } from './buyer-checks.js';
+import { answering, basisOf, BUYER_CHECKS, buyerHold, differsInCase, idOf, isChargeback, isContested, isDisputed, isPaid, isPurchase, readRows, sameId, threeWay, withChecks, withoutDevices, wordOf } from './buyer-checks.js';
 
 /** The recorded purchases of one buyer. A missing id matches nothing. */
 async function purchasesOf(buyerId) {
@@ -60,6 +60,7 @@ export class BuyerTrustAgent extends BaseAgent {
     };
 
     // the model score and the rules of the platform look at the seller
+    this.devices = new Set();   // one entry for each run that has not ended
     this.skipPlatformEnrich = true;
     this.allowToolDiscovery = false;
 
@@ -503,6 +504,25 @@ export class BuyerTrustAgent extends BaseAgent {
     result.refusalSupported = factors.some(supportsRestriction);
     result.needsHumanReview = result.needsHumanReview || decision.action !== 'APPROVE';
     result.reasoning = this.generateReasoning(factors, decision);
+  }
+
+  /** The device of the buyer stays out of the events: while a run lasts, no event of this agent repeats it. */
+  async reason(input, context) {
+    const run = { device: input?.buyerData?.deviceFingerprint };
+    this.devices.add(run);
+    try { return await super.reason(input, context); } finally { this.devices.delete(run); }
+  }
+  emitEvent(eventType, data) {
+    const clean = withoutDevices([...this.devices].map(r => r.device));
+    const inAll = (v) => (Array.isArray(v) ? v.map(inAll) : v && Object.getPrototypeOf(v) === Object.prototype ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inAll(x)])) : clean(v));
+    super.emitEvent(eventType, this.devices.size ? inAll(data) : data);
+  }
+  /** What goes into events and traces: without the device. */
+  sanitizeInput(input) {
+    const clean = super.sanitizeInput(input);
+    if (!clean || typeof clean !== 'object') return clean;
+    const { deviceFingerprint: _device, buyerData, stated, ...rest } = clean;
+    return { ...rest, ...(buyerData !== undefined && { buyerData: this.sanitizeInput(buyerData) }), ...(stated !== undefined && { stated: this.sanitizeInput(stated) }) };
   }
 
   /** The own decision is no knowledge: only a person can say what was fraud and what was not. */

@@ -22,6 +22,7 @@ export function createWorld() {
     cases: () => sql.prepare('SELECT data FROM cases').all().map(c => JSON.parse(c.data)),
     db: {
       getById: async (table, key, id) => { await works(`read ${table}`); return rowOf(sql.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).get(id)); },
+      insert: async (table, key, id, data) => { await works(`write ${table}`); await world.beforeWrite?.(table); world.put(table, key, id, data); return { changes: 1 }; },
       getAll: async (table) => sql.prepare(`SELECT * FROM ${table}`).all().map(rowOf),
       query: async (table, where, params, limit) => {
         if (table !== 'cases') return facts.query(table, where, params, limit);
@@ -69,6 +70,7 @@ const SHARED = {
   crowd: { about: 'Two approved orders of two buyers under one number', before: (w, n) => { known(w, n); purchase(w, `${n}-2`, { orderId: `ORD-${n}` }); } },
   many: { about: 'Many returns name this buyer', before: (w, n) => { known(w, n); for (let i = 0; i < 6; i++) w.facts.put('returns', `RET-${n}-${i}`, { returnId: `RET-${n}-${i}`, buyerId: `BUY-${n}`, sellerId: 'SLR-1', reason: 'wrong_size', refundAmount: 20, status: 'REFUNDED', createdAt: day(-30 - i) }); } },
   partly: { about: 'One source fails, some facts are still answered', before: known, server: { broken: ['shipments', 'pay_checkouts'] } },
+  hanging: { about: 'One source hangs for ten seconds; it is asked again when it has ended', before: known, server: { hangs: 'pay_checkouts', delayMs: 10000 } },
   unread: { about: 'Every source of the facts fails', before: known, server: { broken: ['transactions', 'shipments', 'returns', 'pay_checkouts'] } },
   busy: { about: 'Too many pages are open, the turn did not come', before: known, server: { busy: true } },
   running: { about: 'The agent still works', running: true, isCase: false },

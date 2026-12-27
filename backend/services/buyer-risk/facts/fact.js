@@ -16,7 +16,7 @@ const ASKED = 'The amounts are those asked for; what was paid back is not record
 const MAY_BE_RIGHT = 'the buyer may simply be right (goods not received, wrong or defective), or the card may have been misused.';
 const NO_PROOF = `That is no proof against the buyer: ${MAY_BE_RIGHT}`;
 const OWN_REFUND = 'A refund can be that of this very return.';
-const SPELLING = 'Spellings that mix capital and small letters in another way, or have more than one outer space, were not searched.';
+export const SPELLING = 'Spellings that mix capital and small letters in another way, or have more than one outer space, were not searched.';
 const TEXTS = {
   order_known: { yes: 'There is a record of this order.' },
   order_of_buyer: { yes: 'The transaction names the buyer of the return.', no: 'The transaction names another buyer than the return. That can be harmless, for example a gift or an account of the family. The facts about payment, shipment and delivery are about that order.' },
@@ -52,7 +52,7 @@ const REASONS = {
   no_real_source: 'The weights on record come only from a random generator, so they are not compared.', no_purchases: 'No approved purchase of this buyer is on record.',
   contested: `The transactions show a dispute, a chargeback or a refund for this order, so the approved amount does not stand by itself. ${NO_PROOF} ${OWN_REFUND}`, all_contested: `The approved purchases on record were disputed or charged back. ${NO_PROOF}`, contested_order_unknown: 'There is a dispute, a chargeback or a refund that belongs to no approved order on record.', too_many_records: 'Too many records are linked with the stated numbers.',
   only_not_accepted: 'A dispute came in, but Payments did not accept it.', not_posted: 'Losses are noted, but none is booked.', cut_off: 'Not all rows were read.',
-  source_failed: 'The source could not be read.', source_timeout: 'The source did not answer in time.', out_of_time: 'The time for all reads together was over, so the source was not asked.', busy: 'Too many reads are open, so the source was not asked.', not_postgres: 'The database in use cannot answer this reliably.',
+  source_failed: 'The source could not be read.', source_timeout: 'The source did not answer in time.', not_answering: 'The source did not answer an earlier question yet, so it was not asked again.', out_of_time: 'The time for all reads together was over, so the source was not asked.', busy: 'Too many reads are open, so the source was not asked.', not_postgres: 'The database in use cannot answer this reliably.',
 };
 
 const isGap = (read) => read.ok === false || read.cutOff;

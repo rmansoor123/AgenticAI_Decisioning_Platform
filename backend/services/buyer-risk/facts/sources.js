@@ -12,6 +12,9 @@ export const TOTAL_MS = 6000;
  *  whole platform shares (20): it counts until it really ends. Beyond the limit a read is not made. One buyer and one return take 9. */
 export const MAX_OPEN = 10;
 let open = 0;
+/** Tables with a query that was given up and did not end yet. Such a table is not asked again until it has: otherwise one source that hangs
+ *  would take a connection for each page that is opened, and in the end the turn of all the others. */
+const givenUp = {};
 export const openReads = () => open;
 
 /** Without `key` the key of the table is asked. spelled: other spellings of the number are asked for too. apart: each in a statement of its
@@ -50,16 +53,25 @@ export const missing = (answer, reason, source) => ({ ok: false, answer, reason,
 export const cutShort = (source) => ({ ...missing('unavailable', 'cut_off', source), cutOff: true });
 const LATE = Symbol('late');
 
-export function createSources({ db, now, isPostgres = () => getDbBackendType() === 'postgres', timeoutMs = TIMEOUT_MS, totalMs = TOTAL_MS }) {
+/** signal: aborted when nobody waits for the answer any more; then nothing more is asked. */
+export function createSources({ db, now, signal, isPostgres = () => getDbBackendType() === 'postgres', timeoutMs = TIMEOUT_MS, totalMs = TOTAL_MS }) {
   const end = performance.now() + totalMs;
   let over = false;   // a timer can end a moment before the clock says so
-  async function inTime(ask) {
+  async function inTime(table, ask) {
     const left = end - performance.now();
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(() => { over ||= left <= timeoutMs; resolve(LATE); }, Math.max(0, Math.min(timeoutMs, left))); });
     open++;
     const asked = Promise.resolve().then(ask).finally(() => { open--; });
-    try { return await Promise.race([asked, late]); } finally { clearTimeout(timer); }
+    try {
+      const answer = await Promise.race([asked, late]);
+      if (answer === LATE) {
+        givenUp[table] = (givenUp[table] ?? 0) + 1;
+        const ended = () => { givenUp[table]--; };
+        asked.then(ended, ended);
+      }
+      return answer;
+    } finally { clearTimeout(timer); }
   }
   const rowOf = (table, row) => {
     const data = rowData(row);
@@ -69,12 +81,13 @@ export function createSources({ db, now, isPostgres = () => getDbBackendType() =
 
   /** One statement -> its rows, or the reason why there are none. */
   async function ask(table, key, values, limit) {
-    if (over || performance.now() >= end) return 'out_of_time';
+    if (over || signal?.aborted || performance.now() >= end) return 'out_of_time';
     if (open >= MAX_OPEN) return 'busy';
+    if (givenUp[table]) return 'not_answering';
     try {
       const column = key ? `data->>'${key}'` : TABLES[table].pk;
       const where = values.length === 1 ? `${column} = ?` : `${column} IN (${values.map(() => '?').join(', ')})`;
-      const found = await inTime(() => db.query(table, where, values, limit));
+      const found = await inTime(table, () => db.query(table, where, values, limit));
       if (found === LATE) return 'source_timeout';
       const asked = new Set(values.map(idOf));
       const rows = found.map(r => rowOf(table, r)).map(r => ({ row: r, number: idOf(key ? r.data[key] : r.id) }));

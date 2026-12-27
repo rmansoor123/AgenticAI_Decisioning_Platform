@@ -361,7 +361,7 @@ describe('requests', () => {
     table('returns').set('RET-SEED', seeded); table('returns').set('RET-OTHER', { ...seeded, returnId: 'RET-OTHER' });
     const r = await call('PATCH', '/returns/RET-SEED/status', { status: 'RECEIVED', refundAmount: 999 }, admin);
     expect([r.status, r.body.data.status]).toEqual([200, 'RECEIVED']);
-    expect(table('returns').get('RET-SEED')).toEqual({ ...seeded, status: 'RECEIVED', updatedAt: expect.any(String) });
+    expect(table('returns').get('RET-SEED')).toEqual({ ...seeded, status: 'RECEIVED', updatedAt: expect.any(String), statusAt: expect.any(String) });
     expect(table('returns').get('RET-OTHER').status).toBe('REQUESTED');
     expect((await call('GET', '/returns/RET-SEED')).body.data.returnId).toBe('RET-SEED');
   });
@@ -729,12 +729,26 @@ describe('review: a run that cannot be stored, hangs or meets a person', () => {
     table(name).set('X', { status: 'FLAG' });
     expect((await call('PATCH', `${path}/X/status`, { status: 'EVALUATING' }, admin)).status).toBe(400);
   });
-  it('the device fingerprint stands in no case and in no answer', async () => {
+  it('the device fingerprint stands in no case, no answer and no event of the run', async () => {
     const r = await check({ deviceFingerprint: 'FP-SECRET', purchaseAmount: 70 });
     expect(r.cases[0].stated.purchaseAmount).toBe(70);
-    for (const text of [r.cases, (await call('GET', '/buyer')).body, (await call('GET', `/buyer/${r.id}`)).body, (await call('GET', '/buyer/stats')).body]) expect(JSON.stringify(text)).not.toMatch(/FP-SECRET/);
+    expect(state.published.length).toBeGreaterThan(5);
+    for (const text of [state.published, r.cases, (await call('GET', '/buyer')).body, (await call('GET', `/buyer/${r.id}`)).body, (await call('GET', '/buyer/stats')).body]) expect(JSON.stringify(text)).not.toMatch(/FP-SECRET/);
     expect(r.row.stated.deviceFingerprint).toBe('FP-SECRET');
+  });  it('nor in an event when the model repeats it while it works; two runs side by side do not mix that up', async () => {
+    const think = vi.spyOn(buyerAgent, 'think').mockImplementation(async (input) => ({ understanding: `Seen ${input.buyerData.deviceFingerprint.toLowerCase()}`, key_risks: ['FP-SECRET', 'other'] }));
+    try {
+      const [first, second] = [check({ deviceFingerprint: 'FP-SECRET' }), check({ deviceFingerprint: 'FP-"TWO"' })];
+      await Promise.all([first, second]);
+      for (let i = 0; i < 400 && state.published.filter(e => e.type === 'agent:decision:complete').length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    } finally { think.mockRestore(); }
+    const seen = state.published.filter(e => e.step === 'THINK' && e.understanding);
+    expect(seen.map(e => e.understanding)).toEqual(['Seen [device, not shown]', 'Seen [device, not shown]']);
+    expect(seen[0].keyRisks).toEqual(['[device, not shown]', 'other']);
+    expect(buyerAgent.devices.size).toBe(0);
   });
+
+
 });
 
 describe('review: limits of the rules themselves (B-9)', () => {

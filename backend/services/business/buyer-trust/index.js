@@ -2,7 +2,7 @@ import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
 import { getBuyerTrustAgent } from '../../../agents/specialized/buyer-trust-agent.js';
 import { requireSafetyAdmin, requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
-import { amountOf, announce, bodyOf, byNewest, flagOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, settle, shown, textOf } from '../buyer-requests.js';
+import { amountOf, announce, bodyOf, byNewest, flagOf, goneOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, settle, shown, textOf } from '../buyer-requests.js';
 import { answerPatch, BUYER_KIND } from '../buyer-decisions.js';
 import { reviewOf } from '../../buyer-risk/review/index.js';
 
@@ -34,7 +34,7 @@ router.get('/:id', handle(async (req, res) => {
 
 // GET /:id/review — What a person needs to decide: the row, the facts, the proposal of the agent, the decisions so far
 router.get('/:id/review', requireSafetyAdminRead(), handle(async (req, res) => {
-  res.json({ success: true, data: await reviewOf(db_ops, BUYER_KIND, req.params.id) });
+  res.json({ success: true, data: await reviewOf(db_ops, BUYER_KIND, req.params.id, { signal: goneOf(res) }) });
 }));
 
 /** Runs the agent and stores its proposal. The seller gets no risk event: the check is about the buyer. */
@@ -44,15 +44,16 @@ async function evaluate({ record, seller, correlationId }) {
   const input = { type: 'buyer_trust', sellerId, buyerData: { buyerId, amount: record.purchaseAmount, deviceFingerprint: record.deviceFingerprint, stated: record.stated }, sellerData: rowData(seller), submittedAt: record.createdAt };
   const run = await runOf(() => getBuyerTrustAgent().reason(input, { input, entityId: checkId, evaluationType: 'buyer_trust', _correlationId: correlationId }));
   try {
-    const outcome = { ...outcomeOf(run, { refuse: 'RESTRICT', review: 'FLAG' }), agentId: 'BUYER_TRUST' };
+    const outcome = { ...outcomeOf(run, { refuse: 'RESTRICT', review: 'FLAG' }, record), agentId: 'BUYER_TRUST' };
     const { decision, confidence, riskScore, reasoning, agentId, missingChecks, riskFactors } = outcome;
     const { deviceFingerprint: _device, ...stated } = record.stated;   // the cases can be read without a login
     await settle(db_ops, {
-      table: TABLE, idField: ID_FIELD, id: checkId, outcome, status: outcome.approved ? 'APPROVE' : 'FLAG', review: 'FLAG',
+      kind: BUYER_KIND, id: checkId, outcome, status: outcome.approved ? 'APPROVE' : 'FLAG', review: 'FLAG',
       fields: { riskScore, riskAssessment: { riskScore, decision, confidence, reasoning, agentId, missingChecks, riskFactors, evaluatedAt: new Date().toISOString() } },
       about: { buyerId, sellerId, stated, checkpoint: 'BUYER_TRUST', entityId: checkId, entityType: 'buyer_check' },
     });
-    announce('agent:decision:complete', { ...about, decision, confidence, riskScore, reasoning });
+    // subject: a run about a buyer has its own case, so an unsure one gives no second case on the seller
+    announce('agent:decision:complete', { ...about, subject: 'buyer', decision, confidence, riskScore, reasoning });
     console.log(`[BuyerTrust] Completed: ${checkId} → ${decision}`);
   } catch (error) {
     console.error(`[BuyerTrust] ${checkId} could not be stored:`, error.message);

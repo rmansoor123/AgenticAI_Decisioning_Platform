@@ -3,6 +3,13 @@
 
 export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** -> a function that takes these devices out of a text. The model gets the device of the buyer and could repeat it; up to three characters are
+ *  no device, only a hole in every sentence. */
+export function withoutDevices(devices) {
+  const patterns = [...new Set(devices)].filter(d => typeof d === 'string' && d.length > 3).map(d => new RegExp(d.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), 'gi'));
+  return (text) => patterns.reduce((t, p) => (typeof t === 'string' ? t.replace(p, '[device, not shown]') : t), text);
+}
+
 /** The stored fields of a row: { data }, { data: text }, or the fields themselves. */
 export const rowData = (row) => {
   const data = isObject(row) && 'data' in row ? row.data : row;

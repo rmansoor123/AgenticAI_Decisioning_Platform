@@ -2,7 +2,7 @@ import express from 'express';
 import { db_ops } from '../../../shared/common/database.js';
 import { getReturnsAbuseAgent } from '../../../agents/specialized/returns-abuse-agent.js';
 import { requireSafetyAdmin, requireSafetyAdminRead } from '../../trust-safety/api/admin-auth.js';
-import { amountOf, announce, bodyOf, flagOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, settle, shown, textOf } from '../buyer-requests.js';
+import { amountOf, announce, bodyOf, flagOf, goneOf, handle, idIn, isStuck, limitPerAddress, outcomeOf, pageOf, readRows, RequestError, rowData, runOf, settle, shown, textOf } from '../buyer-requests.js';
 import { answerPatch, RETURN_KIND } from '../buyer-decisions.js';
 import { reviewOf } from '../../buyer-risk/review/index.js';
 
@@ -44,7 +44,7 @@ router.get('/:id', handle(async (req, res) => {
 
 // GET /:id/review — What a person needs to decide: the row, the facts, the proposal of the agent, the decisions so far
 router.get('/:id/review', requireSafetyAdminRead(), handle(async (req, res) => {
-  res.json({ success: true, data: await reviewOf(db_ops, RETURN_KIND, req.params.id) });
+  res.json({ success: true, data: await reviewOf(db_ops, RETURN_KIND, req.params.id, { signal: goneOf(res) }) });
 }));
 
 /** Runs the agent and stores its proposal. The claims are not given to it, so they count neither for nor against the buyer. */
@@ -54,14 +54,15 @@ async function evaluate({ record, correlationId }) {
   const input = { type: 'returns_abuse_evaluation', returnId: id, sellerId, orderId, buyerId, reason, refundAmount, submittedAt: record.createdAt };
   const run = await runOf(() => getReturnsAbuseAgent().reason(input, { input, entityId: id, evaluationType: 'returns_abuse', _correlationId: correlationId }));
   try {
-    const outcome = { ...outcomeOf({ result: { ...run?.result, overallRisk: undefined } }, { refuse: 'DENY', review: 'INVESTIGATE' }), agentId: 'RETURNS_ABUSE' };
+    const outcome = { ...outcomeOf({ result: { ...run?.result, overallRisk: undefined } }, { refuse: 'DENY', review: 'INVESTIGATE' }, record), agentId: 'RETURNS_ABUSE' };
     const { decision, confidence, riskScore, reasoning, agentId, missingChecks, riskFactors, pattern } = outcome;
     await settle(db_ops, {
-      table: TABLE, idField: ID_FIELD, id, outcome, status: outcome.approved ? 'APPROVED' : 'UNDER_INVESTIGATION', review: 'INVESTIGATE',
+      kind: RETURN_KIND, id, outcome, status: outcome.approved ? 'APPROVED' : 'UNDER_INVESTIGATION', review: 'INVESTIGATE',
       fields: { riskScore, riskFactors, riskAssessment: { decision, riskScore, confidence, reasoning, pattern, agentId, missingChecks, evaluatedAt: new Date().toISOString() } },
       about: { buyerId, sellerId, claims, checkpoint: 'RETURNS_REVIEW', entityId: id, entityType: 'RETURN' },
     });
-    announce('agent:decision:complete', { ...about, decision, confidence, riskScore, reasoning });
+    // subject: a run about a buyer has its own case, so an unsure one gives no second case on the seller
+    announce('agent:decision:complete', { ...about, subject: 'buyer', decision, confidence, riskScore, reasoning });
     console.log(`[ReturnsService] Completed: ${id} → ${decision}`);
   } catch (error) {
     console.error(`[ReturnsService] ${id} could not be stored:`, error.message);

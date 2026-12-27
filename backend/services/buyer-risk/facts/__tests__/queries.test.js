@@ -126,7 +126,22 @@ describe('time limit and connections', () => {
     db.ends[1].resolve([]);
     await settle();
     expect(openReads()).toBe(MAX_OPEN - 2);
-    expect((await read()).reason).toBe('source_timeout');
+    expect((await read()).reason).toBe('not_answering');
+    db.ends.forEach(e => e.resolve([]));
+    await settle();
+    expect(openReads()).toBe(0);
+  });
+
+  it('a table with a read that was given up is not asked until that one has ended; other tables are', async () => {
+    const db = hanging();
+    const read = (name) => createSources({ db, now: Date.now, isPostgres: () => true, timeoutMs: 5 }).read(name, ['B']);
+    expect((await read('returnsOfBuyer')).reason).toBe('source_timeout');
+    expect(await read('returnsOfOrder')).toMatchObject({ ok: false, answer: 'unavailable', reason: 'not_answering', source: 'returns' });
+    expect(db.ends).toHaveLength(1);
+    expect((await read('transactions')).reason).toBe('source_timeout');
+    db.ends[0].reject(new Error('cancelled'));
+    await settle();
+    expect((await read('returnsOfOrder')).reason).toBe('source_timeout');
     db.ends.forEach(e => e.resolve([]));
     await settle();
     expect(openReads()).toBe(0);

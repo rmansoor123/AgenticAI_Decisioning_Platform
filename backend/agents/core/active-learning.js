@@ -78,6 +78,7 @@ class ActiveLearningManager {
       this._subscribe('agent:decision:complete', (event) => {
         const confidence = event.data?.confidence ?? event.confidence;
         const decision = event.data?.decision ?? event.decision;
+        if ((event.data?.subject ?? event.subject) === 'buyer') return;   // it has a case of its own, and a case here would count against the seller
         if (typeof confidence === 'number' && confidence < this.config.confidenceThreshold) {
           this._createLearningCase({
             trigger: 'lowConfidence',

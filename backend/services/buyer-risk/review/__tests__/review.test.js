@@ -65,6 +65,13 @@ describe('the view', () => {
     expect(await read('nostated')).toEqual(['yes', false, true, 0, false]);
     expect(await read('casemissing')).toEqual(['yes', false, false, 0, true]);
   });
+  it('the note about spellings is taken out of the facts and said once for the view', async () => {
+    const view = await see('returns', RETURN_KIND, 'known');
+    expect(factsIn(view).some(f => f.answer === 'no')).toBe(true);
+    expect(JSON.stringify(view.facts)).not.toMatch(/Spellings/);
+    expect(view.otherSpellingsUnread).toBe(true);
+    expect((await reviewOf(world.db, RETURN_KIND, view.id, { ...reading(), take: async () => null })).otherSpellingsUnread).toBe(false);
+  });
   it('a received or refunded return is past the decision', async () => {
     for (const status of ['RECEIVED', 'REFUNDED']) {
       world.put('returns', 'return_id', 'R', { status });
@@ -98,14 +105,14 @@ describe('several pages at once', () => {
   });
   const until = async (test) => { for (let i = 0; i < 200 && !test(); i++) await new Promise(r => setTimeout(r, 5)); };
   it('one after the other in order; an error frees the turn', async () => {
-    const take = createQueue({ free: () => true });
+    const take = createQueue();
     const seen = [];
     const job = (n, fails) => take(async () => { seen.push(`in ${n}`); await new Promise(r => setTimeout(r, 5)); seen.push(`out ${n}`); if (fails) throw new Error('x'); return n; });
     expect((await Promise.allSettled([job(1), job(2, true), job(3)])).map(r => r.value ?? r.reason.message)).toEqual([1, 'x', 3]);
     expect(seen).toEqual(['in 1', 'out 1', 'in 2', 'out 2', 'in 3', 'out 3']);
   });
   it('who is too many gets null at once, who waits too long gets null and lets nobody jump the queue', async () => {
-    const take = createQueue({ waitingMax: 1, waitMs: 60, free: () => true });
+    const take = createQueue({ waitingMax: 1, waitMs: 60 });
     let end; let started = false;
     const first = take(() => { started = true; return new Promise((r) => { end = r; }); });
     await until(() => started);
@@ -119,12 +126,53 @@ describe('several pages at once', () => {
     end('first');
     expect([await first, await third]).toEqual(['first', 'read']);
   });
-  it('a turn waits until given up queries have ended, and not for ever', async () => {
-    let isFree = false;
-    const take = createQueue({ waitMs: 60, free: () => isFree });
-    expect(await take(async () => 1)).toBeNull();
-    const waiting = take(async () => 2);
-    isFree = true;
-    expect(await waiting).toBe(2);
+  it('M3 who leaves while waiting frees the place at once and is never read', async () => {
+    const take = createQueue({ waitingMax: 1, waitMs: 5000 });
+    let end; let started = false;
+    const first = take(() => { started = true; return new Promise((r) => { end = r; }); });
+    await until(() => started);
+    const [work, leaving] = [vi.fn(async () => 'read'), new AbortController()];
+    const second = take(work, { signal: leaving.signal });
+    leaving.abort();
+    expect(await Promise.race([second, new Promise(r => setTimeout(() => r('still waiting'), 200))])).toBeNull();
+    const third = take(async () => 'third');
+    end('first');
+    expect([await first, await third, work.mock.calls.length]).toEqual(['first', 'third', 0]);
+    expect(await take(work, { signal: leaving.signal })).toBeNull();
+    expect(work).not.toHaveBeenCalled();
+  });
+});
+
+describe('M2 a source that hangs', () => {
+  const TABLES = ['transactions', 'shipments', 'returns', 'pay_checkouts'];
+  afterEach(async () => { world.facts.release(); await new Promise(r => setTimeout(r, 10)); expect(openReads()).toBe(0); });
+  const slow = () => reading({ timeoutMs: 20 });
+  it('is asked once; every later page answers at once, with the facts of all other sources; when it ends it is asked again', async () => {
+    const id = addState(world, 'returns', 'known');
+    world.facts.broken.set('pay_checkouts', 'hang');
+    for (let i = 0; i < 12; i++) {
+      const start = performance.now();
+      const view = await reviewOf(world.db, RETURN_KIND, id, slow());
+      expect(performance.now() - start).toBeLessThan(1000);
+      expect(answers(view.facts.buyer)).toMatchObject({ orders: 'yes', disputes: 'unavailable', losses: 'unavailable', account_created: 'unavailable' });
+      expect(factsIn(view).filter(f => f.reason === 'busy')).toEqual([]);
+      if (i) expect(view.facts.buyer.facts.find(f => f.code === 'disputes').reason).toBe('not_answering');
+    }
+    expect(world.facts.calls.filter(t => t === 'pay_checkouts')).toHaveLength(1);
+    world.facts.release(); await new Promise(r => setTimeout(r, 10));
+    expect(answers((await reviewOf(world.db, RETURN_KIND, id, slow())).facts.buyer).disputes).toBe('unknown');
+  });
+  it('whichever and however many hang, no page reads "busy" and the others are read', async () => {
+    const id = addState(world, 'returns', 'known');
+    for (let mask = 1; mask < 2 ** TABLES.length; mask++) {
+      const hanging = TABLES.filter((_, i) => mask & 2 ** i);
+      hanging.forEach(t => world.facts.broken.set(t, 'hang'));
+      for (let i = 0; i < 3; i++) {
+        const facts = factsIn(await reviewOf(world.db, RETURN_KIND, id, slow()));
+        expect(facts.filter(f => f.reason === 'busy'), hanging.join()).toEqual([]);
+        if (!hanging.includes('transactions')) expect(facts.find(f => f.code === 'orders').answer).toBe('yes');
+      }
+      world.facts.release(); await new Promise(r => setTimeout(r, 5));
+    }
   });
 });

@@ -1,7 +1,8 @@
 // Buyer risk B1: the shared part of buyer trust and returns. The conditional update runs on a real SQLite in memory, as database.js would run it.
 import { describe, it, expect, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
-import { oneAtATime, queues, runLimit, setStatus, settle } from '../buyer-requests.js';
+import { oneAtATime, outcomeOf, queues, runLimit, setStatus, settle } from '../buyer-requests.js';
+import { RETURN_KIND } from '../buyer-decisions.js';
 
 afterEach(() => { delete process.env.BUYER_RUN_TIMEOUT_MS; });
 
@@ -16,7 +17,14 @@ function sqlite() {
   } };
 }
 const about = { table: 'returns', idField: 'return_id', id: 'R' };
-const result = { ...about, outcome: { approved: false, decision: 'INVESTIGATE', reasoning: 'r', riskScore: 5 }, status: 'UNDER_INVESTIGATION', review: 'INVESTIGATE', fields: { riskScore: 5 }, about: { entityId: 'R' } };
+const result = { kind: RETURN_KIND, id: 'R', outcome: { approved: false, decision: 'INVESTIGATE', reasoning: 'r', riskScore: 5 }, status: 'UNDER_INVESTIGATION', review: 'INVESTIGATE', fields: { riskScore: 5 }, about: { entityId: 'R' } };
+
+it('M6 the device is taken out of every text of the agent, wherever the row has it', () => {
+  const run = { result: { decision: 'FLAG', reasoning: 'Seen FP-1', pattern: 'Also fp-1', riskFactors: [{ factor: 'X_FP-1' }] } };
+  for (const record of [{ deviceFingerprint: 'FP-1' }, { stated: { deviceFingerprint: 'FP-1' } }]) {
+    expect(outcomeOf(run, { refuse: 'RESTRICT', review: 'FLAG' }, record)).toMatchObject({ reasoning: 'Seen [device, not shown]', pattern: 'Also [device, not shown]', riskFactors: ['X_[device, not shown]'] });
+  }
+});
 
 describe('the conditional update (R-1)', () => {
   it('stores result and status, and keeps the status of a person', async () => {
